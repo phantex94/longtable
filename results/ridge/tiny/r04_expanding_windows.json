@@ -1,0 +1,229 @@
+{
+  "base": [
+    {
+      "anchor": "2020-01-07",
+      "attempt_day": "2020-01-07",
+      "window": [
+        "2020-01-01",
+        "2020-01-02"
+      ],
+      "used_days": [
+        "2020-01-02"
+      ],
+      "excluded": [
+        "2020-01-01:feature_degraded"
+      ],
+      "n_used": 4,
+      "enter": [
+        "2020-01-02:label=r0:weight=r0"
+      ],
+      "leave": [],
+      "drift": 0.0
+    },
+    {
+      "anchor": "2020-01-13",
+      "attempt_day": "2020-01-13",
+      "window": [
+        "2020-01-01",
+        "2020-01-08"
+      ],
+      "used_days": [
+        "2020-01-02",
+        "2020-01-03",
+        "2020-01-06",
+        "2020-01-07",
+        "2020-01-08"
+      ],
+      "excluded": [
+        "2020-01-01:feature_degraded"
+      ],
+      "n_used": 17,
+      "enter": [
+        "2020-01-03:label=r0:weight=r0",
+        "2020-01-06:label=r0:weight=r0",
+        "2020-01-07:label=r0:weight=r0",
+        "2020-01-08:label=r0:weight=r0"
+      ],
+      "leave": [],
+      "drift": 0.0
+    },
+    {
+      "anchor": "2020-01-17",
+      "attempt_day": "2020-01-17",
+      "window": [
+        "2020-01-01",
+        "2020-01-14"
+      ],
+      "used_days": [
+        "2020-01-02",
+        "2020-01-03",
+        "2020-01-06",
+        "2020-01-07",
+        "2020-01-08",
+        "2020-01-09",
+        "2020-01-10",
+        "2020-01-13",
+        "2020-01-14"
+      ],
+      "excluded": [
+        "2020-01-01:feature_degraded"
+      ],
+      "n_used": 32,
+      "enter": [
+        "2020-01-09:label=r0:weight=r0",
+        "2020-01-10:label=r0:weight=r0",
+        "2020-01-13:label=r0:weight=r0",
+        "2020-01-14:label=r0:weight=r0"
+      ],
+      "leave": [],
+      "drift": 0.0
+    },
+    {
+      "anchor": "2020-01-24",
+      "attempt_day": "2020-01-24",
+      "window": [
+        "2020-01-01",
+        "2020-01-21"
+      ],
+      "used_days": [
+        "2020-01-02",
+        "2020-01-03",
+        "2020-01-06",
+        "2020-01-07",
+        "2020-01-08",
+        "2020-01-09",
+        "2020-01-10",
+        "2020-01-13",
+        "2020-01-14",
+        "2020-01-15",
+        "2020-01-16",
+        "2020-01-17",
+        "2020-01-21"
+      ],
+      "excluded": [
+        "2020-01-01:feature_degraded"
+      ],
+      "n_used": 45,
+      "enter": [
+        "2020-01-15:label=r0:weight=r0",
+        "2020-01-16:label=r0:weight=r0",
+        "2020-01-17:label=r0:weight=r0",
+        "2020-01-21:label=r0:weight=r0"
+      ],
+      "leave": [],
+      "drift": 0.0
+    }
+  ],
+  "timing": [
+    {
+      "anchor": "2020-01-07",
+      "attempt_day": "2020-01-07",
+      "window": [
+        "2020-01-01",
+        "2020-01-02"
+      ],
+      "used_days": [
+        "2020-01-02"
+      ],
+      "excluded": [
+        "2020-01-01:feature_degraded"
+      ],
+      "n_used": 4,
+      "enter": [
+        "2020-01-02:label=r0:weight=r0"
+      ],
+      "leave": [],
+      "drift": 0.0
+    },
+    {
+      "anchor": "2020-01-13",
+      "attempt_day": "2020-01-15",
+      "window": [
+        "2020-01-01",
+        "2020-01-08"
+      ],
+      "used_days": [
+        "2020-01-02",
+        "2020-01-07"
+      ],
+      "excluded": [
+        "2020-01-01:feature_degraded",
+        "2020-01-03:feature_degraded",
+        "2020-01-06:feature_degraded",
+        "2020-01-08:feature_degraded"
+      ],
+      "n_used": 8,
+      "enter": [
+        "2020-01-07:label=r0:weight=r0"
+      ],
+      "leave": [],
+      "drift": 0.0
+    },
+    {
+      "anchor": "2020-01-17",
+      "attempt_day": "2020-01-17",
+      "window": [
+        "2020-01-01",
+        "2020-01-14"
+      ],
+      "used_days": [
+        "2020-01-02",
+        "2020-01-07",
+        "2020-01-09",
+        "2020-01-10",
+        "2020-01-13",
+        "2020-01-14"
+      ],
+      "excluded": [
+        "2020-01-01:feature_degraded",
+        "2020-01-03:feature_degraded",
+        "2020-01-06:feature_degraded",
+        "2020-01-08:feature_degraded"
+      ],
+      "n_used": 19,
+      "enter": [
+        "2020-01-09:label=r0:weight=r0",
+        "2020-01-10:label=r0:weight=r0",
+        "2020-01-13:label=r0:weight=r0",
+        "2020-01-14:label=r0:weight=r0"
+      ],
+      "leave": [],
+      "drift": 0.0
+    },
+    {
+      "anchor": "2020-01-24",
+      "attempt_day": "2020-01-24",
+      "window": [
+        "2020-01-01",
+        "2020-01-21"
+      ],
+      "used_days": [
+        "2020-01-02",
+        "2020-01-07",
+        "2020-01-09",
+        "2020-01-10",
+        "2020-01-13",
+        "2020-01-14",
+        "2020-01-15",
+        "2020-01-16",
+        "2020-01-17",
+        "2020-01-21"
+      ],
+      "excluded": [
+        "2020-01-01:feature_degraded",
+        "2020-01-03:feature_degraded",
+        "2020-01-06:feature_degraded",
+        "2020-01-08:feature_degraded"
+      ],
+      "n_used": 32,
+      "enter": [
+        "2020-01-15:label=r0:weight=r0",
+        "2020-01-16:label=r0:weight=r0",
+        "2020-01-17:label=r0:weight=r0",
+        "2020-01-21:label=r0:weight=r0"
+      ],
+      "leave": [],
+      "drift": 0.0
+    }
+  ]
+}

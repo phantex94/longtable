@@ -1,0 +1,30 @@
+{
+  "anchor": "2022-04-01",
+  "label_clock": {
+    "c": "2022-03-31",
+    "e": "2022-03-23",
+    "gap": 6
+  },
+  "late_label_attempts": [
+    {
+      "status": "BLOCKED",
+      "reasons": [
+        "2022-03-23:label_not_mature"
+      ],
+      "model_id": null,
+      "anchor": "2022-04-01",
+      "attempt_day": "2022-04-01"
+    },
+    {
+      "status": "FIT",
+      "reasons": [],
+      "model_id": "expanding_lam1:2022-04-01",
+      "anchor": "2022-04-01",
+      "attempt_day": "2022-04-04"
+    }
+  ],
+  "pin_effective": "2022-04-04",
+  "perturbed_partitions": 738,
+  "unchanged_artifacts_upto_anchor": 3525,
+  "changed_or_new_after_anchor": 1018
+}

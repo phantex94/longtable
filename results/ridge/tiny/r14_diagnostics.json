@@ -1,0 +1,130 @@
+{
+  "fits": [
+    {
+      "series": "expanding_lam1",
+      "anchor": "2020-01-07",
+      "train_dates": 1,
+      "n_used": 4,
+      "weight_sum": 7.589235336856852
+    },
+    {
+      "series": "expanding_lam1",
+      "anchor": "2020-01-13",
+      "train_dates": 5,
+      "n_used": 17,
+      "weight_sum": 21.221412264886748
+    },
+    {
+      "series": "expanding_lam1",
+      "anchor": "2020-01-17",
+      "train_dates": 9,
+      "n_used": 32,
+      "weight_sum": 38.644977721030315
+    },
+    {
+      "series": "expanding_lam1",
+      "anchor": "2020-01-24",
+      "train_dates": 13,
+      "n_used": 45,
+      "weight_sum": 53.50244948770177
+    },
+    {
+      "series": "rolling_lam1",
+      "anchor": "2020-01-13",
+      "train_dates": 4,
+      "n_used": 13,
+      "weight_sum": 13.632176928029896
+    },
+    {
+      "series": "rolling_lam1",
+      "anchor": "2020-01-17",
+      "train_dates": 4,
+      "n_used": 15,
+      "weight_sum": 17.42356545614357
+    },
+    {
+      "series": "rolling_lam1",
+      "anchor": "2020-01-24",
+      "train_dates": 4,
+      "n_used": 13,
+      "weight_sum": 14.857471766671448
+    }
+  ],
+  "cold_label_weight_reads": 26,
+  "daily_stats": 13,
+  "warm_raw_reads": 0,
+  "warm_cache_hits": 40,
+  "warm_fit_ms_all_anchors": 57.19808395951986,
+  "fit_timings_cold": [
+    {
+      "series": "expanding_lam1",
+      "anchor": "2020-01-07",
+      "prep_ms": 4.53845807351172,
+      "merge_ms": 0.008249888196587563,
+      "canonical_ms": 0.02945796586573124,
+      "solve_ms": 0.09674998000264168,
+      "used_days": 1,
+      "n_used": 4
+    },
+    {
+      "series": "expanding_lam1",
+      "anchor": "2020-01-13",
+      "prep_ms": 14.514416921883821,
+      "merge_ms": 0.5471659824252129,
+      "canonical_ms": 0.028749927878379822,
+      "solve_ms": 0.09766709990799427,
+      "used_days": 5,
+      "n_used": 17
+    },
+    {
+      "series": "rolling_lam1",
+      "anchor": "2020-01-13",
+      "prep_ms": 0.9810000192373991,
+      "merge_ms": 0.03200001083314419,
+      "canonical_ms": 0.02008303999900818,
+      "solve_ms": 0.06720796227455139,
+      "used_days": 4,
+      "n_used": 13
+    },
+    {
+      "series": "expanding_lam1",
+      "anchor": "2020-01-17",
+      "prep_ms": 16.288833925500512,
+      "merge_ms": 1.5444159507751465,
+      "canonical_ms": 0.028957845643162727,
+      "solve_ms": 0.15529105439782143,
+      "used_days": 9,
+      "n_used": 32
+    },
+    {
+      "series": "rolling_lam1",
+      "anchor": "2020-01-17",
+      "prep_ms": 1.0581249371170998,
+      "merge_ms": 1.2309171725064516,
+      "canonical_ms": 0.035582808777689934,
+      "solve_ms": 0.10058307088911533,
+      "used_days": 4,
+      "n_used": 15
+    },
+    {
+      "series": "expanding_lam1",
+      "anchor": "2020-01-24",
+      "prep_ms": 17.316041979938745,
+      "merge_ms": 2.421583980321884,
+      "canonical_ms": 0.036207959055900574,
+      "solve_ms": 0.08683302439749241,
+      "used_days": 13,
+      "n_used": 45
+    },
+    {
+      "series": "rolling_lam1",
+      "anchor": "2020-01-24",
+      "prep_ms": 1.0429159738123417,
+      "merge_ms": 1.2173750437796116,
+      "canonical_ms": 0.02333405427634716,
+      "solve_ms": 0.061125028878450394,
+      "used_days": 4,
+      "n_used": 13
+    }
+  ]
+}

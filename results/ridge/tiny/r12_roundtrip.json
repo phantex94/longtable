@@ -1,0 +1,19 @@
+{
+  "roundtrip_key": "2020-01-02:label=r0:weight=r0",
+  "retry_receipts": [
+    45,
+    45
+  ],
+  "crash_points": [
+    "after_stage",
+    "after_publish"
+  ],
+  "crashes": 90,
+  "fit_lane_artifacts": 45,
+  "boundary_step": 1,
+  "crash_between_pin_and_marker": "2020-01-07",
+  "retry_artifacts_equal": 45,
+  "pack_month": "2020-01",
+  "pack_days": 13,
+  "used_days": 13
+}

@@ -1,0 +1,15 @@
+{
+  "revised_day": "2020-01-02",
+  "revision_known": "2020-01-07T12:30:00+08:00",
+  "anchor2_enter": [
+    "2020-01-02:label=r1:weight=r0",
+    "2020-01-03:label=r0:weight=r0",
+    "2020-01-06:label=r0:weight=r0",
+    "2020-01-07:label=r0:weight=r0",
+    "2020-01-08:label=r0:weight=r0"
+  ],
+  "anchor2_leave": [
+    "2020-01-02:label=r0:weight=r0"
+  ],
+  "drift": 3.552713678800501e-15
+}

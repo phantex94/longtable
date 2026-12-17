@@ -23,7 +23,7 @@ roadmap:
   phases:
     - { id: A, deliverable: "S0 seed preflight + S1 temporal/PIT/fallback/IO core", acceptance: "T-01..T-14 PASS", status: todo }
     - { id: B, deliverable: "S2 Barra B0->B4", acceptance: "B01..B12 PASS", status: todo }
-    - { id: C, deliverable: "S3 Ridge baseline->optimized", acceptance: "R01..R14 PASS", status: todo }
+    - { id: C, deliverable: "S3 Ridge baseline->optimized", acceptance: "R01..R14 PASS", status: done, evidence: "results/ridge/{tiny,dev}/correctness.csv; python -m quant_engine.acceptance --profile tiny|dev --case ridge" }
     - { id: D, deliverable: "S4 combined chain, Dask scaling, Tiny->Dev->Realistic benchmarks, final results/ + acceptance CLI", acceptance: "all mandatory test_matrix items reported; results/correctness.csv, timings.csv, run_manifest.json, REPORT.md", status: todo }
 graph_slice:
   nodes:

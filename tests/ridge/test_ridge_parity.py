@@ -10,7 +10,7 @@ import pytest
 
 from quant_engine.api import OutputStore, frames_identical
 from quant_engine.ridge import canonical_reduce, daily_gram
-from quant_engine.ridge.lab import STATS, _contribution_from, run_fits, run_full, run_incremental, run_sharded
+from quant_engine.ridge.lab import ATTEMPT, PIN, STATS, _contribution_from, run_fits, run_full, run_incremental, run_sharded
 from quant_engine.storage import InjectedCrash
 
 from .conftest import PROFILE, make_lab
@@ -120,6 +120,20 @@ class _CrashAt(OutputStore):
         return super().stage(draft, frame)
 
 
+class _CrashBeforeMarker(OutputStore):
+    """Ridge store that dies when the first FIT attempt record is staged (pin already published)."""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.pin_day = None
+
+    def stage(self, draft, frame):
+        if draft.kind == ATTEMPT and draft.diagnostics.get("status") == "FIT" and self.pin_day is None:
+            self.pin_day, self.series = draft.diagnostics["attempt_day"], draft.output_group
+            raise InjectedCrash("before_attempt_marker")
+        return super().stage(draft, frame)
+
+
 @pytest.mark.acceptance("R12")
 def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, ridge_evidence):
     shared = full_run("base")
@@ -145,33 +159,46 @@ def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, rid
     again = lab.ridge_store.put_artifact(STATS, rec.output_group, rec.use_day, lab.ridge_store.read(rec),
                                          snapshot=rec.snapshot, diagnostics=rec.diagnostics)
     assert again.commit_seq == rec.commit_seq and len(lab.ridge_store.receipts()) == before
-    # crash at every artifact boundary of the fit lane (after staging and after publishing the n-th artifact):
-    # nothing half-written becomes visible, and a plain retry converges to the uninterrupted result
-    n_artifacts = len(lab.ridge_store.receipts())
-    crash_out = tmp_path / "crash"
-    shutil.copytree(lab.out / "alpha", crash_out / "alpha")
+    # crash at artifact boundaries of the fit lane, each trial on a fresh store (after staging / after publishing
+    # the n-th artifact): nothing half-written becomes visible, and a plain retry converges to the full result
+    full_state = {r.key: lab.ridge_store.read(r) for r in lab.ridge_store.receipts()}
+    n_artifacts = len(full_state)
+    step = 1 if n_artifacts <= 200 else n_artifacts // 10              # every boundary at tiny, sampled at dev
     crashes = 0
-    step = 1 if n_artifacts <= 200 else n_artifacts // 50              # every boundary at tiny, sampled at dev
+
+    def converges(out) -> None:
+        retry = make_lab(ridge_cfg, lab.fixture, out)
+        run_fits(retry, retry.use_days)
+        got = {r.key: retry.ridge_store.read(r) for r in retry.ridge_store.receipts()}
+        assert got.keys() == full_state.keys()
+        assert all(frames_identical(got[k], full_state[k]) for k in got)
+
     for nth in range(1, n_artifacts + 1, step):
         for point in ("after_stage", "after_publish"):
-            crashing = make_lab(ridge_cfg, lab.fixture, crash_out)
-            crashing.ridge_store = _CrashAt(crash_out / "ridge", nth, point)
-            try:
+            out = tmp_path / f"crash_{nth}_{point}"
+            shutil.copytree(lab.out / "alpha", out / "alpha")
+            crashing = make_lab(ridge_cfg, lab.fixture, out)
+            crashing.ridge_store = _CrashAt(out / "ridge", nth, point)
+            with pytest.raises(InjectedCrash):
                 run_fits(crashing, crashing.use_days)
-            except InjectedCrash:
-                crashes += 1
-            visible = OutputStore(crash_out / "ridge")
-            for r in visible.receipts():
-                assert r.path is None or (crash_out / "ridge" / r.path).is_file()
-    assert crashes > 0
-    retry = make_lab(ridge_cfg, lab.fixture, crash_out)
-    run_full(retry)
-    keys_full = {r.key for r in lab.ridge_store.receipts()}
-    keys_retry = {r.key for r in retry.ridge_store.receipts()}
-    assert keys_full == keys_retry
-    for r in lab.ridge_store.receipts():
-        other = retry.ridge_store.receipt(r.output_group, r.use_day, r.snapshot, r.kind)
-        assert frames_identical(lab.ridge_store.read(r), retry.ridge_store.read(other))
+            crashes += 1
+            for r in OutputStore(out / "ridge").receipts():
+                assert r.path is not None and (out / "ridge" / r.path).is_file()
+            converges(out)
+    # the boundary that matters most: pin published, attempt record (commit marker) not yet written
+    out = tmp_path / "crash_before_marker"
+    shutil.copytree(lab.out / "alpha", out / "alpha")
+    marker = make_lab(ridge_cfg, lab.fixture, out)
+    marker.ridge_store = _CrashBeforeMarker(out / "ridge")
+    with pytest.raises(InjectedCrash):
+        run_fits(marker, marker.use_days)
+    pin_day = marker.ridge_store.pin_day
+    visible = OutputStore(out / "ridge")
+    assert any(r.kind == PIN and r.use_day == pin_day for r in visible.receipts())
+    assert not any(r.kind == ATTEMPT and r.use_day.endswith("@" + pin_day) for r in visible.receipts())
+    with pytest.raises(RuntimeError):                                   # infer refuses, never guesses a model
+        make_lab(ridge_cfg, lab.fixture, out).engine().book.model_for(marker.ridge_store.series, date.fromisoformat(pin_day))
+    converges(out)
     # compaction: a month pack replaces exactly its daily keys; a stale pack is ignored, never double counted
     ck = checkpoints(lab, "expanding_lam1")[-1]
     keys = ckpt_keys(lab, ck)
@@ -187,6 +214,7 @@ def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, rid
     assert np.array_equal(plain, ckpt_j(lab, ck))
     ridge_evidence("r12_roundtrip.json", {"roundtrip_key": rec.use_day, "retry_receipts": [before, before],
                                           "crash_points": ["after_stage", "after_publish"], "crashes": crashes,
-                                          "fit_lane_artifacts": n_artifacts,
-                                          "retry_artifacts_equal": len(keys_full), "pack_month": month,
+                                          "fit_lane_artifacts": n_artifacts, "boundary_step": step,
+                                          "crash_between_pin_and_marker": pin_day, "retry_artifacts_equal": len(full_state),
+                                          "pack_month": month,
                                           "pack_days": len(month_keys), "used_days": len(used_days(lab, ck))})

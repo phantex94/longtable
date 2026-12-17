@@ -1,0 +1,171 @@
+{
+  "tolerance": {
+    "atol": 1e-08,
+    "rtol": 1e-10
+  },
+  "rows": [
+    {
+      "scenario": "base",
+      "key": "2020-01-02:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 3.552713678800501e-15,
+      "max_rel_err": 2.0525743281144749e-16
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-03:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 1.7763568394002505e-15,
+      "max_rel_err": 1.7380822188947622e-16
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-06:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 8.881784197001252e-16,
+      "max_rel_err": 1.6387142390832195e-16
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-07:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 8.881784197001252e-16,
+      "max_rel_err": 6.387394645498802e-17
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-08:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 1.7763568394002505e-15,
+      "max_rel_err": 2.7247324633094756e-16
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-09:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 1.7763568394002505e-15,
+      "max_rel_err": 2.828186813282494e-16
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-10:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 1.7763568394002505e-15,
+      "max_rel_err": 2.0113741245759784e-16
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-13:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 1.7763568394002505e-15,
+      "max_rel_err": 1.9818590160511798e-16
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-14:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 4.440892098500626e-16,
+      "max_rel_err": 1.2014536464777588e-16
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-15:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 1.7763568394002505e-15,
+      "max_rel_err": 1.8309306751337896e-16
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-16:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 8.881784197001252e-16,
+      "max_rel_err": 1.2919840640273464e-16
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-17:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 2.220446049250313e-16,
+      "max_rel_err": 6.592345954824767e-17
+    },
+    {
+      "scenario": "base",
+      "key": "2020-01-21:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 2.220446049250313e-16,
+      "max_rel_err": 9.664978017893575e-17
+    },
+    {
+      "scenario": "timing",
+      "key": "2020-01-02:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 3.552713678800501e-15,
+      "max_rel_err": 2.0525743281144749e-16
+    },
+    {
+      "scenario": "timing",
+      "key": "2020-01-07:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 8.881784197001252e-16,
+      "max_rel_err": 6.387394645498802e-17
+    },
+    {
+      "scenario": "timing",
+      "key": "2020-01-09:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 1.7763568394002505e-15,
+      "max_rel_err": 2.828186813282494e-16
+    },
+    {
+      "scenario": "timing",
+      "key": "2020-01-10:label=r0:weight=r0",
+      "n_used": 0,
+      "max_abs_err": 0.0,
+      "max_rel_err": 0.0
+    },
+    {
+      "scenario": "timing",
+      "key": "2020-01-13:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 1.7763568394002505e-15,
+      "max_rel_err": 1.9818590160511798e-16
+    },
+    {
+      "scenario": "timing",
+      "key": "2020-01-14:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 4.440892098500626e-16,
+      "max_rel_err": 1.2014536464777588e-16
+    },
+    {
+      "scenario": "timing",
+      "key": "2020-01-15:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 1.7763568394002505e-15,
+      "max_rel_err": 1.8309306751337896e-16
+    },
+    {
+      "scenario": "timing",
+      "key": "2020-01-16:label=r0:weight=r0",
+      "n_used": 4,
+      "max_abs_err": 8.881784197001252e-16,
+      "max_rel_err": 1.2919840640273464e-16
+    },
+    {
+      "scenario": "timing",
+      "key": "2020-01-17:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 2.220446049250313e-16,
+      "max_rel_err": 6.592345954824767e-17
+    },
+    {
+      "scenario": "timing",
+      "key": "2020-01-21:label=r0:weight=r0",
+      "n_used": 3,
+      "max_abs_err": 2.220446049250313e-16,
+      "max_rel_err": 9.664978017893575e-17
+    }
+  ],
+  "max_abs_err": 3.552713678800501e-15,
+  "max_rel_err": 2.828186813282494e-16
+}

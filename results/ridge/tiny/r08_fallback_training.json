@@ -1,0 +1,191 @@
+{
+  "degraded_sample_days": [
+    "2020-01-03",
+    "2020-01-06",
+    "2020-01-08"
+  ],
+  "windows": {
+    "expanding_lam1:2020-01-07": {
+      "used": [
+        "2020-01-02"
+      ],
+      "excluded": {
+        "2020-01-01": "feature_degraded"
+      }
+    },
+    "expanding_lam1:2020-01-13": {
+      "used": [
+        "2020-01-02",
+        "2020-01-07"
+      ],
+      "excluded": {
+        "2020-01-01": "feature_degraded",
+        "2020-01-03": "feature_degraded",
+        "2020-01-06": "feature_degraded",
+        "2020-01-08": "feature_degraded"
+      }
+    },
+    "expanding_lam1:2020-01-17": {
+      "used": [
+        "2020-01-02",
+        "2020-01-07",
+        "2020-01-09",
+        "2020-01-10",
+        "2020-01-13",
+        "2020-01-14"
+      ],
+      "excluded": {
+        "2020-01-01": "feature_degraded",
+        "2020-01-03": "feature_degraded",
+        "2020-01-06": "feature_degraded",
+        "2020-01-08": "feature_degraded"
+      }
+    },
+    "expanding_lam1:2020-01-24": {
+      "used": [
+        "2020-01-02",
+        "2020-01-07",
+        "2020-01-09",
+        "2020-01-10",
+        "2020-01-13",
+        "2020-01-14",
+        "2020-01-15",
+        "2020-01-16",
+        "2020-01-17",
+        "2020-01-21"
+      ],
+      "excluded": {
+        "2020-01-01": "feature_degraded",
+        "2020-01-03": "feature_degraded",
+        "2020-01-06": "feature_degraded",
+        "2020-01-08": "feature_degraded"
+      }
+    },
+    "rolling_lam1:2020-01-13": {
+      "used": [
+        "2020-01-07"
+      ],
+      "excluded": {
+        "2020-01-03": "feature_degraded",
+        "2020-01-06": "feature_degraded",
+        "2020-01-08": "feature_degraded"
+      }
+    },
+    "rolling_lam1:2020-01-17": {
+      "used": [
+        "2020-01-09",
+        "2020-01-10",
+        "2020-01-13",
+        "2020-01-14"
+      ],
+      "excluded": {}
+    },
+    "rolling_lam1:2020-01-24": {
+      "used": [
+        "2020-01-15",
+        "2020-01-16",
+        "2020-01-17",
+        "2020-01-21"
+      ],
+      "excluded": {}
+    }
+  },
+  "l2_expanding": {
+    "2020-01-02": [
+      "UNAVAILABLE",
+      "parent_degraded",
+      0,
+      null
+    ],
+    "2020-01-03": [
+      "UNAVAILABLE",
+      "model_not_ready",
+      0,
+      null
+    ],
+    "2020-01-06": [
+      "UNAVAILABLE",
+      "parent_degraded",
+      0,
+      null
+    ],
+    "2020-01-07": [
+      "UNAVAILABLE",
+      "parent_degraded",
+      0,
+      null
+    ],
+    "2020-01-08": [
+      "FRESH",
+      null,
+      0,
+      "2020-01-08"
+    ],
+    "2020-01-09": [
+      "FALLBACK",
+      "parent_degraded",
+      1,
+      "2020-01-08"
+    ],
+    "2020-01-10": [
+      "FRESH",
+      null,
+      0,
+      "2020-01-10"
+    ],
+    "2020-01-13": [
+      "FALLBACK",
+      "model_not_ready",
+      1,
+      "2020-01-10"
+    ],
+    "2020-01-14": [
+      "FALLBACK",
+      "model_not_ready",
+      2,
+      "2020-01-10"
+    ],
+    "2020-01-15": [
+      "FRESH",
+      null,
+      0,
+      "2020-01-15"
+    ],
+    "2020-01-16": [
+      "FRESH",
+      null,
+      0,
+      "2020-01-16"
+    ],
+    "2020-01-17": [
+      "FRESH",
+      null,
+      0,
+      "2020-01-17"
+    ],
+    "2020-01-21": [
+      "FRESH",
+      null,
+      0,
+      "2020-01-21"
+    ],
+    "2020-01-22": [
+      "FRESH",
+      null,
+      0,
+      "2020-01-22"
+    ],
+    "2020-01-23": [
+      "FRESH",
+      null,
+      0,
+      "2020-01-23"
+    ],
+    "2020-01-24": [
+      "FRESH",
+      null,
+      0,
+      "2020-01-24"
+    ]
+  }
+}
