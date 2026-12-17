@@ -1,7 +1,8 @@
 """Acceptance CLI: run the T items, write correctness rows, run manifest and test log.
 
 python -m quant_engine.acceptance --profile tiny [--out results/core]
-Exit codes: 0 all mandatory core rows PASS, 1 a row failed, 2 refused request.
+python -m quant_engine.acceptance --profile tiny|dev --case barra [--config configs/barra/<profile>.yaml]
+Exit codes: 0 all mandatory rows PASS, 1 a row failed, 2 refused request.
 """
 from __future__ import annotations
 
@@ -51,9 +52,9 @@ def _git_revision() -> str | None:
     return done.stdout.strip() or None
 
 
-def _matrix_rows() -> list[dict]:
+def _matrix_rows(case: str = CASE) -> list[dict]:
     with (ROOT / "acceptance" / "test_matrix.csv").open() as handle:
-        return [r for r in csv.DictReader(handle) if r["case"] == CASE]
+        return [r for r in csv.DictReader(handle) if r["case"] == case]
 
 
 def _correctness(outcomes: list[dict], parity: dict, snapshot: str) -> list[dict]:
@@ -89,7 +90,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", required=True)
     parser.add_argument("--out", type=Path, default=ROOT / "results" / "core")
+    parser.add_argument("--case", choices=("core", "barra"), default="core")
+    parser.add_argument("--config", type=Path, help="barra only: YAML config (default configs/barra/<profile>.yaml)")
     args = parser.parse_args(argv)
+    if args.case == "barra":
+        from .barra.acceptance import main_barra
+        return main_barra(args.profile, args.config)
     if args.profile not in SUPPORTED_PROFILES:
         print(json.dumps({"refusal": "profile_not_implemented", "profile": args.profile,
                           "supported": SUPPORTED_PROFILES}), file=sys.stderr)

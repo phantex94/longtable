@@ -6,6 +6,7 @@ UNAVAILABLE and QUARANTINED commit a receipt with no rows.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from datetime import date
 from typing import Any, Mapping
@@ -69,7 +70,10 @@ def load_aligned_day(plan: DayPlan, alpha: AlphaSpec, catalog: Catalog,
             columns[parent] = cols
             raw[parent] = [(frame["instrument_id"].to_numpy(), _frame_values(frame, cols))]
         anchor = alpha.anchor or alpha.parents[0]
-    ids = sorted_unique_ids(raw[anchor][-1][0], label=anchor)
+    anchors = (anchor,) if isinstance(anchor, str) else tuple(anchor)
+    ids = sorted_unique_ids(raw[anchors[0]][-1][0], label=anchors[0])
+    for extra in anchors[1:]:  # union axis: each source is still refused on duplicates
+        ids = np.union1d(ids, sorted_unique_ids(raw[extra][-1][0], label=extra))
     arrays, present = {}, {}
     for name, days in raw.items():
         stack, mask = [], []
@@ -146,6 +150,7 @@ class Engine:
         self.planner = Planner(catalog, calendar, dag, max_fallback_depth=max_fallback_depth, verify=self._verify)
         self.release_gate = [GATE_DEPTH_UNSET] if max_fallback_depth is None else []
         self.kernel_runs: list[tuple[str, str]] = []  # (alpha, day) per kernel execution
+        self.stage_ms: list[dict] = []  # per kernel run / commit: wall ms of load, kernel, commit
         self._frames: dict[tuple[str, date], pl.DataFrame] = {}
         self._evidence: dict[tuple[str, date], dict] = {}
 
@@ -187,9 +192,14 @@ class Engine:
             if frame is None:
                 raise Refusal(Reason.PARENT_DEGRADED, {"parent": p, "day": plan.requested_di.isoformat()})
             parents[p] = frame
+        t0 = time.perf_counter()
         block = load_aligned_day(plan, alpha, self.catalog, parents)
+        t1 = time.perf_counter()
         result = run_operator(block, alpha.operator, dict(alpha.params))
+        t2 = time.perf_counter()
         self.kernel_runs.append((alpha.name, plan.requested_di.isoformat()))
+        self.stage_ms.append({"alpha": alpha.name, "day": plan.requested_di.isoformat(), "stage": "compute",
+                              "load_ms": (t1 - t0) * 1e3, "kernel_ms": (t2 - t1) * 1e3})
         return output_frame(plan.requested_di, result.ids, result.values, alpha.outputs)
 
     def materialize(self, name: str, day: date) -> pl.DataFrame | None:
@@ -229,7 +239,11 @@ class Engine:
             frame = self._frames.pop((name, di), None)
             frame = self.compute(plan) if frame is None else frame
             draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate)
-            return validate_and_commit(frame, draft, self.store)
+            t0 = time.perf_counter()
+            receipt = validate_and_commit(frame, draft, self.store)
+            self.stage_ms.append({"alpha": name, "day": di.isoformat(), "stage": "commit",
+                                  "commit_ms": (time.perf_counter() - t0) * 1e3})
+            return receipt
         if plan.status == Status.QUARANTINED:
             draft = draft_receipt(plan, alpha, status=Status.QUARANTINED, source_plan=plan,
                                   release_gate=self.release_gate, diagnostics=self._evidence.get((name, di), {}))

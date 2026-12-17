@@ -1,0 +1,44 @@
+{
+  "incremental": {
+    "receipts": 60,
+    "semantic_exact": true,
+    "mask_exact": true,
+    "max_abs_diff": 0.0,
+    "bitwise_equal": true
+  },
+  "restart_shuffled": {
+    "receipts": 60,
+    "semantic_exact": true,
+    "mask_exact": true,
+    "max_abs_diff": 0.0,
+    "bitwise_equal": true
+  },
+  "dask_w1_s1": {
+    "receipts": 60,
+    "semantic_exact": true,
+    "mask_exact": true,
+    "max_abs_diff": 0.0,
+    "bitwise_equal": true
+  },
+  "dask_w1_s3": {
+    "receipts": 60,
+    "semantic_exact": true,
+    "mask_exact": true,
+    "max_abs_diff": 0.0,
+    "bitwise_equal": true
+  },
+  "dask_w2_s1": {
+    "receipts": 60,
+    "semantic_exact": true,
+    "mask_exact": true,
+    "max_abs_diff": 0.0,
+    "bitwise_equal": true
+  },
+  "dask_w2_s3": {
+    "receipts": 60,
+    "semantic_exact": true,
+    "mask_exact": true,
+    "max_abs_diff": 0.0,
+    "bitwise_equal": true
+  }
+}

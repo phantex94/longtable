@@ -1,0 +1,374 @@
+"""Masked residualization kernels B1 (per column), B2 (mask groups), B3 (dense GEMM).
+
+Every fast result is published only under an a-posteriori forward-error
+certificate; otherwise SVD of Q_I, then 80-digit SVD within the cap, then QUARANTINE.
+"""
+from __future__ import annotations
+
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .basis import EPS, Basis, Policy, mp_left_basis, rank_verdict
+
+PATHS = ("B1", "B2", "B3")
+ROUTES = ("DIRECT", "COMPLEMENT", "SVD", "HIGH_PRECISION", "EMPTY", "EXACT_ZERO", "QUARANTINE")
+CERTIFICATE_MODEL = ("bound = (|Q_I^T r| + g|r|)/sigma_floor + g(|z| + |c|), g = 4 sqrt(n) eps; "
+                     "SVD adds an eps*sigma_max/gap subspace term; sqrt(n) rounding model, not interval arithmetic")
+
+
+@dataclass
+class ColumnReport:
+    column: int
+    group: int
+    route: str
+    n_valid: int
+    rank: int
+    cert_weighted: float
+    cert_raw: float
+    note: str = ""
+
+
+@dataclass
+class KernelResult:
+    residual: np.ndarray                  # float64 [N_axis, M]; NaN outside each column's valid set
+    columns: list[ColumnReport]
+    counts: dict
+    stage_ms: dict
+
+
+@dataclass(frozen=True)
+class Factor:
+    """Prepared operator of one exact mask; never holds a right-hand side."""
+    mode: str                             # gram | svd | mp | zero | quarantine
+    rank: int
+    vecs: np.ndarray | None = None        # gram: eigenvectors of G_I
+    lam: np.ndarray | None = None         # gram: eigenvalues of G_I
+    sigma_floor: float = 0.0              # gram: certified lower bound of sigma_min(Q_I)
+    uk: np.ndarray | None = None          # svd / mp: kept left singular vectors of Q_I
+    angle: float = 0.0                    # svd / mp: subspace error bound
+    evidence: dict = field(default_factory=dict)
+
+
+class FactorCache:
+    """LRU of factors keyed by (basis identity, mode, exact packed mask bytes, length, policy)."""
+
+    def __init__(self, max_entries: int = 256):
+        self.max_entries = max_entries
+        self._items: OrderedDict = OrderedDict()
+        self.hits = 0
+        self.builds = 0
+
+    def get(self, key, build):
+        if key in self._items:
+            self._items.move_to_end(key)
+            self.hits += 1
+            return self._items[key]
+        value = build()
+        self.builds += 1
+        self._items[key] = value
+        if len(self._items) > self.max_entries:
+            self._items.popitem(last=False)
+        return value
+
+
+class NoCache(FactorCache):
+    """Cache off: every factor is rebuilt (used by B1 and by the cache on/off parity test)."""
+
+    def get(self, key, build):
+        self.builds += 1
+        return build()
+
+
+def gram_factor(g: np.ndarray, n_terms: int, policy: Policy) -> Factor | None:
+    """Eigen-factor of a Gram matrix if its certified spectrum allows the normal equations."""
+    r = g.shape[0]
+    lam, vecs = np.linalg.eigh(g)
+    lam_max = float(lam[-1])
+    delta = (4.0 * np.sqrt(n_terms) + r) * EPS * max(1.0, lam_max)
+    floor = float(lam[0]) - delta
+    need = max(policy.gram_ratio_floor * lam_max, (policy.rcond ** 2) * float(np.trace(g)))
+    if not floor > need:
+        return None
+    return Factor("gram", r, vecs=vecs, lam=lam, sigma_floor=float(np.sqrt(floor)))
+
+
+def svd_factor(qi: np.ndarray, policy: Policy) -> Factor:
+    """Stable SVD of Q_I (never the Gram pseudo-inverse); unsettled rank goes to 80 digits or quarantine."""
+    n, r = qi.shape
+    if not qi.any():
+        return Factor("zero", 0)
+    u, s, _ = np.linalg.svd(qi, full_matrices=False)
+    rank, settled = rank_verdict(s, policy.rcond)
+    gamma = 4.0 * np.sqrt(n) * EPS
+    if settled:
+        gap = s[rank - 1] - (s[rank] if rank < s.size else 0.0) if rank else 1.0
+        return Factor("svd", rank, uk=np.ascontiguousarray(u[:, :rank]), angle=float(gamma * s[0] / gap))
+    if qi.size <= policy.mp_max_size and r <= policy.mp_max_cols:
+        uk, rank, ratios = mp_left_basis(qi, policy.rcond)
+        return Factor("mp", rank, uk=uk, angle=float(gamma), evidence={"mp_sigma_ratio": ratios})
+    return Factor("quarantine", rank, evidence={"numeric": "rank_unsettled", "sigma_ratio": (s / s[0]).tolist(),
+                                                "size": int(qi.size)})
+
+
+def _norms(a: np.ndarray) -> np.ndarray:
+    return np.linalg.norm(a, axis=0)
+
+
+def apply_gram(qi: np.ndarray, f: Factor, z: np.ndarray, h: np.ndarray | None = None):
+    """Residual r = z - Q_I c with G_I c = h, and its certified absolute bound per column."""
+    h = qi.T @ z if h is None else h
+    c = f.vecs @ ((f.vecs.T @ h) / f.lam[:, None])
+    r = z - qi @ c
+    gamma = 4.0 * np.sqrt(max(qi.shape[0], 1)) * EPS
+    g = qi.T @ r
+    bound = (_norms(g) + gamma * _norms(r)) / f.sigma_floor + gamma * (_norms(z) + _norms(c))
+    return r, bound
+
+
+def apply_svd(f: Factor, z: np.ndarray):
+    """Residual against the kept left singular subspace and its bound per column."""
+    if f.rank == 0:
+        return z.copy(), np.full(z.shape[1], EPS) * _norms(z)
+    uk = f.uk
+    r = z - uk @ (uk.T @ z)
+    gamma = 4.0 * np.sqrt(uk.shape[0]) * EPS
+    defect = float(np.abs(uk.T @ uk - np.eye(f.rank)).max()) * f.rank
+    g = uk.T @ r
+    bound = (_norms(g) + gamma * _norms(r)) / max(1.0 - defect, 0.5) + (f.angle + gamma) * _norms(z)
+    return r, bound
+
+
+def certified(bound, z, y, s, policy: Policy):
+    """(ok mask, weighted cert, raw cert) against safety * budget, denominators per ACCEPTANCE §A."""
+    cw = bound / np.maximum(_norms(z), 1e-30)
+    craw = (bound / s.min()) / np.maximum(_norms(y), 1e-30)
+    ok = (cw <= policy.certificate_safety * policy.weighted_budget) & \
+         (craw <= policy.certificate_safety * policy.raw_budget)
+    return ok, cw, craw
+
+
+def mask_groups(valid: np.ndarray) -> list[tuple[np.ndarray, list[int], bytes]]:
+    """Columns grouped by exact packed mask bytes (first-seen order)."""
+    groups: dict[bytes, list[int]] = {}
+    for j in range(valid.shape[1]):
+        groups.setdefault(np.packbits(valid[:, j]).tobytes(), []).append(j)
+    return [(valid[:, cols[0]].copy(), cols, key) for key, cols in groups.items()]
+
+
+class _Run:
+    """One kernel call: shared state, timers and reports."""
+
+    def __init__(self, basis: Basis, y: np.ndarray, policy: Policy, cache: FactorCache):
+        self.b, self.y, self.policy, self.cache = basis, y, policy, cache
+        self.valid = np.isfinite(y)
+        self.out = np.full(y.shape, np.nan)
+        self.reports: dict[int, ColumnReport] = {}
+        self.ms = dict.fromkeys(("gram_ms", "rhs_ms", "solve_ms", "verify_ms"), 0.0)
+        self.hits0, self.builds0 = cache.hits, cache.builds
+
+    def tick(self, name: str, t0: float) -> float:
+        now = time.perf_counter()
+        self.ms[name] += (now - t0) * 1e3
+        return now
+
+    def key(self, mode: str, rows: np.ndarray, packed: bytes | None = None):
+        packed = np.packbits(rows).tobytes() if packed is None else packed
+        return (self.b.identity, mode, rows.size, packed, self.policy.label)
+
+    def report(self, cols, group, route, n, rank, cw=None, craw=None, note=""):
+        for k, j in enumerate(cols):
+            self.reports[j] = ColumnReport(j, group, route, n, rank,
+                                           float(cw[k]) if cw is not None else 0.0,
+                                           float(craw[k]) if craw is not None else 0.0, note)
+
+    def trivial(self, rows, cols, group) -> bool:
+        """EMPTY / EXACT_ZERO columns; True when handled."""
+        n = int(rows.sum())
+        if n == 0 or self.b.route == "EMPTY_AXIS":
+            self.report(cols, group, "EMPTY", n, 0)
+            return True
+        if self.b.rank == 0:
+            self.out[np.ix_(rows, cols)] = self.y[np.ix_(rows, cols)]
+            self.report(cols, group, "EXACT_ZERO", n, 0)
+            return True
+        return False
+
+    def publish(self, rows, cols, r, s_i):
+        self.out[np.ix_(rows, cols)] = r / s_i[:, None]
+
+    def robust(self, rows, cols, group, packed=None, note=""):
+        """SVD of Q_I, then 80 digits, then QUARANTINE; certificate checked at each step."""
+        t0 = time.perf_counter()
+        qi = self.b.q[rows]
+        s_i = self.b.sqrt_w[rows]
+        y = self.y[np.ix_(rows, cols)]
+        z = s_i[:, None] * y
+        f = self.cache.get(self.key("svd", rows, packed), lambda: svd_factor(qi, self.policy))
+        t0 = self.tick("gram_ms", t0)
+        if f.mode == "zero":
+            self.publish(rows, cols, z, s_i)
+            self.report(cols, group, "EXACT_ZERO", int(rows.sum()), 0, note=note)
+            return
+        if f.mode == "quarantine":
+            self.report(cols, group, "QUARANTINE", int(rows.sum()), f.rank, note=str(f.evidence))
+            return
+        r, bound = apply_svd(f, z)
+        t0 = self.tick("solve_ms", t0)
+        ok, cw, craw = certified(bound, z, y, s_i, self.policy)
+        self.tick("verify_ms", t0)
+        route = "HIGH_PRECISION" if f.mode == "mp" else "SVD"
+        good = [c for c, k in zip(cols, ok) if k]
+        if good:
+            idx = np.flatnonzero(ok)
+            self.publish(rows, good, r[:, idx], s_i)
+            self.report(good, group, route, int(rows.sum()), f.rank, cw[idx], craw[idx], note)
+        bad = np.flatnonzero(~ok)
+        if bad.size and f.mode == "svd" and qi.size <= self.policy.mp_max_size and \
+                qi.shape[1] <= self.policy.mp_max_cols:
+            uk, rank, _ = mp_left_basis(qi, self.policy.rcond)
+            self.cache.builds += 1                     # counted as a factorization, not cached
+            hp = type(f)("mp", rank, uk=uk, angle=4.0 * np.sqrt(qi.shape[0]) * EPS)
+            r2, b2 = apply_svd(hp, z[:, bad])
+            ok2, cw2, craw2 = certified(b2, z[:, bad], y[:, bad], s_i, self.policy)
+            for k, j in enumerate(bad):
+                if ok2[k]:
+                    self.publish(rows, [cols[j]], r2[:, [k]], s_i)
+                    self.report([cols[j]], group, "HIGH_PRECISION", int(rows.sum()), rank,
+                                cw2[[k]], craw2[[k]], note)
+                else:
+                    self.report([cols[j]], group, "QUARANTINE", int(rows.sum()), rank, cw2[[k]], craw2[[k]],
+                                "certificate_failed_after_high_precision")
+            return
+        for j in bad:
+            self.report([cols[j]], group, "QUARANTINE", int(rows.sum()), f.rank, cw[[j]], craw[[j]],
+                        "certificate_failed")
+
+    def compact(self, rows, cols, group, packed=None):
+        """Gather Q_I once, direct Gram factor (cached), multi-RHS solve, certify; else robust."""
+        if self.trivial(rows, cols, group):
+            return
+        t0 = time.perf_counter()
+        qi = self.b.q[rows]
+        s_i = self.b.sqrt_w[rows]
+        y = self.y[np.ix_(rows, cols)]
+        z = s_i[:, None] * y
+        f = self.cache.get(self.key("direct", rows, packed),
+                           lambda: gram_factor(qi.T @ qi, qi.shape[0], self.policy))
+        t0 = self.tick("gram_ms", t0)
+        if f is None:
+            self.robust(rows, cols, group, packed, note="gram_ineligible")
+            return
+        h = qi.T @ z
+        t0 = self.tick("rhs_ms", t0)
+        r, bound = apply_gram(qi, f, z, h)
+        t0 = self.tick("solve_ms", t0)
+        ok, cw, craw = certified(bound, z, y, s_i, self.policy)
+        self.tick("verify_ms", t0)
+        idx = np.flatnonzero(ok)
+        if idx.size:
+            good = [cols[k] for k in idx]
+            self.publish(rows, good, r[:, idx], s_i)
+            self.report(good, group, "DIRECT", int(rows.sum()), f.rank, cw[idx], craw[idx])
+        bad = [cols[k] for k in np.flatnonzero(~ok)]
+        if bad:
+            self.robust(rows, bad, group, packed, note="gram_certificate_failed")
+
+    def dense(self, groups):
+        """B3: H = Q^T Z0 in one GEMM, complement Gram per group, one GEMM projection and check."""
+        b = self.b
+        t0 = time.perf_counter()
+        cols_all = [j for _, cols, _ in groups for j in cols]
+        y = self.y[:, cols_all]
+        valid = self.valid[:, cols_all]
+        z0 = np.where(valid, b.sqrt_w[:, None] * np.nan_to_num(y), 0.0)  # scratch RHS only
+        h = b.q.T @ z0
+        t0 = self.tick("rhs_ms", t0)
+        c = np.zeros_like(h)
+        floors = np.zeros(len(cols_all))
+        factors = []
+        pos = 0
+        for rows, cols, packed in groups:
+            k = len(cols)
+            comp = ~rows
+            def build(comp=comp):
+                qc = b.q[comp]
+                return gram_factor(b.g0 - qc.T @ qc, b.q.shape[0], self.policy)
+            f = self.cache.get(self.key("complement", rows, packed), build)
+            factors.append(f)
+            if f is not None:
+                sl = slice(pos, pos + k)
+                c[:, sl] = f.vecs @ ((f.vecs.T @ h[:, sl]) / f.lam[:, None])
+                floors[sl] = f.sigma_floor
+            pos += k
+        t0 = self.tick("gram_ms", t0)
+        r0 = np.where(valid, z0 - b.q @ c, 0.0)
+        t0 = self.tick("solve_ms", t0)
+        g = b.q.T @ r0
+        gamma = 4.0 * np.sqrt(b.q.shape[0]) * EPS
+        pos = 0
+        for gi, ((rows, cols, packed), f) in enumerate(zip(groups, factors)):
+            k = len(cols)
+            sl = slice(pos, pos + k)
+            pos += k
+            group = self._group_ids[packed]
+            if f is None:
+                self.robust(rows, cols, group, packed, note="complement_gram_ineligible")
+                continue
+            z = z0[rows][:, sl]
+            r = r0[rows][:, sl]
+            s_i = b.sqrt_w[rows]
+            bound = (_norms(g[:, sl]) + gamma * _norms(r)) / f.sigma_floor + gamma * (_norms(z) + _norms(c[:, sl]))
+            ok, cw, craw = certified(bound, z, y[rows][:, sl], s_i, self.policy)
+            route = "COMPLEMENT" if (~rows).any() else "DIRECT"
+            idx = np.flatnonzero(ok)
+            if idx.size:
+                good = [cols[k2] for k2 in idx]
+                self.publish(rows, good, r[:, idx], s_i)
+                self.report(good, group, route, int(rows.sum()), f.rank, cw[idx], craw[idx])
+            bad = [cols[k2] for k2 in np.flatnonzero(~ok)]
+            if bad:
+                self.robust(rows, bad, group, packed, note="complement_certificate_failed")
+        self.tick("verify_ms", t0)
+
+    def counts(self, n_groups: int) -> dict:
+        routes = {r: 0 for r in ROUTES}
+        for rep in self.reports.values():
+            routes[rep.route] += 1
+        return {"columns": int(self.y.shape[1]), "mask_groups": n_groups,
+                "factorizations": self.cache.builds - self.builds0,
+                "factor_cache_hits": self.cache.hits - self.hits0, **{r.lower(): n for r, n in routes.items()}}
+
+
+def residualize(basis: Basis, y: np.ndarray, *, path: str, policy: Policy,
+                cache: FactorCache | None = None) -> KernelResult:
+    """Residuals of alphas y [N_axis, M] (NaN = not observed) against one prepared basis."""
+    if path not in PATHS:
+        raise ValueError(f"path must be one of {PATHS}")
+    if y.shape[0] != basis.axis_ids.size:
+        raise ValueError("alpha block is not on the basis axis")
+    cache = NoCache() if path == "B1" or cache is None else cache
+    run = _Run(basis, y, policy, cache)
+    if path == "B1":
+        n_groups = y.shape[1]
+        for j in range(y.shape[1]):
+            rows = run.valid[:, j]
+            run.compact(rows, [j], j)
+    else:
+        groups = mask_groups(run.valid)
+        n_groups = len(groups)
+        run._group_ids = {packed: gi for gi, (_, _, packed) in enumerate(groups)}
+        dense = []
+        for gi, (rows, cols, packed) in enumerate(groups):
+            if run.trivial(rows, cols, gi):
+                continue
+            if path == "B3" and rows.mean() >= policy.dense_coverage:
+                dense.append((rows, cols, packed))
+            else:
+                run.compact(rows, cols, gi, packed)
+        if dense:
+            run.dense(dense)
+    columns = [run.reports[j] for j in range(y.shape[1])]
+    return KernelResult(run.out, columns, run.counts(n_groups), run.ms)

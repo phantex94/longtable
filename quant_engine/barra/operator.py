@@ -1,0 +1,147 @@
+"""Barra residualization as an Engine L1 Operator (paths B0..B3) with a per-day report sidecar.
+
+Axis: union of exposure, weight and alpha ids; basis on the legal risk rows;
+output rows = alpha ids (non-intersection NaN). Uncertified columns quarantine the group.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ..catalog import DatasetRegistry
+from ..records import AlignedBlock, AlphaSpec, Operator, Reason, Refusal
+from .basis import Basis, Policy, legal_axis, prepare_basis
+from .kernel import FactorCache, KernelResult, residualize
+
+EXPOSURE, WEIGHT, ALPHA = "barra/exposure", "barra/weight", "barra/raw_alpha"
+OPERATOR_NAME = "barra_residual"
+OPERATOR_VERSION = "1"
+
+
+@dataclass
+class DayReport:
+    """What one kernel run did; pipeline.run_days commits its columns as a `barra_route` artifact."""
+    use_day: str
+    path: str
+    basis_identity: str
+    basis_route: str
+    basis_rank: int
+    axis_n: int
+    alpha_rows: int
+    alpha_outside_axis: int
+    ortho_defect: float
+    counts: dict
+    stage_ms: dict
+    columns: list
+    quarantined: bool
+    arrays: dict = field(default_factory=dict, repr=False)   # x, w, y, residual, basis (bench / tests)
+
+
+BASIS_CACHE_DAYS = 8   # in-process bases kept (one per use_day / version); older ones are dropped
+
+
+def basis_identity(block: AlignedBlock, axis_n: int, policy: Policy) -> str:
+    """Readable identity: input snapshot label, use_day, exposure and weight versions, axis size, policy."""
+    snaps = {n.spec.dataset: ",".join(r.snapshot_id for r in n.chosen) for n in block.plan.needs}
+    return (f"snapshot={block.plan.snapshot}|use_day={block.use_day.isoformat()}|exposure={snaps.get(EXPOSURE)}"
+            f"|weight={snaps.get(WEIGHT)}|axis_n={axis_n}|{policy.label}")
+
+
+class BarraRunner:
+    """Holds the factor cache, basis cache and day reports of one process."""
+
+    def __init__(self, *, path: str = "B3", policy: Policy | None = None, cache: FactorCache | None = None,
+                 keep_arrays: bool = False):
+        self.path = path
+        self.policy = policy or Policy()
+        self.cache = cache if cache is not None else FactorCache()
+        self.keep_arrays = keep_arrays
+        self.bases: dict[str, tuple[Basis, tuple]] = {}
+        self.reports: dict[str, DayReport] = {}
+        self.basis_builds = 0
+
+    @property
+    def operator(self) -> Operator:
+        return Operator(OPERATOR_NAME, f"{OPERATOR_VERSION}-{self.path}", self.kernel)
+
+    def basis(self, identity: str, ids, x, w) -> Basis:
+        """Prepared basis of this identity; a cached one is reused only if its inputs are equal in content."""
+        if identity in self.bases:
+            basis, inputs = self.bases[identity]
+            if all(np.array_equal(a, b) for a, b in zip(inputs, (ids, x, w))):
+                return basis
+            raise Refusal(Reason.CONTENT_CONFLICT, {"basis": identity, "cached_inputs": "differ"})
+        basis = prepare_basis(ids, x, w, identity, self.policy)
+        self.bases[identity] = (basis, (ids.copy(), x.copy(), w.copy()))
+        self.basis_builds += 1
+        while len(self.bases) > BASIS_CACHE_DAYS:
+            self.bases.pop(next(iter(self.bases)))
+        return basis
+
+    def kernel(self, block: AlignedBlock, params: dict):
+        """Engine Operator fn: (alpha ids, residual values [rows, M])."""
+        t0 = time.perf_counter()
+        x = block.arrays[EXPOSURE][-1]
+        w = block.arrays[WEIGHT][-1][:, 0]
+        y = block.arrays[ALPHA][-1]
+        in_alpha = block.present[ALPHA][-1]
+        risk_present = block.present[EXPOSURE][-1] & block.present[WEIGHT][-1]
+        axis = legal_axis(x, w, risk_present)
+        identity = basis_identity(block, int(axis.sum()), self.policy)
+        basis = self.basis(identity, block.ids[axis], x[axis], w[axis])
+        t1 = time.perf_counter()
+        if self.path == "B0":
+            result = reference_path(x[axis], w[axis], y[axis], self.policy)
+        else:
+            result = residualize(basis, y[axis], path=self.path, policy=self.policy, cache=self.cache)
+        full = np.full(y.shape, np.nan)
+        full[axis] = result.residual
+        stage = {"basis_ms": (t1 - t0) * 1e3, **result.stage_ms}
+        quarantined = [c for c in result.columns if c.route == "QUARANTINE"]
+        report = DayReport(block.use_day.isoformat(), self.path, identity, basis.route, basis.rank,
+                           int(axis.sum()), int(in_alpha.sum()), int((in_alpha & ~axis).sum()), basis.ortho_defect,
+                           result.counts, stage, [c.__dict__ for c in result.columns], bool(quarantined))
+        if self.keep_arrays:
+            report.arrays = {"x": x[axis], "w": w[axis], "y": y[axis], "residual": result.residual,
+                             "basis": basis, "axis_ids": block.ids[axis]}
+        self.reports[report.use_day] = report
+        if quarantined:
+            raise Refusal(Reason.INVALID_INPUT, {"numeric": "uncertified_columns",
+                                                 "columns": [{"column": c.column, "note": c.note}
+                                                             for c in quarantined]})
+        return block.ids[in_alpha], full[in_alpha]
+
+
+def reference_path(x, w, y, policy: Policy) -> KernelResult:
+    """B0: independent raw SX_I SVD per alpha (reference/oracles.py), no basis or cache."""
+    from reference.oracles import raw_wls_residual
+    from .kernel import ColumnReport
+    t0 = time.perf_counter()
+    out = np.full(y.shape, np.nan)
+    cols = []
+    for j in range(y.shape[1]):
+        if x.shape[0] == 0:
+            cols.append(ColumnReport(j, j, "EMPTY", 0, 0, 0.0, 0.0))
+            continue
+        ref = raw_wls_residual(x, w, y[:, j], rcond=policy.rcond)
+        out[:, j] = ref.residual
+        route = {"REFERENCE": "SVD"}.get(ref.status, ref.status)
+        cols.append(ColumnReport(j, j, route, int(ref.mask.sum()), ref.rank, 0.0, 0.0, "raw_reference"))
+    routes = {}
+    for c in cols:
+        routes[c.route.lower()] = routes.get(c.route.lower(), 0) + 1
+    counts = {"columns": y.shape[1], "mask_groups": y.shape[1], "factorizations": y.shape[1],
+              "factor_cache_hits": 0, **routes}
+    return KernelResult(out, cols, counts, {"solve_ms": (time.perf_counter() - t0) * 1e3})
+
+
+def barra_spec(registry: DatasetRegistry, runner: BarraRunner, *, p: int, m: int,
+               name: str = "barra_residual") -> AlphaSpec:
+    """L1 output group: one residual column per raw alpha, all committed or fallen back together."""
+    factors = tuple(f"x_{k:02d}" for k in range(p))
+    alphas = tuple(f"alpha_{j:03d}" for j in range(m))
+    sources = (registry.spec(EXPOSURE, factors), registry.spec(WEIGHT, ("w",)), registry.spec(ALPHA, alphas))
+    return AlphaSpec(name, "L1", 1, sources, (), alphas, runner.operator, (("path", runner.path),),
+                     anchor=(EXPOSURE, WEIGHT, ALPHA))

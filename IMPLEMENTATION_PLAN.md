@@ -55,6 +55,7 @@ receipt = validate_and_commit(result, plan, output_group)
 - B3 Dense GEMM，临时 zero scratch rhs；稳健 direct-first，只有通过证书/误差门槛可用 complement，边界 SVD 或高精度/隔离。对照独立 Q_I SVD 和 raw WLS；rank threshold 非等价单独记录。
 - B4 Dask 按日期块执行 B3，保证文件打开和 common basis prepare 不乘 Alpha 数；只传小引用，Worker 不将巨型 Block 返回 Scheduler。
 - B01…B12 全部验收；记录 mask 组数、route、fallback 数与阶段计时。
+- 实现说明（LTQE-2，2026-12-17）：代码在 `quant_engine/barra/`（见其 README），仅用 Python + NumPy/SciPy/Polars/Dask/pyarrow/mpmath（无 Rust/C/Cython 扩展；Numba 仅在实测有效时用于热循环）；所有运行参数来自 YAML（`configs/barra/tiny.yaml`、`dev.yaml`，`load_config` 校验）；验收入口 `python -m quant_engine.acceptance --profile tiny|dev --case barra`。变更记录见 docs/CHANGELOG.md。
 
 ## 4. Stage S3：Ridge baseline → optimized
 

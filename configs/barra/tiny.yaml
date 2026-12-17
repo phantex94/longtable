@@ -1,0 +1,39 @@
+# Barra evidence run, tiny profile (shape from config/lab.json barra.profiles.tiny).
+case: barra
+profile: tiny
+seed: 261217
+work_dir: data/barra/tiny          # generated fixtures + output stores; gitignored, rebuildable
+out_dir: results/barra/tiny
+evaluation:
+  paths: [B1, B2, B3]
+  variants:
+    - {name: base, scenario: base, mask_case: shared, coverage: null}
+    - {name: independent, scenario: base, mask_case: independent, coverage: null}
+    - {name: high_leverage_missing, scenario: base, mask_case: high_leverage_missing, coverage: null}
+    - {name: empty, scenario: base, mask_case: empty, coverage: null}
+    - {name: exact_zero, scenario: base, mask_case: exact_zero, coverage: null}
+    - {name: rank_deficient, scenario: base, mask_case: rank_deficient, coverage: null}
+    - {name: near_threshold, scenario: base, mask_case: near_threshold, coverage: null}
+    - {name: timing, scenario: timing, mask_case: shared, coverage: null}
+    - {name: invalid, scenario: invalid, mask_case: shared, coverage: null}
+    - {name: cov010, scenario: base, mask_case: shared, coverage: 0.1}
+    - {name: cov050, scenario: base, mask_case: shared, coverage: 0.5}
+    - {name: cov095, scenario: base, mask_case: shared, coverage: 0.95}
+    - {name: cov100, scenario: base, mask_case: shared, coverage: 1.0}
+timing:
+  paths: [B0, B1, B2, B3]
+  warmup_runs: 1
+  repetitions: 5
+dask:
+  workers: [1, 4]
+  shard_days: [1, 4]
+  threads_per_worker: 1
+policy:
+  rcond: 1.0e-12
+  weighted_budget: 1.0e-8           # ACCEPTANCE §A, not to be relaxed
+  raw_budget: 1.0e-8
+  certificate_safety: 0.1
+  gram_ratio_floor: 1.0e-8
+  mp_max_size: 13000
+  mp_max_cols: 16
+  dense_coverage: 0.5

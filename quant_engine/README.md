@@ -25,9 +25,9 @@ receipts = run_use_day(engine, di)                         # all groups, L1 -> L
 | `DatasetRegistry`, `Catalog` | source specs (shift is *additional* to alpha_offset), manifest, PIT version choice, integrity preflight |
 | `Dag`, `Planner`, `resolve_day`, `resolve_window` | per-day decision before the day's output is written; memoised. A day FRESH by manifest is confirmed by its committed receipt or one cached computation (quarantine, runtime parent degradation), so every run order decides the same |
 | `resolve_training_day` | label/weight of a `sample_data_day` as known at a fit cutoff; `feature_plans` (every required L1 at use_day next_td(t), from `Engine.planner`, required) — any non-FRESH → `EXCLUDED`; absent label keeps its reason (`label_not_mature` only if not yet available) |
-| `load_aligned_day`, `gather_map`, `gather` | dense float64 block `[W, N, C]` per source on one sorted id axis; `-1` = absent → NaN |
+| `load_aligned_day`, `gather_map`, `gather` | dense float64 block `[W, N, C]` per source on one sorted id axis (`AlphaSpec.anchor`: one source, or a tuple → union of their ids); `-1` = absent → NaN |
 | `run_operator` | kernel slot: `Operator(name, version, fn(block, params) -> (ids, values[N, outputs]))` |
-| `Engine.run`, `validate_and_commit`, `OutputStore` | stage → verify → single-writer commit; receipts.jsonl is the only visibility |
+| `Engine.run`, `validate_and_commit`, `OutputStore` | stage → verify → single-writer commit; receipts.jsonl is the only visibility; `Engine.stage_ms` records load / kernel / commit wall ms per day |
 | `OutputStore.put_artifact` | commit non-LongTable artifacts (daily stats, candidate models, pins) by readable key |
 | `frames_identical` | exact content comparison (float bits, one canonical NaN) for bitwise parity |
 
@@ -56,6 +56,10 @@ Every receipt carries `release_gate: ["max_fallback_depth_unset"]` while `max_fa
 - Full / incremental / restart / shuffled runs share this one path; T-12 checks their parity.
 - A store holds one snapshot label per frozen manifest (`Catalog(snapshot=...)`, default: fixture folder name);
   a committed receipt is reused only with the same operator version, otherwise `CONTENT_CONFLICT`.
+
+## Barra (LTQE-2)
+`quant_engine/barra/` — see its README: Barra L1 operator (paths B0..B3), B4 Dask date blocks, YAML-driven
+pipeline functions (`configs/barra/*.yaml`), `python -m quant_engine.acceptance --profile tiny|dev --case barra`.
 
 ## Acceptance
 `python -m quant_engine.acceptance --profile tiny` runs `pytest tests checks` and writes `results/core/`

@@ -1,0 +1,79 @@
+{
+  "run_id": "barra-acceptance-tiny-20261217T155131Z",
+  "timestamp": "2026-12-17T15:51:31.068861+00:00",
+  "model_used_if_host_verified": "claude-opus-5-5 (declared by the host session)",
+  "git_revision": "c32ce0dd638a777491a56b2b633a5ecd16125324",
+  "environment": {
+    "os": "macOS-27.0-arm64-arm-64bit-Mach-O",
+    "python": "3.13.18",
+    "cpus": 12,
+    "cpu": "arm",
+    "ram_gb": 32.0,
+    "disk_free_gb": 780.6,
+    "versions": {
+      "numpy": "2.5.5",
+      "polars": "2.2.0",
+      "pyarrow": "26.0.1",
+      "dask": "2026.11.0",
+      "distributed": "2026.11.0",
+      "scipy": "1.18.1",
+      "mpmath": "1.4.1",
+      "pyyaml": "6.0.5",
+      "psutil": "7.2.2"
+    },
+    "blas": [],
+    "threadpools": [],
+    "worker_threads": 1
+  },
+  "seed": 261217,
+  "scenario": [
+    "base",
+    "independent",
+    "high_leverage_missing",
+    "empty",
+    "exact_zero",
+    "rank_deficient",
+    "near_threshold",
+    "timing",
+    "invalid",
+    "cov010",
+    "cov050",
+    "cov095",
+    "cov100"
+  ],
+  "profile": "tiny",
+  "config_ref": [
+    "/Users/frank/.herdr/worktrees/LongTable_Quant_Engine_DevKit/work-2-feat-barra-s2-barra-residualiz/configs/barra/tiny.yaml",
+    "config/lab.json"
+  ],
+  "input_snapshot_ref": "mock/generate.py barra tiny (rebuilt under /Users/frank/.herdr/worktrees/LongTable_Quant_Engine_DevKit/work-2-feat-barra-s2-barra-residualiz/data/barra/tiny)",
+  "commands": [
+    "python -m quant_engine.acceptance --profile tiny --case barra",
+    "-m pytest tests/test_barra_kernel.py tests/test_barra_engine.py -v -p no:cacheprovider"
+  ],
+  "correctness_csv": "results/barra/tiny/correctness.csv",
+  "timings_csv": "results/barra/tiny/timings.csv",
+  "semantic_exact": "PASS",
+  "numeric_tolerance": "PASS",
+  "bitwise_strict": "NOT_APPROVED (measured bitwise_equal=True on B4/incremental/restart; O2)",
+  "all_failures_and_quarantines": [
+    {
+      "route_totals": {
+        "columns": 1764,
+        "mask_groups": 1176,
+        "factorizations": 1228,
+        "factor_cache_hits": 0,
+        "direct": 892,
+        "complement": 374,
+        "svd": 288,
+        "high_precision": 0,
+        "empty": 66,
+        "exact_zero": 144,
+        "quarantine": 0
+      }
+    }
+  ],
+  "performance_target_comparison": null,
+  "stop_reason": null,
+  "notes": "Bitwise equality is measured on this machine's backend for B3 sequential vs B4 Dask / incremental / restart only; it is not a strict production approval (O2). Certificates use a sqrt(n) rounding model, not interval arithmetic (results/DECISIONS.md B-series). pytest exit code 0."
+}

@@ -88,7 +88,7 @@ class AlphaSpec:
     outputs: tuple[str, ...]
     operator: Operator
     params: tuple[tuple[str, Any], ...] = ()
-    anchor: str | None = None  # dataset or parent whose ids form the cross-section
+    anchor: str | tuple[str, ...] | None = None  # dataset(s) whose ids (union) form the axis
 
 
 @dataclass(frozen=True)

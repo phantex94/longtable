@@ -1,0 +1,64 @@
+# quant_engine.barra — LT-TC01 Barra residualization (LTQE-2)
+
+Prepared Barra residualization on the core Engine (`quant_engine.api`). Pure Python: NumPy, Polars, Dask,
+mpmath (80-digit route). Every run parameter comes from one YAML config (`configs/barra/*.yaml`).
+
+## Interface
+
+```python
+from quant_engine.barra.config import load_config          # YAML -> frozen BarraConfig (ConfigError on mistakes)
+from quant_engine.barra.pipeline import run_barra, run_days, run_dask, evaluate, benchmark, compare_stores
+from quant_engine.barra import BarraRunner, barra_spec, residualize, prepare_basis, Policy, FactorCache
+
+summary = run_barra(load_config("configs/barra/tiny.yaml"))   # tables + timings + parity in config.out_dir
+```
+
+| Function | Does |
+|---|---|
+| `load_config(path)` / `parse_config(dict)` | validate every field (all required, unknown keys refused, dotted names in errors) |
+| `run_days(fixture, store, days, path=, policy=, shape=)` | one path (B0..B3) over use_days through `Engine.run` (PIT, fallback, commit) |
+| `run_dask(client, fixture, store, shard_days=, ...)` | B4: B3 per date block in Dask worker processes; tasks return small summaries only |
+| `evaluate(config)` | error table per published column vs stored-Q_I SVD and raw SX_I WLS + route table per day |
+| `benchmark(config)` | paired timings (warm-up + repetitions, paths interleaved), restart / incremental / Dask parity vs B3 |
+| `run_barra(config)` | all of the above, written to `config.out_dir` |
+
+Acceptance: `python -m quant_engine.acceptance --profile tiny|dev --case barra [--config ...]` runs
+`tests/test_barra_*.py` at that profile, then `run_barra`, and writes `correctness.csv`, `run_manifest.json`,
+`test_log.txt`.
+
+## Data flow for one use_day
+1. `barra_spec` is an L1 output group over `barra/exposure`, `barra/weight`, `barra/raw_alpha`
+   (alpha_offset 1, shift from `config/datasets.json`); the axis is the union of their ids (`AlphaSpec.anchor` tuple).
+   Missing / late / uncommitted latest partition of any of the three → whole group FALLBACK (core planner).
+2. Legal risk axis = rows in exposure and weight, finite exposures, w > 0. Negative weight, inf, duplicate id → QUARANTINED.
+3. `prepare_basis`: thin SVD of sqrt(w) X; rank `sigma_j > rcond * sigma_max`; ratios in `[rcond/100, 1e-4)` are not
+   settled in float64 → 80-digit SVD within the cap (A.size <= 13000, p <= 16) else QUARANTINE (`basis_rank_unsettled`).
+   G0 = QᵀQ is computed, not assumed. Identity = input snapshot label + use_day + exposure / weight snapshot ids +
+   axis size + exact policy label; a cached basis is reused only if its axis ids, exposures and weights are equal in
+   content (else `content_conflict`). At most 8 bases and 256 factors are kept per process.
+4. `residualize(basis, Y, path)` per alpha mask (NaN = not observed; never zero-filled into a Gram):
+   - B1: per column, gather Q_I, direct Gram; B2: exact packed-mask groups, one factor per group, multi-RHS;
+     B3: groups with coverage >= `policy.dense_coverage` use H = QᵀZ0 (one GEMM, zero only in a scratch RHS),
+     complement Gram G0 - Q_CᵀQ_C and one projection GEMM; sparser groups use the B2 compact route.
+   - A Gram route is tried only if its eigen spectrum (with a rounding margin) has lambda_min >= 1e-8 lambda_max;
+     every published column needs `certificate <= 0.1 * budget` (weighted and raw, 1e-8 each), computed from QᵀI r
+     recomputed directly. Otherwise SVD of Q_I, then 80 digits, then QUARANTINE.
+   - EMPTY (no valid row) and EXACT_ZERO (zero design: residual = alpha) are explicit column routes.
+5. Output rows = alpha ids; ids outside the risk axis and invalid cells are NaN. Any QUARANTINE column → the whole
+   group is QUARANTINED with the column evidence (fail closed).
+6. `run_days` commits each computed day's per-column route / rank / certificate table as a `barra_route`
+   artifact next to the receipt, so EMPTY / EXACT_ZERO / QUARANTINE stay distinguishable from source nulls.
+7. The factor cache key is (basis identity, mode, exact packed mask bytes, length, policy label): no cross-day,
+   cross-weight-version or cross-policy reuse.
+
+## Route vocabulary
+`DIRECT`, `COMPLEMENT`, `SVD`, `HIGH_PRECISION`, `EMPTY`, `EXACT_ZERO`, `QUARANTINE` (per column, in `routes.csv` and
+`DayReport.columns`). B0 is the independent raw oracle path (`reference/oracles.py`, per column raw SX_I SVD).
+
+## Evidence files (`results/barra/<profile>/`)
+`correctness.csv` (B rows), `errors_summary.csv` (per variant × path × route), `errors.csv` (per column; tiny only,
+dev detail stays in the gitignored work_dir), `routes.csv` (per day status incl. QUARANTINED / FALLBACK days, route / mask-group / factor counts; `route_totals` in bench_manifest count columns of computed days only),
+`timings.csv` (every timed run, template columns), `timings_summary.csv` (P50/P95), `parity.json`,
+`barra_parity_<profile>.json` (B11 test), `bench_manifest.json`, `run_manifest.json`, `test_log.txt`.
+`numeric_tolerance` passes only if every published column is within budget of the Q_I SVD with an equal mask, and of
+the raw SX_I WLS wherever the two rank contracts agree.
