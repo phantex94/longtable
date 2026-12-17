@@ -159,8 +159,3 @@ def test_t09_degraded_parent_whole_child_carry(mock_root, tmp_path):
 
 def _features(eng, use_day):
     return tuple(eng.planner.resolve(n, use_day) for n in ("l1_pv", "l1_alt"))
-
-
-@pytest.mark.acceptance("T-09", variant="model")
-def test_t09_model_training_exclusion():
-    pytest.skip("Ridge training exclusion with real J_t: owner LTQE-3")

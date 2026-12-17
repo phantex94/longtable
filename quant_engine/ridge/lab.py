@@ -1,0 +1,492 @@
+"""Ridge lab: L1 passthrough -> daily J_t -> fit/candidate/pin -> L2 infer -> L3, on the core Engine.
+
+Lanes: L1 (Engine) -> contribution prepare -> fit attempts (per anchor, retried each
+DI until it completes) -> L2/L3 infer (reads pins and coefficients only).
+"""
+from __future__ import annotations
+
+import random
+import time
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from ..api import (AlphaSpec, Calendar, Catalog, Dag, DatasetRegistry, Engine, Operator, OutputStore, Reason,
+                   Refusal, Status, gather, gather_map, read_partition, resolve_training_day, run_use_day,
+                   sorted_unique_ids)
+from .kernel import Contribution, WindowState, canonical_reduce, daily_gram, gram_close, predict, solve_ridge
+from .series import RidgeConfig, Schedule, SeriesSpec
+
+STATS, CHECKPOINT, MODEL, ATTEMPT, PIN, PACK = ("ridge_daily_stats", "ridge_checkpoint", "ridge_model",
+                                                "ridge_fit_attempt", "ridge_pin", "ridge_month_pack")
+FIT, BLOCKED = "FIT", "BLOCKED"
+USE, EXCLUDE, BLOCK = "use", "excluded", "blocking"
+L1_PV, L1_ALT, L3 = "l1_pv", "l1_alt", "l3_combo"
+ORDERING_ERROR = "fit lane has not run for this use_day; infer never fits"
+
+
+def _passthrough(block, params):
+    """L1: the declared raw columns on the source's own id axis (NaN kept)."""
+    return block.ids, block.arrays[params["source"]][-1]
+
+
+def _l2_infer(block, params):
+    """L2: same-use_day L1 x pinned beta; reads no label, weight or Gram."""
+    model = params["book"].model_for(params["series"], block.use_day)
+    cols = block.columns[L1_PV] + block.columns[L1_ALT]
+    if cols != model.features:
+        raise Refusal(Reason.INVALID_INPUT, {"feature_order": list(cols), "model": list(model.features)})
+    x = np.concatenate([block.arrays[L1_PV][-1], block.arrays[L1_ALT][-1]], axis=1)
+    return block.ids, predict(x, model.beta)[:, None], {"model_ref": model.model_id}
+
+
+def _l3_mean(block, params):
+    """L3: declared equal-weight mean of the same-use_day L2 signals (NaN if any is NaN)."""
+    x = np.concatenate([block.arrays[p][-1] for p in params["parents"]], axis=1)
+    return block.ids, x.mean(axis=1)[:, None]
+
+
+L1_OP = Operator("ridge_l1_passthrough", "1", _passthrough)
+L2_OP = Operator("ridge_l2_infer", "1", _l2_infer)
+L3_OP = Operator("ridge_l3_mean", "1", _l3_mean)
+
+
+@dataclass(frozen=True)
+class PinnedModel:
+    model_id: str
+    features: tuple[str, ...]
+    beta: np.ndarray
+    effective_use_day: date
+
+
+@dataclass
+class DayInput:
+    """Readiness of one sample_data_day at one fit cutoff."""
+    day: date
+    state: str                  # use | excluded | blocking
+    reason: str | None
+    key: str | None = None
+    contribution: Contribution | None = None
+
+
+def _frame_one(**cols) -> pl.DataFrame:
+    return pl.DataFrame({k: [v] for k, v in cols.items()})
+
+
+def _stats_frame(c: Contribution, feature_day: date) -> pl.DataFrame:
+    return pl.DataFrame({"sample_data_day": [c.day], "contribution_key": [c.key], "feature_use_day":
+                         [feature_day.isoformat()], "n_used": [c.n_used], "spec": [c.spec],
+                         "j_flat": [c.j.ravel().tolist()]})
+
+
+def _contribution_from(frame: pl.DataFrame, k: int) -> Contribution:
+    row = frame.row(0, named=True)
+    return Contribution(row["contribution_key"], row["sample_data_day"], row["spec"], int(row["n_used"]),
+                        np.asarray(row["j_flat"], dtype=np.float64).reshape(k + 2, k + 2))
+
+
+class ModelBook:
+    """Read-only view of fit attempts, pins and coefficients for infer; logs every read by kind."""
+
+    def __init__(self, ridge_root: Path, schedule: Schedule, snapshot: str):
+        self.store = OutputStore(ridge_root)
+        self.schedule, self.snapshot = schedule, snapshot
+        self.reads: list[str] = []
+
+    def _get(self, kind: str, group: str, key: str):
+        self.reads.append(kind)
+        return self.store.receipt(group, key, self.snapshot, kind)
+
+    def model_for(self, series: str, use_day: date) -> PinnedModel:
+        anchor = self.schedule.anchor_for(use_day)
+        if anchor is None:
+            raise Refusal(Reason.MODEL_NOT_READY, {"series": series, "use_day": use_day.isoformat(),
+                                                   "why": "before_first_anchor_warmup"})
+        reasons = []
+        for x in self.schedule.calendar.sessions_between(anchor, use_day):
+            rec = self._get(ATTEMPT, series, f"{anchor.isoformat()}@{x.isoformat()}")
+            if rec is None:
+                raise RuntimeError(f"{ORDERING_ERROR}: {series} anchor {anchor} attempt {x}")
+            if rec.diagnostics["status"] == FIT:
+                pin = self._get(PIN, series, x.isoformat())
+                model = self._get(MODEL, series, rec.diagnostics["model_id"])
+                if pin is None or model is None or pin.diagnostics["model_id"] != rec.diagnostics["model_id"]:
+                    raise RuntimeError(f"{ORDERING_ERROR}: pin missing for {series} {x}")
+                coef = self.store.read(model)
+                return PinnedModel(rec.diagnostics["model_id"], tuple(coef["feature"].to_list()),
+                                   coef["coef"].to_numpy(), x)
+            reasons.append(rec.diagnostics["reasons"][:3])
+        raise Refusal(Reason.MODEL_NOT_READY, {"series": series, "anchor": anchor.isoformat(),
+                                               "why": "refit_pending", "reasons": reasons})
+
+
+@dataclass
+class RidgeLab:
+    """One frozen fixture, one output root, one profile; every run mode goes through these methods."""
+    fixture: Path
+    out: Path
+    cfg: RidgeConfig
+    series: tuple[SeriesSpec, ...]
+    use_days: tuple[date, ...] = ()
+    snapshot: str | None = None
+    stop_before_pin: bool = False
+    timings: list[dict] = field(default_factory=list)
+
+    def __post_init__(self):
+        self.fixture, self.out = Path(self.fixture), Path(self.out)
+        self.registry = DatasetRegistry.load(self.cfg.inputs.registry)
+        self.calendar = Calendar.from_json(self.fixture / "calendar.json")
+        if not self.use_days:
+            self.use_days = self.calendar.sessions[1: self.cfg.days + 1]
+        self.schedule = Schedule(self.calendar, self.cfg, self.use_days)
+        self.ridge_store = OutputStore(self.out / "ridge")
+
+    # ------------------------------------------------------------ engine and DAG
+    def dag(self, book: ModelBook | None = None) -> Dag:
+        cfg, src = self.cfg, self.cfg.inputs
+        pv = AlphaSpec(L1_PV, "L1", 1, (self.registry.spec(src.pv, cfg.pv_features),), (), cfg.pv_features,
+                       L1_OP, (("source", src.pv),))
+        alt = AlphaSpec(L1_ALT, "L1", 1, (self.registry.spec(src.alt, cfg.alt_features),), (),
+                        cfg.alt_features, L1_OP, (("source", src.alt),))
+        l2 = tuple(AlphaSpec(f"l2_{s.name}", "L2", 0, (), (L1_PV, L1_ALT), ("pred",), L2_OP,
+                             (("series", s.name), ("book", book)), anchor=L1_PV) for s in self.series)
+        l3 = AlphaSpec(L3, "L3", 0, (), tuple(a.name for a in l2), ("final",), L3_OP,
+                       (("parents", tuple(a.name for a in l2)),))
+        return Dag((pv, alt, *l2, l3) if l2 else (pv, alt))
+
+    def spec(self) -> tuple:
+        """Picklable constructor arguments (Dask workers rebuild the lab from them)."""
+        return (self.fixture, self.out, self.cfg, self.series, self.use_days, self.snapshot, self.stop_before_pin)
+
+    def engine(self) -> Engine:
+        catalog = Catalog(self.fixture, self.registry, snapshot=self.snapshot)
+        book = ModelBook(self.out / "ridge", self.schedule, catalog.snapshot)
+        eng = Engine(catalog, self.calendar, self.dag(book), OutputStore(self.out / "alpha"))
+        eng.book = book
+        return eng
+
+    # ------------------------------------------------------------ daily contributions
+    def day_input(self, eng: Engine, t: date, cutoff, *, compute: bool, store: OutputStore | None = None
+                  ) -> DayInput:
+        """Readiness of sample day t at a fit cutoff; with compute, its J_t (cache hit or fresh prepare)."""
+        feature_day = self.calendar.next_td(t, 1)
+        plans = tuple(eng.planner.resolve(n, feature_day) for n in (L1_PV, L1_ALT))
+        need = resolve_training_day(t, self.cfg.inputs.label, self.cfg.inputs.weight, eng.catalog, self.calendar, cutoff,
+                                    feature_plans=plans)
+        if need.status != Status.FRESH:
+            state = EXCLUDE if need.reason == Reason.FEATURE_DEGRADED else BLOCK
+            return DayInput(t, state, need.reason.value)
+        out = DayInput(t, USE, None, need.contribution_key)
+        if not compute:
+            return out
+        store = store or self.ridge_store
+        spec = self.cfg.spec_id
+        hit = store.receipt(spec, need.contribution_key, eng.catalog.snapshot, STATS)
+        if hit is not None:
+            if hit.diagnostics.get("spec_detail") != self.cfg.spec_detail:
+                raise Refusal(Reason.INVALID_INPUT, {"cached_spec": hit.diagnostics.get("spec_detail"),
+                                                     "requested_spec": self.cfg.spec_detail})
+            eng.cache_hits = getattr(eng, "cache_hits", 0) + 1
+            out.contribution = _contribution_from(store.read(hit), self.cfg.k)
+            return out
+        try:
+            out.contribution = self._prepare(eng, need, feature_day)
+        except Refusal as refusal:
+            return DayInput(t, BLOCK, f"{refusal.reason.value}:{sorted(refusal.evidence)}", need.contribution_key)
+        store.put_artifact(STATS, spec, need.contribution_key, _stats_frame(out.contribution, feature_day),
+                           snapshot=eng.catalog.snapshot,
+                           diagnostics={"spec_detail": self.cfg.spec_detail, "n_used": out.contribution.n_used, "fit_cutoff": cutoff.isoformat(), "feature_use_day": feature_day.isoformat(),
+                                        "label": need.label.snapshot_id, "weight": need.weight.snapshot_id})
+        return out
+
+    def _prepare(self, eng: Engine, need, feature_day: date) -> Contribution:
+        """J_t of one training day from its aligned rows."""
+        j, n_used, _ = daily_gram(*self.training_rows(eng, need, feature_day))
+        return Contribution(need.contribution_key, need.sample_data_day.isoformat(), self.cfg.spec_id, n_used, j)
+
+    def training_rows(self, eng: Engine, need, feature_day: date) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Aligned X (committed L1 at next_td(t)), y and w (as known at the fit cutoff) on the label ids."""
+        label, _ = read_partition(eng.catalog, need.label, ("y",), need.fit_cutoff, purpose="train_label")
+        weight, _ = read_partition(eng.catalog, need.weight, ("w",), need.fit_cutoff, purpose="train_weight")
+        ids = sorted_unique_ids(label["instrument_id"].to_numpy(), label="label")
+        y = gather(label.select(pl.col("y").cast(pl.Float64)).to_numpy(),
+                   gather_map(ids, label["instrument_id"].to_numpy(), label="label"))[:, 0]
+        w = gather(weight.select(pl.col("w").cast(pl.Float64)).to_numpy(),
+                   gather_map(ids, weight["instrument_id"].to_numpy(), label="weight"))[:, 0]
+        cols = []
+        for name, feats in ((L1_PV, self.cfg.pv_features), (L1_ALT, self.cfg.alt_features)):
+            frame = eng.materialize(name, feature_day)
+            cols.append(gather(frame.select(feats).to_numpy(),
+                               gather_map(ids, frame["instrument_id"].to_numpy(), label=name)))
+        return np.concatenate(cols, axis=1), y, w
+
+    # ------------------------------------------------------------ fit
+    def attempt(self, eng: Engine, s: SeriesSpec, anchor: date, x: date) -> dict:
+        """One fit attempt for anchor at DI x: checkpoint -> candidate -> pin -> attempt record (commit marker)."""
+        cutoff = self.calendar.cutoff(x)
+        key = f"{anchor.isoformat()}@{x.isoformat()}"
+        window = self.schedule.window(s.mode, anchor)
+        snap = eng.catalog.snapshot
+        t0 = time.perf_counter()
+        if window is None:
+            return self._record(s, key, snap, BLOCKED, reasons=["history_window_incomplete"], anchor=anchor, x=x)
+        inputs = [self.day_input(eng, t, cutoff, compute=False) for t in window]
+        blocking = [f"{d.day.isoformat()}:{d.reason}" for d in inputs if d.state == BLOCK]
+        if blocking:
+            return self._record(s, key, snap, BLOCKED, reasons=blocking, anchor=anchor, x=x)
+        inputs = [self.day_input(eng, d.day, cutoff, compute=True) if d.state == USE else d for d in inputs]
+        prep_ms = (time.perf_counter() - t0) * 1e3
+        blocking = [f"{d.day.isoformat()}:{d.reason}" for d in inputs if d.state == BLOCK]
+        if blocking:
+            return self._record(s, key, snap, BLOCKED, reasons=blocking, anchor=anchor, x=x)
+        used = [d.contribution for d in inputs if d.state == USE]
+        t1 = time.perf_counter()
+        state, prev_id = self._previous_state(s, anchor, snap)
+        delta = state.update(used)
+        merge_ms = (time.perf_counter() - t1) * 1e3
+        t2 = time.perf_counter()
+        canonical = canonical_reduce(used, self.cfg.k, packs=self.packs(snap))
+        canonical_ms = (time.perf_counter() - t2) * 1e3
+        drift = float(np.max(np.abs(state.s - canonical), initial=0.0))
+        if not gram_close(state.s, canonical):
+            raise Refusal(Reason.INVALID_INPUT, {"incremental_vs_canonical_drift": drift})
+        t3 = time.perf_counter()
+        try:
+            beta, report = solve_ridge(canonical, s.lam)
+        except Refusal as refusal:
+            return self._record(s, key, snap, BLOCKED, reasons=[f"solve:{refusal.reason.value}"], anchor=anchor, x=x)
+        solve_ms = (time.perf_counter() - t3) * 1e3
+        model_id = f"{s.name}:{anchor.isoformat()}"
+        excluded = [f"{d.day.isoformat()}:{d.reason}" for d in inputs if d.state == EXCLUDE]
+        ckpt = pl.DataFrame({"checkpoint_id": [f"{s.name}:{anchor.isoformat()}"],
+                             "contribution_keys": [[c.key for c in used]], "sample_days": [[c.day for c in used]],
+                             "n_used_days": [[c.n_used for c in used]], "j_flat": [canonical.ravel().tolist()]})
+        info = {"anchor": anchor.isoformat(), "attempt_day": x.isoformat(), "window_start": window[0].isoformat(),
+                "window_end": window[-1].isoformat(), "calendar_days": len(window), "used_days": len(used),
+                "excluded": excluded, "n_used": int(sum(c.n_used for c in used)), "enter": delta["enter"],
+                "leave": delta["leave"], "previous_model": prev_id, "incremental_drift_max_abs": drift,
+                "spec": self.cfg.spec_id, "reduction": "days_in_month_ascending_then_months_ascending"}
+        self.ridge_store.put_artifact(CHECKPOINT, s.name, anchor.isoformat(), ckpt, snapshot=snap, diagnostics=info)
+        coef = pl.DataFrame({"feature": list(self.cfg.features), "coef": beta})
+        self.ridge_store.put_artifact(MODEL, s.name, model_id, coef, snapshot=snap, diagnostics={
+            **report, "checkpoint": f"{s.name}:{anchor.isoformat()}", "train_from": window[0].isoformat(),
+            "train_to": window[-1].isoformat(), "fit_cutoff": cutoff.isoformat()})
+        self.timings.append({"series": s.name, "anchor": anchor.isoformat(), "prep_ms": prep_ms,
+                             "merge_ms": merge_ms, "canonical_ms": canonical_ms, "solve_ms": solve_ms,
+                             "used_days": len(used), "n_used": info["n_used"]})
+        if self.stop_before_pin:
+            return {"status": "CANDIDATE_ONLY", "model_id": model_id}
+        self.ridge_store.put_artifact(PIN, s.name, x.isoformat(), _frame_one(model_id=model_id), snapshot=snap,
+                                      diagnostics={"model_id": model_id, "effective_use_day": x.isoformat(),
+                                                   "actual_publish_time": cutoff.isoformat()})
+        return self._record(s, key, snap, FIT, model_id=model_id, anchor=anchor, x=x)
+
+    def _record(self, s, key, snap, status, *, anchor, x, reasons=(), model_id=None) -> dict:
+        diag = {"status": status, "reasons": list(reasons), "model_id": model_id, "anchor": anchor.isoformat(),
+                "attempt_day": x.isoformat()}
+        self.ridge_store.put_artifact(ATTEMPT, s.name, key, _frame_one(status=status), snapshot=snap,
+                                      diagnostics=diag)
+        return diag
+
+    def _previous_state(self, s: SeriesSpec, anchor: date, snap: str) -> tuple[WindowState, str | None]:
+        """Window state of the series' last completed fit before anchor (from its checkpoint)."""
+        state = WindowState(self.cfg.k)
+        for a in reversed([a for a in self.schedule.anchors if a < anchor]):
+            ckpt = self.ridge_store.receipt(s.name, a.isoformat(), snap, CHECKPOINT)
+            if ckpt is None:
+                continue
+            frame = self.ridge_store.read(ckpt)
+            keys = frame["contribution_keys"][0].to_list()
+            members = {}
+            for key in keys:
+                hit = self.ridge_store.receipt(self.cfg.spec_id, key, snap, STATS)
+                members[key] = _contribution_from(self.ridge_store.read(hit), self.cfg.k)
+            k = self.cfg.k
+            state = WindowState(k, ckpt.diagnostics["spec"], members,
+                                np.asarray(frame["j_flat"][0].to_list()).reshape(k + 2, k + 2))
+            return state, f"{s.name}:{a.isoformat()}"
+        return state, None
+
+    def packs(self, snap: str) -> dict:
+        """Committed month packs (compaction); each replaces exactly its listed daily keys."""
+        k = self.cfg.k
+        out = {}
+        for r in self.ridge_store.receipts(PACK):
+            if r.output_group == self.cfg.spec_id and r.snapshot == snap:
+                frame = self.ridge_store.read(r)
+                out[r.use_day] = (tuple(frame["contribution_keys"][0].to_list()),
+                                  np.asarray(frame["j_flat"][0].to_list()).reshape(k + 2, k + 2))
+        return out
+
+    def compact_month(self, month: str, keys: list[str], snap: str):
+        """Pack the listed daily contributions of one closed month into one block (date order fold)."""
+        items = []
+        for key in sorted(keys):
+            hit = self.ridge_store.receipt(self.cfg.spec_id, key, snap, STATS)
+            items.append(_contribution_from(self.ridge_store.read(hit), self.cfg.k))
+        items.sort(key=lambda c: (c.day, c.key))
+        if any(c.day[:7] != month for c in items):
+            raise Refusal(Reason.INVALID_INPUT, {"pack_month": month})
+        j = canonical_reduce(items, self.cfg.k)
+        frame = pl.DataFrame({"month": [month], "contribution_keys": [[c.key for c in items]],
+                              "j_flat": [j.ravel().tolist()]})
+        return self.ridge_store.put_artifact(PACK, self.cfg.spec_id, month, frame, snapshot=snap,
+                                             diagnostics={"days": len(items), "reduction": "days_ascending"})
+
+    def fit_day(self, eng: Engine, s: SeriesSpec, d: date) -> dict | None:
+        """Make the fit decision for use_day d: attempts for the anchor in force, from the anchor to d."""
+        anchor = self.schedule.anchor_for(d)
+        if anchor is None:
+            return None
+        snap = eng.catalog.snapshot
+        last = None
+        for x in self.calendar.sessions_between(anchor, d):
+            rec = self.ridge_store.receipt(s.name, f"{anchor.isoformat()}@{x.isoformat()}", snap, ATTEMPT)
+            last = rec.diagnostics if rec is not None else self.attempt(eng, s, anchor, x)
+            if last["status"] in (FIT, "CANDIDATE_ONLY"):
+                return last
+        return last
+
+    def fit_plan(self, eng: Engine, days: tuple[date, ...]) -> list[tuple[date, object]]:
+        """(sample day, fit cutoff) of every contribution the first manifest-ready attempt of each anchor needs."""
+        jobs = {}
+        last = max(days)
+        for s in self.series:
+            for a in self.schedule.anchors:
+                window = self.schedule.window(s.mode, a)
+                if a > last or window is None:
+                    continue
+                for x in self.calendar.sessions_between(a, last):
+                    if self.schedule.anchor_for(x) != a:
+                        break
+                    cutoff = self.calendar.cutoff(x)
+                    inputs = [self.day_input(eng, t, cutoff, compute=False) for t in window]
+                    if all(d.state != BLOCK for d in inputs):
+                        for d in inputs:
+                            if d.state == USE and (d.key not in jobs or cutoff < jobs[d.key][1]):
+                                jobs[d.key] = (d.day, cutoff)         # first fit that needs it, as in run_fits
+                        break
+        return sorted(jobs.values(), key=lambda j: j[0])
+
+
+# ---------------------------------------------------------------- run modes (one path, different orders)
+def io_counts(eng: Engine) -> dict:
+    """Measured raw I/O of one engine: partition opens by purpose and logical bytes of the files read."""
+    opens: dict[str, int] = {}
+    size = 0
+    for snapshot_id, purpose in eng.catalog.read_log:
+        opens[purpose] = opens.get(purpose, 0) + 1
+        if purpose != "integrity":
+            dataset, day, revision = snapshot_id.rsplit(":", 2)
+            ref = next(r for r in eng.catalog.entries(dataset, date.fromisoformat(day)) if r.revision_id == revision)
+            size += eng.catalog.path(ref).stat().st_size
+    return {"opens": opens, "logical_bytes": size}
+
+
+def run_l1(lab: RidgeLab, days) -> dict:
+    eng = lab.engine()
+    for d in days:
+        for name in (L1_PV, L1_ALT):
+            eng.run(name, d)
+    return io_counts(eng)
+
+
+def prepare(lab: RidgeLab, jobs) -> dict:
+    eng = lab.engine()
+    for t, cutoff in jobs:
+        lab.day_input(eng, t, cutoff, compute=True)
+    return io_counts(eng)
+
+
+def run_fits(lab: RidgeLab, days) -> dict:
+    eng = lab.engine()
+    for d in days:
+        for s in lab.series:
+            lab.fit_day(eng, s, d)
+    return {**io_counts(eng), "cache_hits": getattr(eng, "cache_hits", 0)}
+
+
+def run_infer(lab: RidgeLab, days) -> dict:
+    eng = lab.engine()
+    for d in days:
+        for name in eng.dag.order:
+            if eng.dag[name].level != "L1":
+                eng.run(name, d)
+    return {"book_reads": list(eng.book.reads), "raw_reads": list(eng.catalog.read_log), **io_counts(eng)}
+
+
+def run_full(lab: RidgeLab, days=None) -> dict:
+    days = tuple(days or lab.use_days)
+    return {"l1": run_l1(lab, days), "fit": run_fits(lab, days), "infer": run_infer(lab, days)}
+
+
+def run_incremental(lab: RidgeLab, days=None) -> None:
+    """Day by day: L1, fit decision, L2/L3 for the same use_day."""
+    eng = lab.engine()
+    for d in tuple(days or lab.use_days):
+        for name in (L1_PV, L1_ALT):
+            eng.run(name, d)
+        for s in lab.series:
+            lab.fit_day(eng, s, d)
+        run_use_day(eng, d)
+
+
+def _blocks(days, size, seed):
+    blocks = [tuple(days[i:i + size]) for i in range(0, len(days), size)]
+    random.Random(seed).shuffle(blocks)
+    return blocks
+
+
+def _task(lane: str, spec: tuple, arg):
+    """Dask task: rebuild the lab from its picklable spec inside the worker, then run one lane."""
+    lab = RidgeLab(*spec)
+    return {"l1": run_l1, "prepare": prepare, "infer": run_infer}[lane](lab, arg)
+
+
+def run_sharded(lab: RidgeLab, days=None, *, workers: int = 4, shard_days: int = 3, seed: int = 0,
+                scheduler: str = "threads") -> dict:
+    """Dask date shards in random order: L1 and J_t prepare in parallel, fits in date order, infer in parallel."""
+    import dask
+    days = tuple(days or lab.use_days)
+    blocks = _blocks(days, shard_days, seed)
+    opts = {"scheduler": scheduler, "num_workers": workers}
+    spec = lab.spec()
+    dask.compute(*[dask.delayed(_task)("l1", spec, b) for b in blocks], **opts)
+    jobs = lab.fit_plan(lab.engine(), days)
+    shuffled = list(jobs)
+    random.Random(seed + 1).shuffle(shuffled)
+    chunks = [shuffled[i::workers] for i in range(workers)]
+    dask.compute(*[dask.delayed(_task)("prepare", spec, c) for c in chunks if c], **opts)
+    run_fits(lab, days)
+    dask.compute(*[dask.delayed(_task)("infer", spec, b) for b in blocks], **opts)
+    return {"blocks": [[d.isoformat() for d in b] for b in blocks], "prepared": len(jobs), **opts}
+
+
+def lab_from_config(cfg) -> RidgeLab:
+    """RidgeLab of one validated RidgePipelineConfig (see config.py)."""
+    return RidgeLab(cfg.fixture, cfg.out, cfg.profile, cfg.series, snapshot=cfg.snapshot)
+
+
+def run_pipeline(cfg) -> dict:
+    """Run L1 -> J_t -> fit/pin -> L2 -> L3 over the profile's use days in the configured mode."""
+    lab = lab_from_config(cfg)
+    started = time.perf_counter()
+    detail = {}
+    if cfg.run.mode == "full":
+        run_full(lab)
+    elif cfg.run.mode == "incremental":
+        run_incremental(lab)
+    else:
+        detail = run_sharded(lab, workers=cfg.run.workers, shard_days=cfg.run.shard_days, seed=cfg.run.seed,
+                             scheduler=cfg.run.scheduler)
+    store = OutputStore(lab.out / "alpha")
+    counts: dict[str, int] = {}
+    for r in store.receipts():
+        counts[f"{r.output_group}:{r.status.value}"] = counts.get(f"{r.output_group}:{r.status.value}", 0) + 1
+    fits = [r.diagnostics for r in lab.ridge_store.receipts(ATTEMPT)]
+    return {"out": str(lab.out), "elapsed_ms": (time.perf_counter() - started) * 1e3, "status_counts": counts,
+            "fits": sum(f["status"] == FIT for f in fits), "blocked_attempts": sum(f["status"] == BLOCKED for f in fits),
+            "anchors": [a.isoformat() for a in lab.schedule.anchors], **({"sharding": detail} if detail else {})}

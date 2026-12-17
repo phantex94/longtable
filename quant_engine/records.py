@@ -35,6 +35,7 @@ class Reason(StrEnum):
     LABEL_NOT_MATURE = "label_not_mature"
     FEATURE_DEGRADED = "feature_degraded"
     CONTENT_CONFLICT = "content_conflict"
+    MODEL_NOT_READY = "model_not_ready"
 
 
 class Refusal(Exception):
@@ -71,7 +72,7 @@ class SourceSpec:
 
 @dataclass(frozen=True)
 class Operator:
-    """Kernel slot: fn(block, params) -> (ids int64 [N], values float64 [N, n_outputs])."""
+    """Kernel slot: fn(block, params) -> (ids int64 [N], values float64 [N, n_outputs][, provenance dict])."""
     name: str
     version: str
     fn: Callable[..., tuple[np.ndarray, np.ndarray]]

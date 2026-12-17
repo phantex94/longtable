@@ -24,6 +24,11 @@
 ## 开发循环（最少代码、先闭环）
 先读本仓库全部四篇文档的必要章节，运行现有 seed smoke。按 IMPLEMENTATION_PLAN 分阶段；每次实现一个可执行的最小工作流，跑测试、保存实际命令和结果、修复失败后再扩展。自行 Profiling 和选择安全内核，不能为覆盖用例写硬编码结果或大量阻碍自主开发的脚手架。将未决业务决策、假设和缺陷记入 results/DECISIONS.md，不要静默替用户决定有业务影响的变更。
 
+## 实现约束（frank，2026-12-17）
+- 纯 Python：NumPy / SciPy / Polars / Dask / pyarrow（配置用 PyYAML）；不引入 Rust、C/C++ 或 Cython 扩展；Numba 仅用于经实测有收益的热循环。
+- 每个用户操作走同一个 CLI（`quant_engine/cli.py`，LTQE-4 负责），所有参数来自 YAML（`configs/<case>/*.yaml`，加载时校验并给出明确错误）；管线以接受单个配置对象的普通函数暴露，不写死参数。
+- 文档与代码同一提交更新；设计文档改动保留业务契约，原因记入 docs/CHANGELOG.md，不改阈值或 reference。
+
 ## 完成条件
 - 通过 acceptance/test_matrix.csv 全部 mandatory 项，报告分开的 semantic、tolerance numerical、bitwise status（如 production strict 未通过不能标为验收）。
 - 实现 Tiny→Dev→Realistic 渐进基准；硬件不足时明示停留规模和原因，full 2520 日仅在合适硬件/磁盘预算下运行，不猜测。

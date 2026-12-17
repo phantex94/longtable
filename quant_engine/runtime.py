@@ -24,6 +24,7 @@ from .temporal import Calendar
 
 GATE_DEPTH_UNSET = "max_fallback_depth_unset"
 QUARANTINE_REASONS = frozenset({Reason.INVALID_INPUT})
+RUNTIME_FALLBACK_REASONS = frozenset({Reason.PARENT_DEGRADED, Reason.MODEL_NOT_READY})
 
 
 def _check_finite(values: np.ndarray, label: str) -> None:
@@ -90,13 +91,14 @@ def load_aligned_day(plan: DayPlan, alpha: AlphaSpec, catalog: Catalog,
 
 def run_operator(block: AlignedBlock, operator: Operator, params: Mapping[str, Any]) -> OperatorResult:
     """Run one kernel on one block and check its output contract."""
-    ids, values = operator.fn(block, dict(params))
+    ids, values, *extra = operator.fn(block, dict(params))
+    provenance = dict(extra[0]) if extra else {}
     ids = sorted_unique_ids(ids, label=f"{operator.name}:output")
     values = np.asarray(values, dtype=np.float64)
     if values.ndim != 2 or values.shape[0] != ids.size:
         raise Refusal(Reason.INVALID_INPUT, {"operator": operator.name, "shape": list(values.shape)})
     _check_finite(values, f"{operator.name}:output")
-    return OperatorResult(ids, values, (), Status.FRESH)
+    return OperatorResult(ids, values, (), Status.FRESH, provenance)
 
 
 def output_frame(use_day: date, ids: np.ndarray, values: np.ndarray, outputs: tuple[str, ...]) -> pl.DataFrame:
@@ -152,15 +154,16 @@ class Engine:
         self.kernel_runs: list[tuple[str, str]] = []  # (alpha, day) per kernel execution
         self.stage_ms: list[dict] = []  # per kernel run / commit: wall ms of load, kernel, commit
         self._frames: dict[tuple[str, date], pl.DataFrame] = {}
+        self._model_refs: dict[tuple[str, date], str | None] = {}  # operator provenance (L2 model id)
         self._evidence: dict[tuple[str, date], dict] = {}
 
     def _quarantined(self, plan: DayPlan, evidence: dict) -> DayPlan:
         self._evidence[(plan.alpha, plan.requested_di)] = evidence
         return replace(plan, status=Status.QUARANTINED, resolved_di=None, fallback_reason=Reason.INVALID_INPUT)
 
-    def _degraded(self, plan: DayPlan) -> DayPlan:
+    def _degraded(self, plan: DayPlan, reason: Reason) -> DayPlan:
         return self.planner.fallback(self.dag[plan.alpha], plan.requested_di, plan.data_day, plan.cutoff,
-                                     plan.needs, plan.parents, Reason.PARENT_DEGRADED)
+                                     plan.needs, plan.parents, reason)
 
     def _verify(self, plan: DayPlan) -> DayPlan:
         """Effective plan of a FRESH-by-manifest day: FRESH, QUARANTINED or a PARENT_DEGRADED fallback."""
@@ -170,14 +173,14 @@ class Engine:
                 return plan
             if receipt.status == Status.QUARANTINED:
                 return self._quarantined(plan, receipt.diagnostics)
-            if receipt.fallback_reason == Reason.PARENT_DEGRADED.value:
-                return self._degraded(plan)
+            if receipt.fallback_reason in RUNTIME_FALLBACK_REASONS:
+                return self._degraded(plan, Reason(receipt.fallback_reason))
             raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "plan": plan.status.value})
         try:
             self._frames[(plan.alpha, plan.requested_di)] = self.compute(plan)
         except Refusal as refusal:
-            if refusal.reason == Reason.PARENT_DEGRADED:
-                return self._degraded(plan)
+            if refusal.reason in RUNTIME_FALLBACK_REASONS:
+                return self._degraded(plan, refusal.reason)
             if refusal.reason in QUARANTINE_REASONS:
                 return self._quarantined(plan, {"refusal": refusal.reason.value, "evidence": refusal.evidence})
             raise
@@ -198,6 +201,7 @@ class Engine:
         result = run_operator(block, alpha.operator, dict(alpha.params))
         t2 = time.perf_counter()
         self.kernel_runs.append((alpha.name, plan.requested_di.isoformat()))
+        self._model_refs[(alpha.name, plan.requested_di)] = result.diagnostics.get("model_ref")
         self.stage_ms.append({"alpha": alpha.name, "day": plan.requested_di.isoformat(), "stage": "compute",
                               "load_ms": (t1 - t0) * 1e3, "kernel_ms": (t2 - t1) * 1e3})
         return output_frame(plan.requested_di, result.ids, result.values, alpha.outputs)
@@ -220,7 +224,13 @@ class Engine:
             raise Refusal(Reason.FALLBACK_TARGET_NOT_FRESH, {"plan": plan.alpha, "target": str(plan.resolved_di)})
         frame = frame.with_columns(pl.lit(plan.requested_di.isoformat()).alias("use_day"))
         draft = draft_receipt(plan, alpha, status=Status.FALLBACK, source_plan=target, release_gate=self.release_gate)
+        draft = replace(draft, model_ref=self.model_ref(alpha.name, plan.resolved_di))
         return validate_and_commit(frame, draft, self.store)
+
+    def model_ref(self, name: str, day: date) -> str | None:
+        """Model id that produced the FRESH output of (name, day), if its operator declared one."""
+        receipt = self.store.receipt(name, day.isoformat(), self.catalog.snapshot)
+        return receipt.model_ref if receipt is not None else self._model_refs.get((name, day))
 
     def run(self, name: str, di: date) -> Receipt:
         """Decide, execute and commit one output group at DI (idempotent; same operator version only)."""
@@ -239,6 +249,7 @@ class Engine:
             frame = self._frames.pop((name, di), None)
             frame = self.compute(plan) if frame is None else frame
             draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate)
+            draft = replace(draft, model_ref=self._model_refs.get((name, di)))
             t0 = time.perf_counter()
             receipt = validate_and_commit(frame, draft, self.store)
             self.stage_ms.append({"alpha": name, "day": di.isoformat(), "stage": "commit",

@@ -66,6 +66,7 @@ receipt = validate_and_commit(result, plan, output_group)
 - Infer 只加载合法 pinned coef + same-use_day L1，不读取 label/w/Gram、不另 shift。L3 合成仅消费当日合法 L2。默认整组 degraded 传播。
 - Full / daily Incremental / restart / random shard 用同一个 fit/infer kernel 和一致版本。验证归约和位级状态；研究 tolerances 不是 strict bitwise 批准。
 - R01…R14 全部验收；测 warm/cold 和全窗原始 baseline。Dask 并行 prepare 日贡，不在每个日期重复全窗。
+- 实现（LTQE-3）：`quant_engine/ridge/`，参数来自 `configs/ridge/{tiny,dev}.yaml`（`load_config` 校验），验收 `python -m quant_engine.acceptance --case ridge --profile tiny|dev`，证据 `results/ridge/<profile>/`；临时业务选择见 results/DECISIONS.md R1–R16。
 
 ## 5. Stage S4：组合与性能
 

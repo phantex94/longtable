@@ -1,0 +1,34 @@
+# Ridge pipeline, dev profile (business clock: gap 6, warmup 512, calendar-quarter refit).
+case: ridge
+fixture: data/ridge_dev_base           # output of: python mock/generate.py --case ridge --profile dev --out <fixture>
+out: data/runs/ridge_dev
+inputs:
+  registry: config/datasets.json
+  pv: ridge/raw/pv                     # L1 features alpha_000..split-1, di_shift_back_days 0
+  alt: ridge/raw/alt                   # L1 features split..k-1, di_shift_back_days 1
+  label: ridge/label
+  weight: ridge/weight
+profile:
+  name: dev
+  days: 760
+  k: 20
+  rolling_L: 252
+  warmup: 512
+  gap: 6
+  label_horizon: 5
+  lambda: 1.0
+  refit_rule: calendar_quarter_end
+series:
+  - {mode: expanding, lambda: 1.0}
+  - {mode: rolling, lambda: 1.0}
+run:
+  mode: sharded
+  workers: 4
+  shard_days: 20
+  scheduler: threads
+  seed: 0
+bench:
+  warmup_runs: 1
+  repetitions: 5
+  workers: [1, 4, 8]                       # R4 Dask thread workers
+  paths: [R0_raw_reference_refit, R1_stream_window_gram, R2_cold_pipeline, R3_warm_refit, R4_dask_sharded]

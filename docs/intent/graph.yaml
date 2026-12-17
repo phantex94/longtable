@@ -1,7 +1,7 @@
 # Compute graph of the LongTable Quant Engine; updated by every Add/Rewire task.
 graph: 1
 repo: "LongTable_Quant_Engine_DevKit"
-updated_by: "LTQE-2-s2-barra.yaml"
+updated_by: "LTQE-3-s3-ridge.yaml"
 nodes:
   - { id: calendar, stage: data, axis: ts, inputs: [calendar_json], outputs: [trading_calendar], code: "quant_engine/temporal.py:Calendar" }
   - { id: source_manifest, stage: data, axis: cs, group_by: file_day, inputs: [partitions_jsonl, datasets_json], outputs: [partition_refs], code: "quant_engine/catalog.py:Catalog" }
@@ -15,6 +15,12 @@ nodes:
   - { id: barra_basis, stage: factor, axis: cs, group_by: use_day, inputs: [aligned_block], outputs: [barra_basis], code: "quant_engine/barra/basis.py:prepare_basis", note: "legal risk axis, Q, sqrt(w), actual G0, rank audit, readable identity" }
   - { id: barra_residualize, stage: factor, axis: cs, group_by: use_day, inputs: [barra_basis, aligned_block], outputs: [operator_result], code: "quant_engine/barra/kernel.py:residualize", note: "B1/B2/B3 routes with certificates; runs inside operator_run" }
   - { id: barra_date_blocks, stage: factor, axis: ts, group_by: date_block, inputs: [day_plan], outputs: [committed_outputs], code: "quant_engine/barra/pipeline.py:run_dask", note: "B4: Engine per Dask worker, one date block per task" }
+  - { id: ridge_l1, stage: factor, axis: cs, group_by: use_day, inputs: [aligned_block], outputs: [l1_features], code: "quant_engine/ridge/lab.py:L1_OP", note: "passthrough of ridge/raw/pv (shift 0) and ridge/raw/alt (shift 1)" }
+  - { id: ridge_daily_stats, stage: model, axis: cs, group_by: sample_data_day, inputs: [training_need, l1_features], outputs: [daily_j], code: "quant_engine/ridge/lab.py:RidgeLab.day_input", note: "J_t = Z^T W Z, Z=[X,1,y]; key day+label/weight revision" }
+  - { id: ridge_fit, stage: model, axis: ts, group_by: anchor, inputs: [daily_j, checkpoint], outputs: [checkpoint, candidate_model, fit_attempt], code: "quant_engine/ridge/lab.py:RidgeLab.attempt", note: "enter/leave vs canonical month reduction; (G+lambda I) beta = h" }
+  - { id: ridge_pin, stage: model, axis: ts, group_by: use_day, inputs: [fit_attempt], outputs: [model_pin], code: "quant_engine/ridge/lab.py:RidgeLab.attempt" }
+  - { id: ridge_infer, stage: factor, axis: cs, group_by: use_day, inputs: [l1_features, model_pin], outputs: [l2_alpha], code: "quant_engine/ridge/lab.py:L2_OP", note: "no label/weight/Gram reads; MODEL_NOT_READY -> fallback" }
+  - { id: ridge_l3, stage: factor, axis: cs, group_by: use_day, inputs: [l2_alpha], outputs: [l3_alpha], code: "quant_engine/ridge/lab.py:L3_OP" }
   - { id: training_inputs, stage: model, axis: cs, group_by: sample_data_day, inputs: [trading_calendar, partition_refs, day_plan], outputs: [training_need], code: "quant_engine/planner.py:resolve_training_day" }
 edges:
   - { from: calendar, to: day_plan, carries: trading_calendar }
@@ -34,8 +40,18 @@ edges:
   - { from: day_plan, to: barra_date_blocks, carries: day_plan }
   - { from: day_plan, to: training_inputs, carries: day_plan }
   - { from: source_manifest, to: training_inputs, carries: partition_refs }
+  - { from: operator_run, to: ridge_l1, carries: aligned_block }
+  - { from: ridge_l1, to: ridge_daily_stats, carries: l1_features }
+  - { from: training_inputs, to: ridge_daily_stats, carries: training_need }
+  - { from: ridge_daily_stats, to: ridge_fit, carries: daily_j }
+  - { from: ridge_fit, to: ridge_pin, carries: fit_attempt }
+  - { from: ridge_pin, to: ridge_infer, carries: model_pin }
+  - { from: ridge_l1, to: ridge_infer, carries: l1_features }
+  - { from: ridge_infer, to: ridge_l3, carries: l2_alpha }
 clis:
   - command: "python -m quant_engine.acceptance --profile tiny"
     path: [calendar, day_plan, pit_read, gather_map, aligned_block, operator_run, commit]
   - command: "python -m quant_engine.acceptance --profile tiny|dev --case barra"
     path: [calendar, day_plan, pit_read, gather_map, aligned_block, barra_basis, barra_residualize, operator_run, commit, barra_date_blocks]
+  - command: "python -m quant_engine.acceptance --profile tiny|dev --case ridge"
+    path: [calendar, day_plan, pit_read, gather_map, aligned_block, ridge_l1, training_inputs, ridge_daily_stats, ridge_fit, ridge_pin, ridge_infer, ridge_l3, commit]

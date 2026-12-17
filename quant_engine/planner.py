@@ -107,15 +107,31 @@ class Planner:
     def fallback(self, alpha, di, data_day, cutoff, needs, parents, reason) -> DayPlan:
         """Whole output group falls back to the previous legal committed day."""
         try:
-            prev = self.resolve(alpha.name, self.calendar.prev_td(di, 1))
+            prev_day = self.calendar.prev_td(di, 1)
         except Refusal:
-            prev = None
+            prev_day = None
+        if prev_day is not None:
+            self._warm_chain(alpha.name, prev_day)
+        prev = self.resolve(alpha.name, prev_day) if prev_day is not None else None
         if prev is None or prev.status not in (Status.FRESH, Status.FALLBACK):
             return self._plan(alpha, di, None, Status.UNAVAILABLE, data_day, cutoff, needs, parents, 0, reason)
         depth = prev.fallback_depth + 1
         if self.max_fallback_depth is not None and depth > self.max_fallback_depth:
             return self._plan(alpha, di, None, Status.UNAVAILABLE, data_day, cutoff, needs, parents, depth, reason)
         return self._plan(alpha, di, prev.resolved_di, Status.FALLBACK, data_day, cutoff, needs, parents, depth, reason)
+
+    def _warm_chain(self, name: str, day: date) -> None:
+        """Resolve unmemoised predecessors oldest-first so long fallback chains never recurse deeply."""
+        pending = []
+        d = day
+        while (name, d) not in self._memo:
+            pending.append(d)
+            try:
+                d = self.calendar.prev_td(d, 1)
+            except Refusal:
+                break
+        for d in reversed(pending[1:]):
+            self.resolve(name, d)
 
     def _plan(self, alpha, di, resolved, status, data_day, cutoff, needs, parents, depth, reason) -> DayPlan:
         return DayPlan(requested_di=di, resolved_di=resolved, status=status, alpha=alpha.name,

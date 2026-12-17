@@ -103,6 +103,9 @@ class OutputStore:
         self.log.touch()
         self.crash_at = crash_at  # None | "after_stage" | "after_publish"
         self._names = itertools.count()
+        self._parsed: list[Receipt] = []
+        self._parsed_bytes = 0
+        self._latest: dict[str, Receipt] = {}
 
     @contextmanager
     def _lock(self):
@@ -115,15 +118,27 @@ class OutputStore:
 
     def receipts(self, kind: str | None = None) -> list[Receipt]:
         """Committed receipts; a torn last line (writer died mid-append) is invisible."""
-        text = self.log.read_text()
-        complete = text[: text.rfind("\n") + 1]
-        out = [_receipt_from_json(json.loads(t)) for t in complete.splitlines() if t.strip()]
-        return [r for r in out if kind is None or r.kind == kind]
+        self._refresh()
+        return [r for r in self._parsed if kind is None or r.kind == kind]
+
+    def _refresh(self) -> None:
+        """Parse only the complete lines appended since the last call."""
+        with self.log.open("rb") as handle:
+            if handle.seek(0, os.SEEK_END) < self._parsed_bytes:   # log replaced: parse from scratch
+                self._parsed, self._parsed_bytes, self._latest = [], 0, {}
+            handle.seek(self._parsed_bytes)
+            tail = handle.read()
+        complete = tail[: tail.rfind(b"\n") + 1]
+        for text in complete.decode("utf8").splitlines():
+            if text.strip():
+                receipt = _receipt_from_json(json.loads(text))
+                self._parsed.append(receipt)
+                self._latest[receipt.key] = receipt
+        self._parsed_bytes += len(complete)
 
     def receipt(self, group: str, use_day: str, snapshot: str, kind: str = "alpha") -> Receipt | None:
-        key = f"{kind}:{group}:{use_day}:{snapshot}"
-        found = [r for r in self.receipts(kind) if r.key == key]
-        return found[-1] if found else None
+        self._refresh()
+        return self._latest.get(f"{kind}:{group}:{use_day}:{snapshot}")
 
     def read(self, receipt: Receipt) -> pl.DataFrame:
         if receipt.path is None:

@@ -82,10 +82,6 @@ def test_t10_future_and_revision_perturbation(mock_root, tmp_path):
         [(n.status, n.label and n.label.snapshot_id) for n in nb]
 
 
-@pytest.mark.acceptance("T-10", variant="model")
-def test_t10_model_pin_unchanged():
-    pytest.skip("fitted model and pin unchanged under future perturbation: owner LTQE-3")
-
 
 # ---------------------------------------------------------------- T-11
 @pytest.mark.acceptance("T-11")
@@ -331,8 +327,3 @@ def test_t14_label_maturity_and_revision(mock_root, tmp_path):
     with pytest.raises(Refusal):
         resolve_training_day(S[2], "ridge/label", "ridge/weight", eng2.catalog, eng2.calendar,
                              eng2.calendar.cutoff(S[10]), feature_plans=(bare,))
-
-
-@pytest.mark.acceptance("T-14", variant="gram")
-def test_t14_gram_enter_leave():
-    pytest.skip("J_t entry/leave and FIFO window with revised labels: owner LTQE-3")

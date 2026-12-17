@@ -2,6 +2,7 @@
 
 python -m quant_engine.acceptance --profile tiny [--out results/core]
 python -m quant_engine.acceptance --profile tiny|dev --case barra [--config configs/barra/<profile>.yaml]
+python -m quant_engine.acceptance --profile tiny|dev --case ridge [--out results/ridge/<profile>] [--no-timings]
 Exit codes: 0 all mandatory rows PASS, 1 a row failed, 2 refused request.
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CASE = "Temporal"
 SUPPORTED_PROFILES = ("tiny",)
 PACKAGES = ("numpy", "polars", "pyarrow", "dask", "scipy", "pytest", "psutil", "threadpoolctl")
-DEFERRED = {"T-09:model": "LTQE-3", "T-10:model": "LTQE-3", "T-14:gram": "LTQE-3"}
+DEFERRED: dict[str, str] = {}  # variants owned by another task and not yet built
 SCOPE_NOTE = ("Core variants use probe operators on tiny synthetic Parquet; bitwise is measured on the toy "
               "path only and is not a strict production approval (O2).")
 
@@ -89,13 +90,18 @@ def _correctness(outcomes: list[dict], parity: dict, snapshot: str) -> list[dict
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", required=True)
-    parser.add_argument("--out", type=Path, default=ROOT / "results" / "core")
-    parser.add_argument("--case", choices=("core", "barra"), default="core")
+    parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--case", choices=("core", "barra", "ridge"), default="core")
     parser.add_argument("--config", type=Path, help="barra only: YAML config (default configs/barra/<profile>.yaml)")
+    parser.add_argument("--no-timings", action="store_true", help="ridge only: skip the timed benchmark runs")
     args = parser.parse_args(argv)
     if args.case == "barra":
         from .barra.acceptance import main_barra
         return main_barra(args.profile, args.config)
+    if args.case == "ridge":
+        from .ridge.acceptance import main as ridge_main
+        return ridge_main(args.profile, args.out, timings=not args.no_timings)
+    args.out = args.out or ROOT / "results" / "core"
     if args.profile not in SUPPORTED_PROFILES:
         print(json.dumps({"refusal": "profile_not_implemented", "profile": args.profile,
                           "supported": SUPPORTED_PROFILES}), file=sys.stderr)
