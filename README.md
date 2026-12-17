@@ -18,7 +18,11 @@
 | docs/LT-TC02_Rolling_WLS_Ridge.md | 日级 J、FIFO、季度 fit/infer、成熟边界及 benchmark |
 | references/ | 既有 Rolling Ridge 设计全文和 WLS Solver 离线实施契约 |
 | config/lab.json | 规模、种子、故障场景、数值预算、测试配置 |
-| config/datasets.json | 默认额外 shift、源日历、available_time、路径与键 |
+| config/datasets.json | 默认额外 shift、源日历、available_time、路径与键（种子生成器使用；引擎改读 config/families） |
+| docs/LT-003_Data_Access_Engine.md | Data Family、共享 Alignment、Coverage/Fill Policy 与 Ring Buffer（优先级高于其余文档） |
+| config/families/ | 每个 Data Family 一个 JSON（di_index、ii_index、di_shift_back_days 及可选成员） |
+| alphas/ | 每个 Alpha 一个 .py（Alpha 子类）+ 一个 .json 元数据；示例 example_union_sum |
+| mock/tc03.py | TC03 mock Data Families（不同列名、lag、dtype、universe、修订与故障） |
 | mock/generate.py | 可执行 deterministic synthetic Parquet 生成工具 |
 | reference/oracles.py | 可运行独立数值参考（不是优化内核） |
 | checks/ | 种子模块及小型数学 smoke tests |

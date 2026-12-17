@@ -6,6 +6,7 @@
 用户希望由 GPT-6.3 Astra 完成本地开发。若宿主允许选择模型，请由用户/宿主选择该模型；不要假装已经切换模型，也不要尝试猜测 CLI 的模型 ID。无需访问 Notion、内部行情、生产环境或互联网研究文档。安装依赖属于本地环境前置操作，不得为解决 mock 实验读取真实行情、凭证或私有仓库。
 
 ## 仅读本地文件（优先级）
+0. [LT-003 Data Access Engine](docs/LT-003_Data_Access_Engine.md)（frank 2026-12-18：优先级高于下列全部 DevKit 文档；它未改变的部分仍以 1–4 为准）。所有 Alpha 经 Data Family 注册表与 ctx.read / ctx.align / ctx.emit 读取数据，不自行拼路径或 join。
 1. 本文件和 [强制时间契约](docs/LT-002_Temporal_Contract.md)。源 shift 采用“额外回拨”，如迁移已有绝对 shift 必须显式转换；mock 一律使用额外回拨。
 2. [开发执行规范](IMPLEMENTATION_PLAN.md)、[验收标准](acceptance/ACCEPTANCE.md)、[机器可读配置](config/lab.json)。
 3. [完整架构](docs/LT-001_Architecture.md)、[Barra](docs/LT-TC01_Barra_Residualization.md)、[Rolling Ridge](docs/LT-TC02_Rolling_WLS_Ridge.md)。

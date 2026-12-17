@@ -3,11 +3,13 @@ case: ridge
 fixture: data/ridge_tiny_base          # output of: python mock/generate.py --case ridge --profile tiny --out <fixture>
 out: data/runs/ridge_tiny
 inputs:
-  registry: config/datasets.json
+  registry: config/families           # Data Family JSON folder (LT-003)
   pv: ridge/raw/pv                     # L1 features alpha_000..split-1, di_shift_back_days 0
   alt: ridge/raw/alt                   # L1 features split..k-1, di_shift_back_days 1
   label: ridge/label
   weight: ridge/weight
+  sample_policy: observed               # LT-003 sample policy of J_t rows (include_filled needs feature_fill)
+  feature_fill: null                   # fill of absent / null L1 features on label rows; null keeps NaN
 profile:
   name: tiny
   days: 16

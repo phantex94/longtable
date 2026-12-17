@@ -1,0 +1,142 @@
+{
+  "flow_union_zero": {
+    "2020-01-03": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-03"
+    },
+    "2020-01-06": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-06"
+    },
+    "2020-01-07": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-07"
+    },
+    "2020-01-08": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-08"
+    },
+    "2020-01-09": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-09"
+    },
+    "2020-01-10": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-10"
+    },
+    "2020-01-13": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-13"
+    },
+    "2020-01-14": {
+      "status": "FALLBACK",
+      "reason": "missing_partition",
+      "resolved_di": "2020-01-13"
+    },
+    "2020-01-15": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-15"
+    },
+    "2020-01-16": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-16"
+    },
+    "2020-01-17": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-17"
+    },
+    "2020-01-21": {
+      "status": "FALLBACK",
+      "reason": "corrupt_partition",
+      "resolved_di": "2020-01-17"
+    },
+    "2020-01-22": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-22"
+    },
+    "2020-01-23": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-23"
+    },
+    "2020-01-24": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-24"
+    },
+    "2020-01-27": {
+      "status": "FALLBACK",
+      "reason": "not_available_at_cutoff",
+      "resolved_di": "2020-01-24"
+    },
+    "2020-01-28": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-28"
+    },
+    "2020-01-29": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-29"
+    },
+    "2020-01-30": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-30"
+    },
+    "2020-01-31": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-01-31"
+    },
+    "2020-02-03": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-02-03"
+    },
+    "2020-02-04": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-02-04"
+    },
+    "2020-02-05": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-02-05"
+    },
+    "2020-02-06": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-02-06"
+    },
+    "2020-02-07": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-02-07"
+    },
+    "2020-02-10": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-02-10"
+    },
+    "2020-02-11": {
+      "status": "FRESH",
+      "reason": null,
+      "resolved_di": "2020-02-11"
+    }
+  },
+  "asof_only_statuses": [
+    "FRESH"
+  ]
+}

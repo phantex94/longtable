@@ -28,7 +28,8 @@ Acceptance: `python -m quant_engine.acceptance --profile tiny|dev --case barra [
 
 ## Data flow for one use_day
 1. `barra_spec` is an L1 output group over `barra/exposure`, `barra/weight`, `barra/raw_alpha`
-   (alpha_offset 1, shift from `config/datasets.json`); the axis is the union of their ids (`AlphaSpec.anchor` tuple).
+   (alpha_offset 1, shift from the Data Families in `config/families`). `BarraAlpha` reads them through
+   `ctx.read` / `ctx.align(coverage="union")` (LT-003); the context axis is the union of their ids.
    Missing / late / uncommitted latest partition of any of the three → whole group FALLBACK (core planner).
 2. Legal risk axis = rows in exposure and weight, finite exposures, w > 0. Negative weight, inf, duplicate id → QUARANTINED.
 3. `prepare_basis`: thin SVD of sqrt(w) X; rank `sigma_j > rcond * sigma_max`; ratios in `[rcond/100, 1e-4)` are not

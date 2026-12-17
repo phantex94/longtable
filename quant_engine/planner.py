@@ -58,6 +58,10 @@ class Planner:
         except Refusal:
             return SourceNeed(spec, (), (), False, Reason.HISTORY_WINDOW_INCOMPLETE)
         if spec.grain == SPARSE_EVENT:
+            try:   # an as-of window of lookback_sessions rows must lie inside the calendar
+                self.calendar.prev_td(latest, spec.lookback_sessions)
+            except Refusal:
+                return SourceNeed(spec, (), (), False, Reason.HISTORY_WINDOW_INCOMPLETE)
             chosen, reason = self.catalog.asof_events(spec.dataset, latest, cutoff)
             return SourceNeed(spec, tuple(r.file_day for r in chosen), chosen, reason is None, reason)
         try:

@@ -1,0 +1,702 @@
+"""DataAccess (one per run / shard / worker) and the researcher context ctx.read / ctx.align / ctx.emit.
+
+Partitions come only from a PIT plan (core Planner); key decode, row layout,
+axis and gather maps are cached in rings keyed by snapshot and layout names.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+import numpy as np
+import polars as pl
+
+from ..records import SPARSE_EVENT, DayPlan, PartitionRef, Reason, Refusal, SourceNeed
+from .family import DataFamily, FamilyRegistry
+from .ring import Ring
+from .scan import ScanStats, read_projected
+from .series import AlignedSeries, Axis, align
+from .symbols import SymbolMaster
+
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+MB = 2**20
+SYMBOL_MASTER_FILE = "symbol_master.json"
+
+
+def to_ns(moment: datetime) -> int:
+    return (moment - EPOCH) // timedelta(microseconds=1) * 1000
+
+
+def day_number(d: date) -> int:
+    return int(np.datetime64(d, "D").astype(np.int64))
+
+
+@dataclass(frozen=True)
+class PartitionKeys:
+    """Cutoff-independent decoded keys of one partition (Raw ring entry)."""
+    ids: np.ndarray          # int64 instrument ids per row, -1 = ticker not listed that day
+    econ: np.ndarray         # int64 day numbers of di_index (economic time)
+    known: np.ndarray        # int64 ns UTC of known_at per row
+    extra: np.ndarray        # int64 [rows, k] dense ranks of the extra key columns (tie-breaker first)
+
+
+@dataclass(frozen=True)
+class Column:
+    values: np.ndarray       # float64 per row, null -> NaN
+    dtype: str
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Legal rows of one partition at one cutoff: known, mapped, de-duplicated on the declared key."""
+    token: str               # "all" or "known<=<cutoff>"
+    rows: np.ndarray         # int64 row positions in the partition
+    ids: np.ndarray          # int64 instrument ids of those rows
+    econ: np.ndarray         # int64 day numbers of those rows
+    late: int
+
+
+@dataclass
+class AccessStats:
+    layouts: int = 0
+    axes: int = 0
+    axis_hits: int = 0
+    ms: dict = field(default_factory=lambda: {"scan": 0.0, "layout": 0.0, "map": 0.0, "gather": 0.0,
+                                               "align": 0.0, "context": 0.0})
+
+
+@dataclass(frozen=True)
+class FamilyInput:
+    """One declared read of a family: the PIT need (chosen refs per window row) and its purpose."""
+    family: DataFamily
+    need: SourceNeed
+    purpose: str = "read"
+
+
+@dataclass(frozen=True)
+class FrameInput:
+    """A same-day upstream output (parent alpha) or any committed frame with instrument_id."""
+    name: str
+    frame: pl.DataFrame
+    lineage: str
+    fields: tuple[str, ...] | None = None   # declared fields (None: any column, e.g. training frames)
+
+
+class DataAccess:
+    """Shared read path of one process: scan stats, Raw / Layout / Map rings, axis versions."""
+
+    def __init__(self, catalog, calendar, *, registry: FamilyRegistry | None = None,
+                 symbols: SymbolMaster | None = None, raw_budget_mb: float = 512.0, map_budget_mb: float = 256.0,
+                 block_budget_mb: float = 256.0, cache: bool = True, universe: np.ndarray | None = None):
+        self.catalog, self.calendar = catalog, calendar
+        self.registry = registry if registry is not None else catalog.registry
+        if not isinstance(self.registry, FamilyRegistry):
+            raise Refusal(Reason.INVALID_INPUT, {"access": "needs a FamilyRegistry (config/families)"})
+        master = Path(catalog.root) / SYMBOL_MASTER_FILE
+        self.symbols = symbols if symbols is not None else (SymbolMaster.load(master) if master.is_file() else None)
+        self.cache = cache
+        self.raw = Ring("raw", int(raw_budget_mb * MB) if cache else 0)
+        self.layouts = Ring("layout", int(raw_budget_mb * MB) if cache else 0)
+        self.maps = Ring("map", int(map_budget_mb * MB) if cache else 0)
+        self.blocks = Ring("block", int(block_budget_mb * MB) if cache else 0)   # optional hot aligned fields
+        self.scan = ScanStats()
+        self.stats = AccessStats()
+        self.universe = None if universe is None else np.unique(np.asarray(universe, dtype=np.int64))
+        self._axes: list[Axis] = []
+        self._day_axis: dict[date, Axis] = {}
+
+    # ------------------------------------------------------------------ raw partitions
+    def _filter(self, family: DataFamily, ref: PartitionRef) -> tuple[str, tuple[str, frozenset] | None]:
+        """Universe pushdown on the raw ii column (tickers listed on the file day for symbol-master families)."""
+        snap = self.catalog.snapshot      # ring keys never cross input snapshots (fixture folders)
+        if self.universe is None:
+            return f"{snap}|all", None
+        if family.instrument_mapping == "identity":
+            values = frozenset(int(i) for i in self.universe)
+        else:
+            wanted = set(self.universe.tolist())
+            values = frozenset(t for t, i in self._master().on(ref.file_day).items() if i in wanted)
+        return f"{snap}|universe(n={self.universe.size})", (family.ii_index, values)
+
+    def _master(self) -> SymbolMaster:
+        if self.symbols is None:
+            raise Refusal(Reason.INVALID_INPUT, {"symbol_master": f"missing {SYMBOL_MASTER_FILE}"})
+        return self.symbols
+
+    def ensure(self, family: DataFamily, ref: PartitionRef, columns: tuple[str, ...], purpose: str = "read") -> None:
+        """One projected open for the keys and value columns of this partition that are not cached yet."""
+        token, key_filter = self._filter(family, ref)
+        need_keys = ("keys", ref.snapshot_id, token) not in self.raw
+        missing = tuple(c for c in dict.fromkeys(columns) if ("col", ref.snapshot_id, token, c) not in self.raw)
+        if not need_keys and not missing:
+            self.raw.stats.hits += 1
+            return
+        self.raw.stats.misses += 1
+        if family.fields is not None:
+            unknown = [c for c in missing if c not in family.fields]
+            if unknown:
+                raise Refusal(Reason.INVALID_INPUT, {"family": family.name, "undeclared_fields": unknown})
+        cols = tuple(dict.fromkeys(_key_columns(family) + missing))
+        t0 = time.perf_counter()
+        frame = read_projected(self.catalog.path(ref), cols, snapshot_id=ref.snapshot_id, purpose=purpose,
+                               stats=self.scan, key_filter=key_filter)
+        self.catalog.read_log.append((ref.snapshot_id, purpose))
+        self.stats.ms["scan"] += (time.perf_counter() - t0) * 1e3
+        self.raw.put(("keys", ref.snapshot_id, token), self._decode_keys(family, ref, frame))
+        for c in missing:
+            self.raw.put(("col", ref.snapshot_id, token, c), _column(frame[c], family.name, c))
+        self.raw.stats.builds += 1
+        if ("keys", ref.snapshot_id, token) in self.raw._evicted:
+            self.raw.stats.rebuilds += 1
+
+    def _decode_keys(self, family: DataFamily, ref: PartitionRef, frame: pl.DataFrame) -> PartitionKeys:
+        ii = frame[family.ii_index]
+        if ii.null_count():
+            raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "null_keys": int(ii.null_count())})
+        if family.instrument_mapping == "identity":
+            if not ii.dtype.is_integer():
+                raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "ii_dtype": str(ii.dtype)})
+            ids = ii.cast(pl.Int64).to_numpy()
+        else:
+            ids = self._master().resolve(ii.cast(pl.String).to_list(), ref.file_day)
+        return PartitionKeys(np.ascontiguousarray(ids, dtype=np.int64), _days(frame[family.di_index], family.name),
+                             _known_ns(frame[family.known_at], family.name), _extra_ranks(family, frame))
+
+    def keys(self, family: DataFamily, ref: PartitionRef, purpose: str = "read") -> PartitionKeys:
+        token, _ = self._filter(family, ref)
+        hit = self.raw.peek(("keys", ref.snapshot_id, token))
+        if hit is None:
+            self.ensure(family, ref, (), purpose)
+            hit = self.raw.peek(("keys", ref.snapshot_id, token))
+        if hit is None:   # budget 0 / evicted at once: decode again without holding
+            return self._decode_keys(family, ref, self._read_uncached(family, ref, (), purpose))
+        return hit
+
+    def column(self, family: DataFamily, ref: PartitionRef, name: str, purpose: str = "read") -> Column:
+        token, _ = self._filter(family, ref)
+        hit = self.raw.peek(("col", ref.snapshot_id, token, name))
+        if hit is None:
+            self.ensure(family, ref, (name,), purpose)
+            hit = self.raw.peek(("col", ref.snapshot_id, token, name))
+        if hit is None:
+            frame = self._read_uncached(family, ref, (name,), purpose)
+            return _column(frame[name], family.name, name)
+        return hit
+
+    def _read_uncached(self, family, ref, columns, purpose) -> pl.DataFrame:
+        token, key_filter = self._filter(family, ref)
+        t0 = time.perf_counter()
+        frame = read_projected(self.catalog.path(ref), tuple(dict.fromkeys(_key_columns(family) + tuple(columns))),
+                               snapshot_id=ref.snapshot_id, purpose=purpose, stats=self.scan, key_filter=key_filter)
+        self.catalog.read_log.append((ref.snapshot_id, purpose))
+        self.stats.ms["scan"] += (time.perf_counter() - t0) * 1e3
+        return frame
+
+    # ------------------------------------------------------------------ layouts and maps
+    def layout(self, family: DataFamily, ref: PartitionRef, cutoff: datetime, purpose: str = "read") -> Layout:
+        """Rows known at cutoff, mapped to instruments and unique on the declared key (refusal otherwise)."""
+        keys = self.keys(family, ref, purpose)
+        visible = keys.known <= to_ns(cutoff)
+        late = int((~visible).sum())
+        token = "all" if late == 0 else f"known<={cutoff.isoformat()}"
+        ftoken, _ = self._filter(family, ref)
+
+        def build() -> Layout:
+            t0 = time.perf_counter()
+            self.stats.layouts += 1
+            out = _legal_rows(family, ref, keys, visible, token, late)
+            self.stats.ms["layout"] += (time.perf_counter() - t0) * 1e3
+            return out
+        return self.layouts.get(("layout", ref.snapshot_id, ftoken, token), build)
+
+    def axis(self, ids: np.ndarray, scope: str) -> Axis:
+        """Axis of these ids; an existing axis with equal content keeps its label (map reuse)."""
+        ids = np.unique(np.asarray(ids, dtype=np.int64))
+        if self.universe is not None:
+            ids = np.intersect1d(ids, self.universe)
+        for ax in reversed(self._axes):
+            if ax.ids.size == ids.size and np.array_equal(ax.ids, ids):
+                self.stats.axis_hits += 1
+                return ax
+        self.stats.axes += 1
+        ax = Axis(f"axis{self.stats.axes:04d}:{scope}:n={ids.size}", ids)
+        self._axes = (self._axes + [ax])[-64:]
+        return ax
+
+    def exact_map(self, axis: Axis, family: DataFamily, ref: PartitionRef, layout: Layout) -> np.ndarray:
+        """int64 [N]: partition row of each axis id, -1 if absent (never used as an index)."""
+        ftoken, _ = self._filter(family, ref)
+
+        def build() -> np.ndarray:
+            t0 = time.perf_counter()
+            out = _match(axis.ids, layout.ids, layout.rows)
+            self.stats.ms["map"] += (time.perf_counter() - t0) * 1e3
+            return out
+        return self.maps.get(("exact", axis.label, ref.snapshot_id, ftoken, layout.token), build)
+
+    def asof_map(self, axis: Axis, family: DataFamily, refs: tuple[PartitionRef, ...], layouts: list[Layout],
+                 asof_days: tuple[date, ...]) -> np.ndarray:
+        """int64 [W, N]: row (over the concatenated layouts) of the latest legal state at each as-of day."""
+        ftoken = self._filter(family, refs[0])[0] if refs else f"{self.catalog.snapshot}|all"
+        key = ("asof", axis.label, tuple((r.snapshot_id, lay.token) for r, lay in zip(refs, layouts)), ftoken,
+               asof_days, family.asof_tolerance_sessions)
+
+        def build() -> np.ndarray:
+            t0 = time.perf_counter()
+            out = _asof(axis.ids, refs, layouts, asof_days, family.asof_tolerance_sessions, self.calendar)
+            self.stats.ms["map"] += (time.perf_counter() - t0) * 1e3
+            return out
+        return self.maps.get(key, build)
+
+    def block(self, axis: Axis, family: DataFamily, ref: PartitionRef, layout: Layout, name: str, col: Column,
+              gmap: np.ndarray) -> np.ndarray:
+        """Hot block: one field gathered onto one axis (float64 [N], NaN where absent), shared by every reader."""
+        ftoken, _ = self._filter(family, ref)
+
+        def build() -> np.ndarray:
+            _check_finite(col.values[layout.rows], family.name)
+            out = np.full(axis.size, np.nan)
+            hit = gmap >= 0
+            out[hit] = col.values[gmap[hit]]
+            return out
+        return self.blocks.get(("block", axis.label, ref.snapshot_id, ftoken, layout.token, name), build)
+
+    # ------------------------------------------------------------------ contexts
+    def inputs_of(self, plan: DayPlan, purposes: Mapping[str, str] | None = None) -> list[FamilyInput]:
+        return [FamilyInput(self.registry[n.spec.dataset], n, (purposes or {}).get(n.spec.dataset, "read"))
+                for n in plan.needs]
+
+    def prefetch(self, inputs: list[FamilyInput], cutoff: datetime, *, tolerant: bool = False) -> dict[str, Layout]:
+        """Fused scan: one open per partition for the union of columns every input needs on its days.
+
+        tolerant (day-level request): a refused partition is skipped, so only the groups that read it
+        meet the refusal again in their own context and are quarantined alone (LT-002 §4)."""
+        per_ref: dict[str, tuple[FamilyInput, PartitionRef, list[str]]] = {}
+        for inp in inputs:
+            for ref in inp.need.chosen:
+                slot = per_ref.setdefault(ref.snapshot_id, (inp, ref, []))
+                slot[2].extend(inp.need.spec.columns)
+        out = {}
+        for sid, (inp, ref, cols) in per_ref.items():
+            try:
+                self.ensure(inp.family, ref, tuple(dict.fromkeys(cols)), inp.purpose)
+                out[sid] = self.layout(inp.family, ref, cutoff, inp.purpose)
+            except Refusal:
+                if not tolerant:
+                    raise
+        return out
+
+    def share_day_axis(self, di: date, plans: list[DayPlan], anchors: list[np.ndarray] = (),
+                       metas: list | None = None) -> Axis:
+        """Global request of one DI: one fused scan over all FRESH plans and one axis shared by their contexts."""
+        pairs = [(p, m) for p, m in zip(plans, metas or [None] * len(plans))
+                 if p.status.value == "FRESH" and p.level == "L1"]
+        cutoffs = {p.cutoff for p, _ in pairs}
+        if len(cutoffs) > 1:
+            raise Refusal(Reason.INVALID_INPUT, {"share_day_axis": "plans of one DI share one cutoff"})
+        inputs = [inp for p, _ in pairs for inp in self.inputs_of(p)]
+        layouts = self.prefetch(inputs, pairs[0][0].cutoff, tolerant=True) if pairs else {}
+        ids = list(anchors) + [lay.ids for lay in layouts.values()]
+        for p, m in pairs:
+            rows = max([len(n.file_days) if n.spec.grain != SPARSE_EVENT else n.spec.lookback_sessions + 1
+                        for n in p.needs] or [1])
+            try:
+                ids += anchor_ids(self, m, p.data_day, rows)
+            except Refusal:          # the group meets it again in its own context
+                pass
+        axis = self.axis(np.concatenate(ids) if ids else np.zeros(0, np.int64), f"day={di.isoformat()}")
+        self._day_axis[di] = axis
+        return axis
+
+    def context(self, plan: DayPlan, alpha=None, parents: Mapping[str, pl.DataFrame] | None = None, *,
+                purposes: Mapping[str, str] | None = None, meta=None) -> AlphaContext:
+        """Context of one FRESH plan: L1 reads its planned partitions, L2/L3 the same-use_day parent frames."""
+        t0 = time.perf_counter()
+        meta = meta if meta is not None else (alpha.operator.context if alpha is not None else None)
+        declared: dict[str, list[str]] = {}
+        for r in getattr(meta, "reads", ()):
+            if r.kind == "alpha":
+                declared.setdefault(r.source, []).extend(r.fields)
+        frames = [FrameInput(p, f, f"alpha:{p}:{plan.requested_di.isoformat()}:{plan.snapshot}",
+                             tuple(declared[p]) if meta is not None and p in declared else
+                             (() if meta is not None else None))
+                  for p, f in (parents or {}).items()]
+        ctx = AlphaContext(self, self.inputs_of(plan, purposes), frames, plan.cutoff, plan.data_day, meta,
+                           shared_axis=self._day_axis.get(plan.requested_di), plan=plan)
+        self.stats.ms["context"] += (time.perf_counter() - t0) * 1e3
+        return ctx
+
+    def snapshot_stats(self) -> dict:
+        """Counters for evidence tables (A06..A13)."""
+        return {"opens": self.scan.opens, "bytes_read": self.scan.bytes_read, "file_bytes": self.scan.file_bytes,
+                "column_chunks": self.scan.column_chunks, "row_groups_skipped": self.scan.row_groups_skipped,
+                "rows_decoded": self.scan.rows_decoded, "raw_hits": self.raw.stats.hits,
+                "raw_misses": self.raw.stats.misses, "raw_evictions": self.raw.stats.evictions,
+                "raw_rebuilds": self.raw.stats.rebuilds, "raw_peak_mb": self.raw.stats.peak_bytes / MB,
+                "layout_builds": self.stats.layouts, "map_builds": self.maps.stats.builds,
+                "map_hits": self.maps.stats.hits, "map_evictions": self.maps.stats.evictions,
+                "block_builds": self.blocks.stats.builds, "block_hits": self.blocks.stats.hits,
+                "axes_built": self.stats.axes, "axis_hits": self.stats.axis_hits,
+                **{f"{k}_ms": round(v, 3) for k, v in self.stats.ms.items()}}
+
+
+class AlphaContext:
+    """ctx of one output group and use_day: read declared inputs, align, emit declared outputs."""
+
+    def __init__(self, access: DataAccess, inputs: list[FamilyInput], frames: list[FrameInput], cutoff: datetime,
+                 data_day: date | None, meta=None, *, shared_axis: Axis | None = None, plan: DayPlan | None = None):
+        self.access, self.cutoff, self.data_day, self.meta, self.plan = access, cutoff, data_day, meta, plan
+        self.params: dict[str, Any] = {}
+        self._inputs: dict[str, list[FamilyInput]] = {}
+        for inp in inputs:
+            self._inputs.setdefault(inp.family.name, []).append(inp)
+        self._frames = {f.name: f for f in frames}
+        self._layouts: dict[str, Layout] = access.prefetch(inputs, cutoff)
+        self._frame_ids = {name: _frame_ids(f.frame, name) for name, f in self._frames.items()}
+        own = [lay.ids for lay in self._layouts.values()] + list(self._frame_ids.values()) + self._anchor_ids()
+        own_ids = np.unique(np.concatenate(own)) if own else np.zeros(0, np.int64)
+        if shared_axis is not None and np.isin(own_ids, shared_axis.ids).all():
+            self.axis = shared_axis
+        else:
+            scope = f"use_day={plan.requested_di.isoformat()}" if plan is not None else "context"
+            self.axis = access.axis(own_ids, scope)
+        self._emitted: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+        self._rows: tuple[np.ndarray, np.ndarray, dict] | None = None
+
+    # ------------------------------------------------------------------ read
+    def _anchor_ids(self) -> list[np.ndarray]:
+        rows = max([len(i.need.file_days) if i.family.grain != SPARSE_EVENT else i.need.spec.lookback_sessions + 1
+                    for group in self._inputs.values() for i in group] or [1])
+        return anchor_ids(self.access, self.meta, self.data_day, rows)
+
+    def read(self, name: str, lookback: int = 1, fields: tuple[str, ...] | list[str] | None = None) -> AlignedSeries:
+        """'family.field' (or family + fields) over the last `lookback` decision rows of its PIT window."""
+        family_name, fields = self._split(name, fields)
+        if not isinstance(lookback, int) or lookback < 1:
+            raise Refusal(Reason.INVALID_INPUT, {"read": name, "lookback": lookback, "rule": "integer >= 1"})
+        if family_name in self._frames:
+            if lookback != 1:
+                raise Refusal(Reason.INVALID_INPUT, {"read": name, "rule": "upstream alphas: same use_day only"})
+            return self._read_frame(self._frames[family_name], fields)
+        if family_name not in self._inputs:
+            raise Refusal(Reason.INVALID_INPUT, {"read": name, "rule": "family not declared by this alpha",
+                                                 "declared": sorted(self._inputs) + sorted(self._frames)})
+        inp = self._pick(family_name, fields, lookback)
+        t0 = time.perf_counter()
+        out = self._read_sparse(inp, fields, lookback) if inp.family.grain == SPARSE_EVENT else \
+            self._read_daily(inp, fields, lookback)
+        self.access.stats.ms["gather"] += (time.perf_counter() - t0) * 1e3
+        return out
+
+    def _split(self, name: str, fields) -> tuple[str, tuple[str, ...]]:
+        if fields is not None:
+            return name, tuple(fields)
+        known = list(self._inputs) + list(self._frames)
+        for fam in sorted(known, key=len, reverse=True):
+            if name.startswith(fam + "."):
+                return fam, (name[len(fam) + 1:],)
+        raise Refusal(Reason.INVALID_INPUT, {"read": name, "rule": "use 'family.field' or fields=[...]",
+                                             "declared": sorted(known)})
+
+    def _pick(self, family_name: str, fields: tuple[str, ...], lookback: int) -> FamilyInput:
+        """The declared read that covers these fields over this many rows (refusal if none does)."""
+        for inp in sorted(self._inputs[family_name], key=lambda i: len(i.need.file_days)):
+            window = len(inp.need.file_days) if inp.family.grain != SPARSE_EVENT else inp.need.spec.lookback_sessions + 1
+            if set(fields) <= set(inp.need.spec.columns) and lookback <= window:
+                return inp
+        raise Refusal(Reason.INVALID_INPUT, {"read": family_name, "fields": list(fields), "lookback": lookback,
+                                             "rule": "fields / lookback exceed the declared read"})
+
+    def _decision_days(self, lookback: int) -> tuple[date, ...]:
+        cal = self.access.calendar
+        return tuple(cal.prev_td(self.data_day, k) for k in range(lookback - 1, -1, -1))
+
+    def _read_daily(self, inp: FamilyInput, fields: tuple[str, ...], lookback: int) -> AlignedSeries:
+        fam, refs = inp.family, inp.need.chosen[-lookback:]
+        w, n, c = lookback, self.axis.size, len(fields)
+        values = np.full((w, n, c), np.nan)
+        cover = np.zeros((w, n), dtype=bool)
+        dtypes = set()
+        for k, ref in enumerate(refs):
+            lay = self._layouts[ref.snapshot_id]
+            cols = [self.access.column(fam, ref, f, inp.purpose) for f in fields]
+            gmap = self.access.exact_map(self.axis, fam, ref, lay)
+            hit = gmap >= 0
+            cover[k] = hit
+            for j, (f, col) in enumerate(zip(fields, cols)):
+                values[k][:, j] = self.access.block(self.axis, fam, ref, lay, f, col, gmap)
+                dtypes.add(col.dtype)
+        valid = cover[..., None] & np.isfinite(values)
+        return AlignedSeries(f"{fam.name}.{','.join(fields)}", fields, self.axis, self._decision_days(lookback),
+                             values, cover, valid, np.zeros_like(valid), cover.copy(), ",".join(sorted(dtypes)),
+                             tuple(r.snapshot_id for r in refs), "daily_exact",
+                             sample_policy=getattr(self.meta, "sample_policy", "observed"),
+                             file_days=tuple(r.file_day for r in refs))
+
+    def _read_sparse(self, inp: FamilyInput, fields: tuple[str, ...], lookback: int) -> AlignedSeries:
+        fam, refs = inp.family, inp.need.chosen
+        cal = self.access.calendar
+        latest = cal.prev_td(self.data_day, fam.di_shift_back_days)
+        asof_days = tuple(cal.prev_td(latest, k) for k in range(lookback - 1, -1, -1))
+        layouts = [self._layouts[r.snapshot_id] for r in refs]
+        blocks, dtypes = [], set()
+        for ref, lay in zip(refs, layouts):
+            cols = [self.access.column(fam, ref, f, inp.purpose) for f in fields]
+            mat = np.column_stack([col.values[lay.rows] for col in cols]) if lay.rows.size else np.zeros((0, len(fields)))
+            _check_finite(mat, fam.name)
+            dtypes.update(col.dtype for col in cols)
+            blocks.append(mat)
+        stacked = np.concatenate(blocks) if blocks else np.zeros((0, len(fields)))
+        gmap = self.access.asof_map(self.axis, fam, refs, layouts, asof_days) if refs else \
+            np.full((lookback, self.axis.size), -1, dtype=np.int64)
+        cover = gmap >= 0
+        values = np.full((lookback, self.axis.size, len(fields)), np.nan)
+        values[cover] = stacked[gmap[cover]]
+        valid = cover[..., None] & np.isfinite(values)
+        return AlignedSeries(f"{fam.name}.{','.join(fields)}", fields, self.axis, self._decision_days(lookback),
+                             values, cover, valid, np.zeros_like(valid), cover.copy(), ",".join(sorted(dtypes)),
+                             tuple(r.snapshot_id for r in refs), "asof_backward",
+                             sample_policy=getattr(self.meta, "sample_policy", "observed"), file_days=asof_days)
+
+    def _read_frame(self, inp: FrameInput, fields: tuple[str, ...]) -> AlignedSeries:
+        if inp.fields is not None and not set(fields) <= set(inp.fields):
+            raise Refusal(Reason.INVALID_INPUT, {"read": inp.name, "fields": list(fields),
+                                                 "declared": list(inp.fields), "rule": "fields exceed the declared read"})
+        missing = [f for f in fields if f not in inp.frame.columns]
+        if missing:
+            raise Refusal(Reason.INVALID_INPUT, {"source": inp.name, "missing_columns": missing})
+        mat = inp.frame.select([pl.col(f).cast(pl.Float64) for f in fields]).to_numpy() if fields else \
+            np.zeros((inp.frame.height, 0))
+        _check_finite(mat, inp.name)
+        key = ("frame", self.axis.label, inp.lineage)
+        gmap = self.access.maps.get(key, lambda: _match(self.axis.ids, self._frame_ids[inp.name],
+                                                         np.arange(inp.frame.height, dtype=np.int64)))
+        hit = gmap >= 0
+        values = np.full((1, self.axis.size, len(fields)), np.nan)
+        values[0][hit] = mat[gmap[hit]]
+        rows = hit[None, :]
+        valid = rows[..., None] & np.isfinite(values)
+        filled = np.zeros_like(valid)
+        field_absent = np.zeros_like(valid)
+        for j, f in enumerate(fields):        # upstream fills stay fills; upstream structural absence stays absence
+            for suffix, target in ((FILLED_SUFFIX, filled), (ABSENT_SUFFIX, field_absent)):
+                if f"{f}{suffix}" in inp.frame.columns:
+                    target[0, hit, j] = inp.frame[f"{f}{suffix}"].fill_null(True).to_numpy().astype(bool)[gmap[hit]]
+        absent_all = field_absent[0].all(axis=1) if fields else np.zeros(self.axis.size, dtype=bool)
+        cover = rows & ~absent_all[None, :]           # key coverage: a source key existed for some field read
+        field_absent &= cover[..., None]
+        raw = np.where(rows[..., None] & np.isfinite(values), values, np.nan)   # upstream results, fills included
+        valid &= ~filled & ~field_absent
+        days = (self.data_day,) if self.data_day is not None else ()
+        return AlignedSeries(f"{inp.name}.{','.join(fields)}", fields, self.axis, days, values, cover, valid,
+                             filled, rows.copy(), "float64", (inp.lineage,), "same_use_day",
+                             sample_policy=getattr(self.meta, "sample_policy", "observed"), file_days=days,
+                             raw=raw, raw_filled=filled & np.isfinite(values), field_absent=field_absent)
+
+    # ------------------------------------------------------------------ align / emit
+    def anchor_mask(self, dates: tuple[date, ...]) -> np.ndarray:
+        """[W, N] declared anchor universe per decision row (family key coverage, symbol master or ids)."""
+        anchor = getattr(self.meta, "anchor", None) or {}
+        if "family" in anchor:
+            fam = anchor["family"]
+            return self.read(fam, lookback=len(dates), fields=()).key_coverage
+        if anchor.get("symbol_master"):
+            master = self.access._master()
+            return np.stack([np.isin(self.axis.ids, master.universe(d)) for d in dates])
+        if "ids" in anchor:
+            return np.broadcast_to(np.isin(self.axis.ids, np.asarray(anchor["ids"], np.int64)),
+                                   (len(dates), self.axis.size)).copy()
+        raise Refusal(Reason.INVALID_INPUT, {"coverage": "anchor", "rule": "the alpha declares no anchor"})
+
+    def align(self, *series: AlignedSeries, coverage: str = "intersection", fill_value=None, fill_values=None,
+              base: int | None = None, sample: str | None = None) -> tuple[AlignedSeries, ...] | AlignedSeries:
+        """LT-003 §5 coverage, fill and sample policy over N series; no key re-matching."""
+        t0 = time.perf_counter()
+        mask = self.anchor_mask(series[0].dates) if coverage == "anchor" else None
+        out = align(*series, coverage=coverage, fill_value=fill_value, fill_values=fill_values, base=base,
+                    anchor_mask=mask, sample=sample)
+        self.access.stats.ms["align"] += (time.perf_counter() - t0) * 1e3
+        return out if len(out) > 1 else out[0]
+
+    def emit(self, **outputs: AlignedSeries) -> None:
+        """Emit every declared output at the last decision row; rows = union of the outputs' domains."""
+        declared = tuple(getattr(self.meta, "outputs", ()) or outputs)
+        if set(outputs) != set(declared):
+            raise Refusal(Reason.INVALID_INPUT, {"emit": sorted(outputs), "declared": list(declared)})
+        domain = np.zeros(self.axis.size, dtype=bool)
+        for s in outputs.values():
+            if s.axis.label != self.axis.label or len(s.fields) != 1:
+                raise Refusal(Reason.INVALID_INPUT, {"emit": s.name, "rule": "one-field series on this context"})
+            domain |= s.domain[-1]
+        values = np.column_stack([np.where(outputs[o].domain[-1], outputs[o].values[-1][:, 0], np.nan)
+                                  for o in declared]) if declared else np.zeros((self.axis.size, 0))
+        marks = {f"{o}{FILLED_SUFFIX}": (outputs[o].filled[-1][:, 0] & outputs[o].domain[-1])[domain]
+                 for o in declared}
+        marks.update({f"{o}{ABSENT_SUFFIX}": outputs[o].structural_absent[-1][:, 0][domain] for o in declared})
+        self._rows = (self.axis.ids[domain], values[domain], {"marks": marks})
+
+    def emit_rows(self, ids: np.ndarray, values: np.ndarray, provenance: dict | None = None) -> None:
+        """Kernel-level emit: explicit ids and values [n, outputs] (e.g. Barra keeps its own row rule)."""
+        self._rows = (np.asarray(ids, dtype=np.int64), np.asarray(values, dtype=np.float64), dict(provenance or {}))
+
+    def result(self):
+        if self._rows is None:
+            raise Refusal(Reason.INVALID_INPUT, {"alpha": getattr(self.meta, "name", "?"), "emit": "nothing emitted"})
+        ids, values, prov = self._rows
+        return (ids, values, prov) if prov else (ids, values)
+
+
+# ---------------------------------------------------------------------- pure helpers
+FILLED_SUFFIX = "__filled"   # committed next to an emitted output: True where the value came from a fill
+ABSENT_SUFFIX = "__absent"   # ... and True where no source key existed (structural absence) at that cell
+
+
+def anchor_ids(access: DataAccess, meta, data_day: date | None, rows: int) -> list[np.ndarray]:
+    """Declared anchor ids over every decision row of the window (instruments that left keep their rows)."""
+    anchor = getattr(meta, "anchor", None) or {}
+    if "ids" in anchor:
+        return [np.asarray(anchor["ids"], dtype=np.int64)]
+    if anchor.get("symbol_master") and data_day is not None:
+        cal = access.calendar
+        days = [cal.prev_td(data_day, k) for k in range(rows) if cal.index(data_day) >= k]
+        return [access._master().universe(d) for d in days]
+    return []
+
+
+def _days(series: pl.Series, source: str) -> np.ndarray:
+    if series.null_count():
+        raise Refusal(Reason.INVALID_INPUT, {"source": source, "null_di": int(series.null_count())})
+    dt = series.dtype
+    if dt == pl.Date:
+        s = series
+    elif dt == pl.String:
+        s = series.str.to_date("%Y-%m-%d")
+    elif isinstance(dt, pl.Datetime):
+        s = series.dt.date()
+    elif dt.is_integer():
+        s = series.cast(pl.String).str.to_date("%Y%m%d")
+    else:
+        raise Refusal(Reason.INVALID_INPUT, {"source": source, "di_dtype": str(dt)})
+    return s.to_numpy().astype("datetime64[D]").astype(np.int64)
+
+
+def _known_ns(series: pl.Series, source: str) -> np.ndarray:
+    if series.null_count():
+        raise Refusal(Reason.INVALID_INPUT, {"source": source, "null_known_at": int(series.null_count())})
+    if series.dtype == pl.String:
+        s = series.str.to_datetime(TIME_FORMAT, time_zone="UTC")
+    elif isinstance(series.dtype, pl.Datetime) and series.dtype.time_zone is not None:
+        s = series.dt.convert_time_zone("UTC")
+    else:
+        raise Refusal(Reason.INVALID_INPUT, {"source": source, "known_at_dtype": str(series.dtype),
+                                             "rule": "tz-aware time or ISO-8601 text with offset"})
+    return s.dt.epoch("ns").to_numpy().astype(np.int64)
+
+
+def _column(series: pl.Series, source: str, name: str) -> Column:
+    dt = series.dtype
+    if not (dt.is_numeric() or dt == pl.Boolean):
+        raise Refusal(Reason.INVALID_INPUT, {"source": source, "field": name, "non_numeric_dtype": str(dt)})
+    return Column(np.ascontiguousarray(series.cast(pl.Float64).fill_null(np.nan).to_numpy(), dtype=np.float64),
+                  str(dt).lower())
+
+
+def _key_columns(family: DataFamily) -> tuple[str, ...]:
+    """Columns decoded for every partition: di, ii, known_at and every extra declared key column."""
+    return tuple(dict.fromkeys((family.di_index, family.ii_index, family.known_at, *family.key[2:])))
+
+
+def _extra_ranks(family: DataFamily, frame: pl.DataFrame) -> np.ndarray:
+    """Exact order of the extra key columns as dense int64 ranks (tie-breaker first, then declared order)."""
+    names = ([family.tie_breaker] if family.tie_breaker else []) + [c for c in family.key[2:] if c != family.tie_breaker]
+    cols = []
+    for c in names:
+        col = frame[c]
+        if col.null_count():
+            raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "null_key_column": c})
+        cols.append(col.rank("dense").cast(pl.Int64).to_numpy() if col.len() else np.zeros(0, np.int64))
+    return np.column_stack(cols).astype(np.int64) if cols else np.zeros((frame.height, 0), np.int64)
+
+
+def _check_finite(values: np.ndarray, source: str) -> None:
+    if values.size and np.isinf(values).any():
+        raise Refusal(Reason.INVALID_INPUT, {"source": source, "inf_values": int(np.isinf(values).sum())})
+
+
+def _frame_ids(frame: pl.DataFrame, source: str) -> np.ndarray:
+    ids = frame["instrument_id"].to_numpy().astype(np.int64)
+    srt = np.sort(ids)
+    if srt.size and (np.diff(srt) == 0).any():
+        raise Refusal(Reason.INVALID_INPUT, {"source": source,
+                                             "duplicate_ids": np.unique(srt[1:][np.diff(srt) == 0]).tolist()[:10]})
+    return ids
+
+
+def _match(axis_ids: np.ndarray, ids: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Exact key match: axis position -> rows[j] where ids[j] == axis id, else -1."""
+    order = np.argsort(ids, kind="stable")
+    srt = ids[order]
+    pos = np.searchsorted(srt, axis_ids)
+    clipped = np.minimum(pos, max(srt.size - 1, 0))
+    hit = (pos < srt.size) & (srt[clipped] == axis_ids) if srt.size else np.zeros(axis_ids.size, bool)
+    out = np.full(axis_ids.size, -1, dtype=np.int64)
+    out[hit] = rows[order[clipped[hit]]]
+    return out
+
+
+def _legal_rows(family: DataFamily, ref: PartitionRef, keys: PartitionKeys, visible: np.ndarray, token: str,
+                late: int) -> Layout:
+    rows = np.flatnonzero(visible)
+    ids, econ = keys.ids[rows], keys.econ[rows]
+    if (ids < 0).any():
+        raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "unknown_instruments": int((ids < 0).sum()),
+                                             "file_day": ref.file_day.isoformat()})
+    if family.grain != SPARSE_EVENT and (econ != day_number(ref.file_day)).any():
+        raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "di_mismatch_rows": int((econ != day_number(
+            ref.file_day)).sum()), "file_day": ref.file_day.isoformat(), "di_index": family.di_index})
+    extra = keys.extra[rows]
+    order = np.lexsort(tuple(extra[:, j] for j in reversed(range(extra.shape[1]))) + (ids, econ))
+    rows, ids, econ, extra = rows[order], ids[order], econ[order], extra[order]
+    same_key = (np.diff(econ) == 0) & (np.diff(ids) == 0)
+    same_full = same_key & (np.diff(extra, axis=0) == 0).all(axis=1)
+    if same_full.any():                       # refusal only on the full declared key
+        dup = np.unique(ids[1:][same_full]).tolist()[:10]
+        raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "duplicate_full_key": dup} if family.event_key
+                      else {"source": family.name, "duplicate_ids": dup})
+    if family.event_key:                      # legal events of one (di, ii): the highest extra key wins
+        keep = np.ones(rows.size, dtype=bool)
+        keep[:-1] = ~same_key
+        rows, ids, econ = rows[keep], ids[keep], econ[keep]
+    if family.grain != SPARSE_EVENT:
+        back = np.argsort(rows, kind="stable")      # daily layout keeps file row order
+        rows, ids, econ = rows[back], ids[back], econ[back]
+    return Layout(token, rows, ids, econ, late)
+
+
+def _asof(axis_ids, refs, layouts, asof_days, tolerance, calendar) -> np.ndarray:
+    """Backward as-of on economic time; on the same economic day the later version (known, revision) wins."""
+    if not layouts:
+        return np.full((len(asof_days), axis_ids.size), -1, dtype=np.int64)
+    order = sorted(range(len(refs)), key=lambda k: (refs[k].available_time, refs[k].revision_id))
+    priority = {k: r for r, k in enumerate(order)}
+    ids = np.concatenate([lay.ids for lay in layouts])
+    econ = np.concatenate([lay.econ for lay in layouts])
+    rank = np.concatenate([np.full(lay.ids.size, priority[k], dtype=np.int64) for k, lay in enumerate(layouts)])
+    pos = np.arange(ids.size, dtype=np.int64)
+    out = np.full((len(asof_days), axis_ids.size), -1, dtype=np.int64)
+    for t, d in enumerate(asof_days):
+        ok = econ <= day_number(d)
+        if tolerance is not None and calendar.index(d) >= tolerance:   # earlier: nothing older exists anyway
+            ok &= econ >= day_number(calendar.prev_td(d, tolerance))
+        if not ok.any():
+            continue
+        c_ids, c_econ, c_rank, c_pos = ids[ok], econ[ok], rank[ok], pos[ok]
+        srt = np.lexsort((c_rank, c_econ, c_ids))
+        last = np.ones(srt.size, dtype=bool)
+        last[:-1] = c_ids[srt][1:] != c_ids[srt][:-1]
+        out[t] = _match(axis_ids, c_ids[srt][last], c_pos[srt][last])
+    return out

@@ -76,6 +76,7 @@ class Operator:
     name: str
     version: str
     fn: Callable[..., tuple[np.ndarray, np.ndarray]]
+    context: Any = None  # AlphaMeta: fn takes an access ctx instead of an AlignedBlock (LT-003)
 
 
 @dataclass(frozen=True)

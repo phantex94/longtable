@@ -3,6 +3,8 @@
 python -m quant_engine.acceptance --profile tiny [--out results/core]
 python -m quant_engine.acceptance --profile tiny|dev --case barra [--config configs/barra/<profile>.yaml]
 python -m quant_engine.acceptance --profile tiny|dev --case ridge [--out results/ridge/<profile>] [--no-timings]
+python -m quant_engine.acceptance --profile tiny --case access [--out results/access] [--no-timings] [--config grid.yaml]
+    [--base-rev <rev>]
 Exit codes: 0 all mandatory rows PASS, 1 a row failed, 2 refused request.
 """
 from __future__ import annotations
@@ -91,10 +93,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", required=True)
     parser.add_argument("--out", type=Path, default=None)
-    parser.add_argument("--case", choices=("core", "barra", "ridge"), default="core")
-    parser.add_argument("--config", type=Path, help="barra only: YAML config (default configs/barra/<profile>.yaml)")
-    parser.add_argument("--no-timings", action="store_true", help="ridge only: skip the timed benchmark runs")
+    parser.add_argument("--case", choices=("core", "barra", "ridge", "access"), default="core")
+    parser.add_argument("--config", type=Path, help="barra: YAML config (default configs/barra/<profile>.yaml); "
+                                                     "access: scale grid YAML (default configs/access/grid.yaml)")
+    parser.add_argument("--no-timings", action="store_true", help="ridge / access: skip the timed benchmark runs")
+    parser.add_argument("--base-rev", help="access only: git revision for the Barra/Ridge before/after parity")
     args = parser.parse_args(argv)
+    if args.case == "access":
+        from .access.acceptance import main as access_main
+        return access_main(args.profile, args.out, timings=not args.no_timings, grid=args.config,
+                           base_rev=args.base_rev)
     if args.case == "barra":
         from .barra.acceptance import main_barra
         return main_barra(args.profile, args.config)

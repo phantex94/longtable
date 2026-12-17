@@ -2,7 +2,7 @@
 
 Pure Python (NumPy, SciPy, Polars, Dask, pyarrow); no compiled extensions. Every run parameter comes from
 one YAML file under `configs/ridge/`, loaded and validated by `load_config`: `fixture`, `out`, `inputs`
-(dataset registry and the pv/alt/label/weight datasets), `profile` (mirrors `config/lab.json`, checked by a
+(Data Family folder `config/families` and the pv/alt/label/weight families), `profile` (mirrors `config/lab.json`, checked by a
 test), `series` (window mode + λ), `run` (mode, workers, shard_days, scheduler, seed) and `bench`. The user-facing CLI is owned by
 LTQE-4; this package exposes plain functions that take the config object.
 
@@ -16,7 +16,7 @@ summary = run_pipeline(cfg)                       # run.mode: full | incremental
 
 | Lane | Function | Reads | Writes (`<out>/alpha`, `<out>/ridge`) |
 |---|---|---|---|
-| L1 | `run_l1` | raw `ridge/raw/pv` (shift 0), `ridge/raw/alt` (shift 1) through the core `Engine` | L1 LongTable `l1_pv`, `l1_alt` (passthrough of the declared columns) |
+| L1 | `run_l1` | raw `ridge/raw/pv` (shift 0), `ridge/raw/alt` (shift 1) through the core `Engine` and `ctx.read` | L1 LongTable `l1_pv`, `l1_alt` (passthrough of the declared columns) |
 | J_t prepare | `RidgeLab.day_input`, `prepare` | committed L1 at `next_td(t)`, label/weight of `t` as known at the fit cutoff | `ridge_daily_stats` keyed `<t>:label=<rev>:weight=<rev>` under the feature-spec id |
 | fit | `RidgeLab.fit_day`, `attempt`, `run_fits` | daily stats (cache) or raw (cold), previous checkpoint | in this order: `ridge_checkpoint` (`j_flat`, keys), `ridge_model` (candidate), `ridge_pin`, then `ridge_fit_attempt` as the commit marker; a crash before the marker is redone idempotently |
 | infer | `run_infer` (L2 operator `ridge_l2_infer`, L3 `ridge_l3_mean`) | same-use_day L1, fit attempts, pins, coefficients | L2 `l2_<series>` (`pred`), L3 `l3_combo` (`final`) |
@@ -26,6 +26,12 @@ parallel, fits in date order, infer in parallel; each Dask task rebuilds the lab
 the same functions; their outputs are compared in R11. Every lane returns its measured I/O (`io_counts`).
 
 ## Rules the code enforces
+- **Reads** go through the LT-003 access layer: L1/L2/L3 are `Alpha` subclasses (`L1Passthrough`, `L2Infer`,
+  `L3Mean`) reading with `ctx.read` / `ctx.align(coverage="left")`; training rows (label, weight, committed L1)
+  are one `AlphaContext` aligned on the label rows. Default `inputs.sample_policy: observed`, `feature_fill: null`
+  (nothing filled, unchanged J_t); `include_filled` + a numeric `feature_fill` lets label rows whose L1 features
+  are absent or null enter J_t with that value (the spec id then carries the policy, so caches never mix). One output root holds one spec: a lab on a
+  root that already holds daily stats or checkpoints of another spec refuses with `content_conflict`.
 - **J_t** = ZᵀWZ, Z = [X, 1, y] in the fixed feature order, on rows where every feature, y and w are finite and
   w > 0. Negative weight or inf is a refusal, never a missing row. `n_used` is stored next to J.
 - **Clock**: anchor a (model use_day), c = prev_td(a, 1), e = prev_td(c, gap). Expanding = [T0, e];

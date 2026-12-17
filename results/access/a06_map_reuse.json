@@ -1,0 +1,10 @@
+{
+  "map_builds": 3,
+  "map_hits": 2,
+  "block_builds": 4,
+  "policy_switches_without_new_map": 15,
+  "layout_tokens": [
+    "all",
+    "known<=2020-01-09T08:30:00+08:00"
+  ]
+}

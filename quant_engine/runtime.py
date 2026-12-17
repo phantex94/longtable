@@ -101,13 +101,15 @@ def run_operator(block: AlignedBlock, operator: Operator, params: Mapping[str, A
     return OperatorResult(ids, values, (), Status.FRESH, provenance)
 
 
-def output_frame(use_day: date, ids: np.ndarray, values: np.ndarray, outputs: tuple[str, ...]) -> pl.DataFrame:
-    """LongTable rows: use_day, instrument_id, one float64 column per output."""
+def output_frame(use_day: date, ids: np.ndarray, values: np.ndarray, outputs: tuple[str, ...],
+                 marks: dict | None = None) -> pl.DataFrame:
+    """LongTable rows: use_day, instrument_id, one float64 column per output (+ ctx mask columns, bool)."""
     if values.shape[1] != len(outputs):
         raise Refusal(Reason.INVALID_INPUT, {"outputs": list(outputs), "width": values.shape[1]})
+    extra = {name: pl.Series(np.asarray(m, dtype=bool), dtype=pl.Boolean) for name, m in (marks or {}).items()}
     return pl.DataFrame({"use_day": [use_day.isoformat()] * ids.size,
                          "instrument_id": pl.Series(ids, dtype=pl.Int64),
-                         **{o: pl.Series(values[:, j], dtype=pl.Float64) for j, o in enumerate(outputs)}})
+                         **{o: pl.Series(values[:, j], dtype=pl.Float64) for j, o in enumerate(outputs)}, **extra})
 
 
 def draft_receipt(plan: DayPlan, alpha: AlphaSpec, *, status: Status, source_plan: DayPlan | None,
@@ -147,8 +149,9 @@ class Engine:
     """
 
     def __init__(self, catalog: Catalog, calendar: Calendar, dag: Dag, store: OutputStore, *,
-                 max_fallback_depth: int | None = None):
+                 max_fallback_depth: int | None = None, access=None):
         self.catalog, self.calendar, self.dag, self.store = catalog, calendar, dag, store
+        self.access = access  # quant_engine.access.DataAccess; built on first ctx operator if None
         self.planner = Planner(catalog, calendar, dag, max_fallback_depth=max_fallback_depth, verify=self._verify)
         self.release_gate = [GATE_DEPTH_UNSET] if max_fallback_depth is None else []
         self.kernel_runs: list[tuple[str, str]] = []  # (alpha, day) per kernel execution
@@ -196,15 +199,36 @@ class Engine:
                 raise Refusal(Reason.PARENT_DEGRADED, {"parent": p, "day": plan.requested_di.isoformat()})
             parents[p] = frame
         t0 = time.perf_counter()
-        block = load_aligned_day(plan, alpha, self.catalog, parents)
+        if alpha.operator.context is not None:
+            block = self.data_access().context(plan, alpha, parents)
+        else:
+            block = load_aligned_day(plan, alpha, self.catalog, parents)
         t1 = time.perf_counter()
         result = run_operator(block, alpha.operator, dict(alpha.params))
+        marks = result.diagnostics.pop("marks", None)   # ctx.emit: fill / absence marks committed with the values
         t2 = time.perf_counter()
         self.kernel_runs.append((alpha.name, plan.requested_di.isoformat()))
         self._model_refs[(alpha.name, plan.requested_di)] = result.diagnostics.get("model_ref")
         self.stage_ms.append({"alpha": alpha.name, "day": plan.requested_di.isoformat(), "stage": "compute",
                               "load_ms": (t1 - t0) * 1e3, "kernel_ms": (t2 - t1) * 1e3})
-        return output_frame(plan.requested_di, result.ids, result.values, alpha.outputs)
+        return output_frame(plan.requested_di, result.ids, result.values, alpha.outputs, marks)
+
+    def data_access(self):
+        """Shared read path of this engine (one run / shard / worker): rings live and die with it."""
+        if self.access is None:
+            from .access.context import DataAccess
+            self.access = DataAccess(self.catalog, self.calendar)
+        return self.access
+
+    def prepare_day(self, di: date) -> None:
+        """LT-003 global request: every ctx L1 group of DI shares one fused scan and one axis (speed only)."""
+        groups = [a for a in self.dag.alphas.values() if a.level == "L1" and a.operator.context is not None]
+        if not groups:
+            return
+        if getattr(self, "_manifest_planner", None) is None:
+            self._manifest_planner = Planner(self.catalog, self.calendar, self.dag)
+        plans = [self._manifest_planner.resolve(a.name, di) for a in groups]
+        self.data_access().share_day_axis(di, plans, metas=[a.operator.context for a in groups])
 
     def materialize(self, name: str, day: date) -> pl.DataFrame | None:
         """FRESH output of (name, day): committed copy or the cached computation; None if not FRESH."""
@@ -275,5 +299,6 @@ class Engine:
 
 
 def run_use_day(engine: Engine, di: date) -> dict[str, Receipt]:
-    """All output groups of one use_day in topological order L1 -> L2 -> L3."""
+    """All output groups of one use_day in topological order L1 -> L2 -> L3 (one shared scan per DI first)."""
+    engine.prepare_day(di)
     return {name: engine.run(name, di) for name in engine.dag.order}

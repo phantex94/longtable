@@ -39,3 +39,17 @@ R11,Ridge,"workers, shard, restart, full/incremental",frozen date set / semantic
 R12,Ridge,Parquet/compaction/retry,no duplicate and crash recovery,true,NOT_RUN
 R13,Ridge,coverage/zero/negative/correlations,explicit eligibility and numerics,true,NOT_RUN
 R14,Ridge,read-count/diagnostic invariants,"actual rows, dates, weight sum, cache hits, inference isolation",true,NOT_RUN
+A01,Access,"Data Family di/ii mapping, dtypes, row order, duplicate-key policy, business vs physical time","keys map to (day, instrument_id) via the dated symbol master; refusal only on the full declared key",true,NOT_RUN
+A02,Access,"random coverage, permutations, universe changes",exact map equals an independent canonical join oracle,true,NOT_RUN
+A03,Access,"backward as-of, revisions, cutoff before/after, tolerance, predecessors",as-of equals an independent bitemporal oracle,true,NOT_RUN
+A04,Access,"intersection/union/left/right/anchor, N sources","output keys/order and original masks as declared; N>2 left/right need a base",true,NOT_RUN
+A05,Access,"keep NaN, zero, constant, per source/field fill","real zero, structural absence and field null stay distinguishable after fill",true,NOT_RUN
+A06,Access,"coverage/fill switches, shared layout, layout/snapshot change","no map build on policy switch; fields share a map; layout/snapshot change gets a new map",true,NOT_RUN
+A07,Access,"real Parquet date pruning, projection, predicate",equal to the no-pushdown read; measured files/columns/bytes,true,NOT_RUN
+A08,Access,"1000 alphas one DI, mixed horizons/fields, budget eviction",one fused scan per partition; only needed blocks; eviction keeps outputs,true,NOT_RUN
+A09,Access,60-session window moving,"warm ring adds one file per family per day; cold/warm I/O and map builds measured",true,NOT_RUN
+A10,Access,"cache off, cold, warm, full, incremental, shuffled, Dask shards","keys, coverage, status, lineage and values equal",true,NOT_RUN
+A11,Access,"missing/late/corrupt required partition, empty snapshot, sparse non-update, replay","whole-group fallback; legal absences not misjudged; fill never bypasses; no replay pollution",true,NOT_RUN
+A12,Access,"Barra observed sample, Ridge sample policy, Barra/Ridge on ctx","TC01/TC02 oracles hold through ctx; outputs equal to before the migration",true,NOT_RUN
+A13,Access,"stage timings, I/O, map builds, scale grid","measured cold/warm timings; grid cells over budget carry STOP_REASON",true,NOT_RUN
+LT003-S5,Access,LT-003 §5 hand example A..E,"exact rows and values for union/intersection/left/right, keep NaN vs fill 0, anchor",true,NOT_RUN

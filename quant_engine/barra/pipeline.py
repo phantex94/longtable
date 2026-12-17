@@ -18,7 +18,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ..api import Calendar, Catalog, Dag, DatasetRegistry, Engine, OutputStore, Status, frames_identical
+from ..access import FamilyRegistry
+from ..api import Calendar, Catalog, Dag, Engine, OutputStore, Status, frames_identical
 from .basis import Policy
 from .config import ROOT, BarraConfig, Variant
 from .evaluate import ERROR_FIELDS, evaluate_day
@@ -79,7 +80,7 @@ def fixture(config: BarraConfig, variant: Variant) -> Path:
 
 
 def engine_for(fixture_root: Path, store: Path, runner: BarraRunner, shape: dict) -> Engine:
-    reg = DatasetRegistry.load(ROOT / "config" / "datasets.json")
+    reg = FamilyRegistry.load(ROOT / "config" / "families")
     spec = barra_spec(reg, runner, p=shape["p"], m=shape["m"], name=GROUP)
     return Engine(Catalog(fixture_root, reg), Calendar.from_json(fixture_root / "calendar.json"), Dag((spec,)),
                   OutputStore(store))

@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..catalog import DatasetRegistry
-from ..records import AlignedBlock, AlphaSpec, Operator, Reason, Refusal
+from ..access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl
+from ..records import AlphaSpec, DayPlan, Operator, Reason, Refusal
 from .basis import Basis, Policy, legal_axis, prepare_basis
 from .kernel import FactorCache, KernelResult, residualize
 
@@ -42,10 +42,10 @@ class DayReport:
 BASIS_CACHE_DAYS = 8   # in-process bases kept (one per use_day / version); older ones are dropped
 
 
-def basis_identity(block: AlignedBlock, axis_n: int, policy: Policy) -> str:
+def basis_identity(plan: DayPlan, axis_n: int, policy: Policy) -> str:
     """Readable identity: input snapshot label, use_day, exposure and weight versions, axis size, policy."""
-    snaps = {n.spec.dataset: ",".join(r.snapshot_id for r in n.chosen) for n in block.plan.needs}
-    return (f"snapshot={block.plan.snapshot}|use_day={block.use_day.isoformat()}|exposure={snaps.get(EXPOSURE)}"
+    snaps = {n.spec.dataset: ",".join(r.snapshot_id for r in n.chosen) for n in plan.needs}
+    return (f"snapshot={plan.snapshot}|use_day={plan.requested_di.isoformat()}|exposure={snaps.get(EXPOSURE)}"
             f"|weight={snaps.get(WEIGHT)}|axis_n={axis_n}|{policy.label}")
 
 
@@ -62,9 +62,8 @@ class BarraRunner:
         self.reports: dict[str, DayReport] = {}
         self.basis_builds = 0
 
-    @property
-    def operator(self) -> Operator:
-        return Operator(OPERATOR_NAME, f"{OPERATOR_VERSION}-{self.path}", self.kernel)
+    def alpha(self, *, p: int, m: int, name: str = "barra_residual") -> BarraAlpha:
+        return BarraAlpha(barra_meta(name, p, m), self)
 
     def basis(self, identity: str, ids, x, w) -> Basis:
         """Prepared basis of this identity; a cached one is reused only if its inputs are equal in content."""
@@ -80,17 +79,13 @@ class BarraRunner:
             self.bases.pop(next(iter(self.bases)))
         return basis
 
-    def kernel(self, block: AlignedBlock, params: dict):
-        """Engine Operator fn: (alpha ids, residual values [rows, M])."""
+    def kernel(self, plan: DayPlan, ids: np.ndarray, x: np.ndarray, w: np.ndarray, y: np.ndarray,
+               in_alpha: np.ndarray, risk_present: np.ndarray):
+        """Residuals of one day on the context axis: (alpha ids, residual values [rows, M])."""
         t0 = time.perf_counter()
-        x = block.arrays[EXPOSURE][-1]
-        w = block.arrays[WEIGHT][-1][:, 0]
-        y = block.arrays[ALPHA][-1]
-        in_alpha = block.present[ALPHA][-1]
-        risk_present = block.present[EXPOSURE][-1] & block.present[WEIGHT][-1]
         axis = legal_axis(x, w, risk_present)
-        identity = basis_identity(block, int(axis.sum()), self.policy)
-        basis = self.basis(identity, block.ids[axis], x[axis], w[axis])
+        identity = basis_identity(plan, int(axis.sum()), self.policy)
+        basis = self.basis(identity, ids[axis], x[axis], w[axis])
         t1 = time.perf_counter()
         if self.path == "B0":
             result = reference_path(x[axis], w[axis], y[axis], self.policy)
@@ -100,18 +95,47 @@ class BarraRunner:
         full[axis] = result.residual
         stage = {"basis_ms": (t1 - t0) * 1e3, **result.stage_ms}
         quarantined = [c for c in result.columns if c.route == "QUARANTINE"]
-        report = DayReport(block.use_day.isoformat(), self.path, identity, basis.route, basis.rank,
+        report = DayReport(plan.requested_di.isoformat(), self.path, identity, basis.route, basis.rank,
                            int(axis.sum()), int(in_alpha.sum()), int((in_alpha & ~axis).sum()), basis.ortho_defect,
                            result.counts, stage, [c.__dict__ for c in result.columns], bool(quarantined))
         if self.keep_arrays:
             report.arrays = {"x": x[axis], "w": w[axis], "y": y[axis], "residual": result.residual,
-                             "basis": basis, "axis_ids": block.ids[axis]}
+                             "basis": basis, "axis_ids": ids[axis]}
         self.reports[report.use_day] = report
         if quarantined:
             raise Refusal(Reason.INVALID_INPUT, {"numeric": "uncertified_columns",
                                                  "columns": [{"column": c.column, "note": c.note}
                                                              for c in quarantined]})
-        return block.ids[in_alpha], full[in_alpha]
+        return ids[in_alpha], full[in_alpha]
+
+
+def barra_meta(name: str, p: int, m: int) -> AlphaMeta:
+    """Alpha metadata of the Barra output group (built from the profile shape, same schema as alpha JSON)."""
+    factors = tuple(f"x_{k:02d}" for k in range(p))
+    alphas = tuple(f"alpha_{j:03d}" for j in range(m))
+    return AlphaMeta(name, OPERATOR_VERSION, "L1", alphas,
+                     (ReadDecl(EXPOSURE, factors), ReadDecl(WEIGHT, ("w",)), ReadDecl(ALPHA, alphas)),
+                     description="LT-TC01 residual of each raw alpha column on the weighted exposure basis")
+
+
+class BarraAlpha(Alpha):
+    """Reads exposure, weight and raw alpha through ctx; the basis uses the observed valid risk sample."""
+
+    def __init__(self, meta: AlphaMeta, runner: BarraRunner):
+        super().__init__(meta)
+        self.runner = runner
+
+    def operator(self) -> Operator:
+        return Operator(OPERATOR_NAME, f"{OPERATOR_VERSION}-{self.runner.path}", self.run, context=self.meta)
+
+    def compute(self, ctx) -> None:
+        exposure, weight, alpha = (ctx.read(r.source, fields=r.fields) for r in self.meta.reads)
+        # union coverage, no fill: the kernel selects its own legal sample (risk rows with w > 0)
+        exposure, weight, alpha = ctx.align(exposure, weight, alpha, coverage="union")
+        x, w, y = exposure.values[-1], weight.values[-1][:, 0], alpha.values[-1]
+        risk_present = exposure.key_coverage[-1] & weight.key_coverage[-1]
+        ids, values = self.runner.kernel(ctx.plan, ctx.axis.ids, x, w, y, alpha.key_coverage[-1], risk_present)
+        ctx.emit_rows(ids, values)
 
 
 def reference_path(x, w, y, policy: Policy) -> KernelResult:
@@ -137,11 +161,7 @@ def reference_path(x, w, y, policy: Policy) -> KernelResult:
     return KernelResult(out, cols, counts, {"solve_ms": (time.perf_counter() - t0) * 1e3})
 
 
-def barra_spec(registry: DatasetRegistry, runner: BarraRunner, *, p: int, m: int,
+def barra_spec(registry: FamilyRegistry, runner: BarraRunner, *, p: int, m: int,
                name: str = "barra_residual") -> AlphaSpec:
     """L1 output group: one residual column per raw alpha, all committed or fallen back together."""
-    factors = tuple(f"x_{k:02d}" for k in range(p))
-    alphas = tuple(f"alpha_{j:03d}" for j in range(m))
-    sources = (registry.spec(EXPOSURE, factors), registry.spec(WEIGHT, ("w",)), registry.spec(ALPHA, alphas))
-    return AlphaSpec(name, "L1", 1, sources, (), alphas, runner.operator, (("path", runner.path),),
-                     anchor=(EXPOSURE, WEIGHT, ALPHA))
+    return runner.alpha(p=p, m=m, name=name).spec(registry, (("path", runner.path),))

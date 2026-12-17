@@ -14,9 +14,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from ..api import (AlphaSpec, Calendar, Catalog, Dag, DatasetRegistry, Engine, Operator, OutputStore, Reason,
-                   Refusal, Status, gather, gather_map, read_partition, resolve_training_day, run_use_day,
-                   sorted_unique_ids)
+from ..access import Alpha, AlphaContext, AlphaMeta, FamilyInput, FrameInput, ReadDecl, load_registry
+from ..api import (Calendar, Catalog, Dag, Engine, Operator, OutputStore, Reason, Refusal, SourceNeed,
+                   Status, resolve_training_day, run_use_day)
 from .kernel import Contribution, WindowState, canonical_reduce, daily_gram, gram_close, predict, solve_ridge
 from .series import RidgeConfig, Schedule, SeriesSpec
 
@@ -28,30 +28,54 @@ L1_PV, L1_ALT, L3 = "l1_pv", "l1_alt", "l3_combo"
 ORDERING_ERROR = "fit lane has not run for this use_day; infer never fits"
 
 
-def _passthrough(block, params):
-    """L1: the declared raw columns on the source's own id axis (NaN kept)."""
-    return block.ids, block.arrays[params["source"]][-1]
+class RidgeOp(Alpha):
+    """Ridge alphas read through ctx; operator names and versions are those of the S3 operators."""
+    op_name = ""
+
+    def operator(self) -> Operator:
+        return Operator(self.op_name, self.meta.version, self.run, context=self.meta)
 
 
-def _l2_infer(block, params):
-    """L2: same-use_day L1 x pinned beta; reads no label, weight or Gram."""
-    model = params["book"].model_for(params["series"], block.use_day)
-    cols = block.columns[L1_PV] + block.columns[L1_ALT]
-    if cols != model.features:
-        raise Refusal(Reason.INVALID_INPUT, {"feature_order": list(cols), "model": list(model.features)})
-    x = np.concatenate([block.arrays[L1_PV][-1], block.arrays[L1_ALT][-1]], axis=1)
-    return block.ids, predict(x, model.beta)[:, None], {"model_ref": model.model_id}
+class L1Passthrough(RidgeOp):
+    """L1: the declared raw columns on the source's own key coverage (NaN kept)."""
+    op_name = "ridge_l1_passthrough"
+
+    def compute(self, ctx) -> None:
+        read = self.meta.reads[0]
+        ctx.emit_rows(*ctx.read(read.source, fields=read.fields).rows())
 
 
-def _l3_mean(block, params):
-    """L3: declared equal-weight mean of the same-use_day L2 signals (NaN if any is NaN)."""
-    x = np.concatenate([block.arrays[p][-1] for p in params["parents"]], axis=1)
-    return block.ids, x.mean(axis=1)[:, None]
+class L2Infer(RidgeOp):
+    """L2: same-use_day L1 x pinned beta on the l1_pv rows; reads no label, weight or Gram."""
+    op_name = "ridge_l2_infer"
+
+    def compute(self, ctx) -> None:
+        params = ctx.params
+        model = params["book"].model_for(params["series"], ctx.plan.requested_di)
+        pv, alt = (ctx.read(r.source, fields=r.fields) for r in self.meta.reads)
+        cols = pv.fields + alt.fields
+        if cols != model.features:
+            raise Refusal(Reason.INVALID_INPUT, {"feature_order": list(cols), "model": list(model.features)})
+        pv, alt = ctx.align(pv, alt, coverage="left")
+        ids, xp = pv.rows()
+        ctx.emit_rows(ids, predict(np.concatenate([xp, alt.rows()[1]], axis=1), model.beta)[:, None],
+                      {"model_ref": model.model_id})
 
 
-L1_OP = Operator("ridge_l1_passthrough", "1", _passthrough)
-L2_OP = Operator("ridge_l2_infer", "1", _l2_infer)
-L3_OP = Operator("ridge_l3_mean", "1", _l3_mean)
+class L3Mean(RidgeOp):
+    """L3: declared equal-weight mean of the same-use_day L2 signals on the first parent's rows."""
+    op_name = "ridge_l3_mean"
+
+    def compute(self, ctx) -> None:
+        series = ctx.align(*(ctx.read(r.source, fields=r.fields) for r in self.meta.reads), coverage="left",
+                           base=0)
+        series = series if isinstance(series, tuple) else (series,)
+        ids, _ = series[0].rows()
+        ctx.emit_rows(ids, np.concatenate([s.rows()[1] for s in series], axis=1).mean(axis=1)[:, None])
+
+
+def _meta(name: str, level: str, outputs: tuple[str, ...], reads: tuple[ReadDecl, ...]) -> AlphaMeta:
+    return AlphaMeta(name, "1", level, outputs, reads)
 
 
 @dataclass(frozen=True)
@@ -137,25 +161,37 @@ class RidgeLab:
 
     def __post_init__(self):
         self.fixture, self.out = Path(self.fixture), Path(self.out)
-        self.registry = DatasetRegistry.load(self.cfg.inputs.registry)
+        self.registry = load_registry(self.cfg.inputs.registry)
         self.calendar = Calendar.from_json(self.fixture / "calendar.json")
         if not self.use_days:
             self.use_days = self.calendar.sessions[1: self.cfg.days + 1]
         self.schedule = Schedule(self.calendar, self.cfg, self.use_days)
         self.ridge_store = OutputStore(self.out / "ridge")
+        self._check_spec()
+
+    def _check_spec(self) -> None:
+        """One output root, one J_t spec (features + sample policy): fits of another spec are never reused."""
+        spec = self.cfg.spec_id
+        other = sorted({r.output_group for r in self.ridge_store.receipts(STATS) if r.output_group != spec} |
+                       {r.diagnostics.get("spec") for r in self.ridge_store.receipts(CHECKPOINT)
+                        if r.diagnostics.get("spec") != spec})
+        if other:
+            raise Refusal(Reason.CONTENT_CONFLICT, {"ridge_out": str(self.out), "spec": spec, "already_holds": other,
+                                                    "rule": "use a new output root for another sample policy"})
 
     # ------------------------------------------------------------ engine and DAG
     def dag(self, book: ModelBook | None = None) -> Dag:
         cfg, src = self.cfg, self.cfg.inputs
-        pv = AlphaSpec(L1_PV, "L1", 1, (self.registry.spec(src.pv, cfg.pv_features),), (), cfg.pv_features,
-                       L1_OP, (("source", src.pv),))
-        alt = AlphaSpec(L1_ALT, "L1", 1, (self.registry.spec(src.alt, cfg.alt_features),), (),
-                        cfg.alt_features, L1_OP, (("source", src.alt),))
-        l2 = tuple(AlphaSpec(f"l2_{s.name}", "L2", 0, (), (L1_PV, L1_ALT), ("pred",), L2_OP,
-                             (("series", s.name), ("book", book)), anchor=L1_PV) for s in self.series)
-        l3 = AlphaSpec(L3, "L3", 0, (), tuple(a.name for a in l2), ("final",), L3_OP,
-                       (("parents", tuple(a.name for a in l2)),))
-        return Dag((pv, alt, *l2, l3) if l2 else (pv, alt))
+        pv = L1Passthrough(_meta(L1_PV, "L1", cfg.pv_features, (ReadDecl(src.pv, cfg.pv_features),)))
+        alt = L1Passthrough(_meta(L1_ALT, "L1", cfg.alt_features, (ReadDecl(src.alt, cfg.alt_features),)))
+        l1 = (pv.spec(self.registry, (("source", src.pv),)), alt.spec(self.registry, (("source", src.alt),)))
+        reads = (ReadDecl(L1_PV, cfg.pv_features, kind="alpha"), ReadDecl(L1_ALT, cfg.alt_features, kind="alpha"))
+        l2 = tuple(L2Infer(_meta(f"l2_{s.name}", "L2", ("pred",), reads)).spec(
+            params=(("series", s.name), ("book", book))) for s in self.series)
+        l3_reads = tuple(ReadDecl(a.name, ("pred",), kind="alpha") for a in l2)
+        l3 = (L3Mean(_meta(L3, "L3", ("final",), l3_reads)).spec(params=(("parents", tuple(a.name for a in l2)),)),) \
+            if l2 else ()
+        return Dag((*l1, *l2, *l3))
 
     def spec(self) -> tuple:
         """Picklable constructor arguments (Dask workers rebuild the lab from them)."""
@@ -208,20 +244,22 @@ class RidgeLab:
         return Contribution(need.contribution_key, need.sample_data_day.isoformat(), self.cfg.spec_id, n_used, j)
 
     def training_rows(self, eng: Engine, need, feature_day: date) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Aligned X (committed L1 at next_td(t)), y and w (as known at the fit cutoff) on the label ids."""
-        label, _ = read_partition(eng.catalog, need.label, ("y",), need.fit_cutoff, purpose="train_label")
-        weight, _ = read_partition(eng.catalog, need.weight, ("w",), need.fit_cutoff, purpose="train_weight")
-        ids = sorted_unique_ids(label["instrument_id"].to_numpy(), label="label")
-        y = gather(label.select(pl.col("y").cast(pl.Float64)).to_numpy(),
-                   gather_map(ids, label["instrument_id"].to_numpy(), label="label"))[:, 0]
-        w = gather(weight.select(pl.col("w").cast(pl.Float64)).to_numpy(),
-                   gather_map(ids, weight["instrument_id"].to_numpy(), label="weight"))[:, 0]
-        cols = []
-        for name, feats in ((L1_PV, self.cfg.pv_features), (L1_ALT, self.cfg.alt_features)):
-            frame = eng.materialize(name, feature_day)
-            cols.append(gather(frame.select(feats).to_numpy(),
-                               gather_map(ids, frame["instrument_id"].to_numpy(), label=name)))
-        return np.concatenate(cols, axis=1), y, w
+        """X (committed L1 at next_td(t)), y and w (as known at the fit cutoff) on the label rows, through ctx."""
+        src, t = self.cfg.inputs, need.sample_data_day
+        inputs = [FamilyInput(self.registry[name], SourceNeed(self.registry.spec(name, (col,)), (t,), (ref,), True,
+                                                              None), purpose)
+                  for name, col, ref, purpose in ((src.label, "y", need.label, "train_label"),
+                                                  (src.weight, "w", need.weight, "train_weight"))]
+        frames = [FrameInput(name, eng.materialize(name, feature_day),
+                             f"alpha:{name}:{feature_day.isoformat()}:{eng.catalog.snapshot}") for name in (L1_PV, L1_ALT)]
+        ctx = AlphaContext(eng.data_access(), inputs, frames, need.fit_cutoff, t)
+        y, w = ctx.read(src.label, fields=("y",)), ctx.read(src.weight, fields=("w",))
+        pv, alt = ctx.read(L1_PV, fields=self.cfg.pv_features), ctx.read(L1_ALT, fields=self.cfg.alt_features)
+        fill = src.feature_fill               # declared sample policy (inputs.sample_policy / feature_fill)
+        y, w, pv, alt = ctx.align(y, w, pv, alt, coverage="left", base=0, fill_values=[None, None, fill, fill],
+                                  sample=src.sample_policy)
+        cols = [np.where(s.effective_valid[-1], s.values[-1], np.nan)[s.domain[-1]] for s in (pv, alt, y, w)]
+        return np.concatenate(cols[:2], axis=1), cols[2][:, 0], cols[3][:, 0]
 
     # ------------------------------------------------------------ fit
     def attempt(self, eng: Engine, s: SeriesSpec, anchor: date, x: date) -> dict:

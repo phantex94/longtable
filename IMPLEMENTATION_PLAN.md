@@ -68,6 +68,9 @@ receipt = validate_and_commit(result, plan, output_group)
 - R01…R14 全部验收；测 warm/cold 和全窗原始 baseline。Dask 并行 prepare 日贡，不在每个日期重复全窗。
 - 实现（LTQE-3）：`quant_engine/ridge/`，参数来自 `configs/ridge/{tiny,dev}.yaml`（`load_config` 校验），验收 `python -m quant_engine.acceptance --case ridge --profile tiny|dev`，证据 `results/ridge/<profile>/`；临时业务选择见 results/DECISIONS.md R1–R16。
 
+## 4b. LT-003 Data Access Engine（LTQE-6，优先级高于本计划其余部分）
+- 实现说明（LTQE-6，2026-12-18）：代码在 `quant_engine/access/`（见其 README）；Data Family 为 `config/families/**.json`，Alpha 为 `alphas/<name>.py + .json`；Barra 与 Ridge 已改经 `ctx.read` / `ctx.align` 读取，输出与改动前逐位一致（`results/access/case_parity.json`）。验收入口 `python -m quant_engine.acceptance --case access --profile tiny`，TC03 A01–A13 与 LT-003 §5 手算例见 acceptance/test_matrix.csv 的 Access 行。变更记录见 docs/CHANGELOG.md。
+
 ## 5. Stage S4：组合与性能
 
 - 完整 L1→L2→L3 + Barra，复用同一 IO/时间 planner；制造缺分区/修订/完整空快照/late label，检查产物与模型 provenance。

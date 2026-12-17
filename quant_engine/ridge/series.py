@@ -16,12 +16,18 @@ MASK_POLICY = "all_features_label_weight_finite_and_weight_positive"
 
 @dataclass(frozen=True)
 class Inputs:
-    """Dataset registry file and the four datasets a ridge series reads (from YAML)."""
+    """Data Family folder, the four families a ridge series reads and the declared training sample policy."""
     registry: Path
     pv: str
     alt: str
     label: str
     weight: str
+    sample_policy: str = "observed"      # LT-003: include_filled lets declared filled features enter J_t
+    feature_fill: float | None = None    # fill of absent / null L1 features on label rows (None: keep NaN)
+
+    @property
+    def default_sample(self) -> bool:
+        return self.sample_policy == "observed" and self.feature_fill is None
 
 
 @dataclass(frozen=True)
@@ -59,12 +65,16 @@ class RidgeConfig:
     def spec_id(self) -> str:
         """Readable identity of a daily contribution's inputs; the full order lives in spec_detail."""
         f = self.features
-        return f"ridge-{self.profile}-k{self.k}-pv{self.split}-{f[0]}..{f[-1]}"
+        tag = "" if self.inputs.default_sample else f"-{self.inputs.sample_policy}-fill{self.inputs.feature_fill!r}"
+        return f"ridge-{self.profile}-k{self.k}-pv{self.split}-{f[0]}..{f[-1]}{tag}"
 
     @property
     def spec_detail(self) -> dict:
-        return {"features": list(self.features), "label": self.inputs.label, "weight": self.inputs.weight,
-                "mask": MASK_POLICY}
+        out = {"features": list(self.features), "label": self.inputs.label, "weight": self.inputs.weight,
+               "mask": MASK_POLICY}
+        if not self.inputs.default_sample:
+            out["sample"] = {"policy": self.inputs.sample_policy, "feature_fill": self.inputs.feature_fill}
+        return out
 
 
 @dataclass(frozen=True)

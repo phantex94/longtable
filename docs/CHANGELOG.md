@@ -19,3 +19,26 @@ Edits here never change the business contract, acceptance thresholds or referenc
 - IMPLEMENTATION_PLAN.md §4: implementation note (module, YAML configs, acceptance command, evidence folder).
 - quant_engine/README.md: operator provenance → receipt `model_ref`, `Reason.MODEL_NOT_READY` runtime fallback,
   incremental receipts index, oldest-first fallback chains, `--case ridge`. Reason: core changes made for S3.
+
+## 2026-12-18 — LTQE-6 (LT-003 Data Access Engine)
+- docs/LT-003_Data_Access_Engine.md: added the offline copy of frank's LT-003 page (v0.2). Reason: LT-003 is the
+  new top-priority design for data access (frank); the DevKit must work without Notion.
+- AGENTS.md: reading-order item 0 says LT-003 ranks above the other DevKit documents and that alphas read through
+  Data Families and ctx. Reason: frank's priority rule of 2026-12-18. No contract, threshold or reference change.
+- README.md, mock/README.md, IMPLEMENTATION_PLAN.md §4b, quant_engine/README.md, quant_engine/barra/README.md,
+  quant_engine/ridge/README.md: describe the access layer (config/families, alphas/, mock/tc03.py, ctx reads of
+  Barra and Ridge, `--case access`). Reason: code changed in the same commit (frank's docs-with-code rule).
+- acceptance/test_matrix.csv: added the Access rows A01..A13 and LT003-S5 (TC03 as registered in LT-003 §9).
+  Reason: TC03 is new acceptance scope; no existing row, threshold or reference changed.
+- quant_engine/README.md: sparse as-of windows that start before the calendar are history_window_incomplete.
+  Reason: the access layer reads sparse windows of several rows; the core planner checked only the latest day.
+- quant_engine/access/README.md, quant_engine/ridge/README.md, configs/ridge/*.yaml: review fixes — daily
+  runner shared scan, exact event keys, re-align from observations, fill marks across commits, declared parent
+  fields, window-wide anchors, Ridge `inputs.sample_policy` / `feature_fill`, evidence-judged acceptance rows,
+  `mock/tc03.py --example`. Reason: reviewer findings of 2026-12-18; no business contract or threshold changed.
+- quant_engine/access/README.md, quant_engine/ridge/README.md: second review — tolerant day prefetch,
+  `<output>__absent` marks, re-align of computed series, one Ridge root per sample spec, parity pass rule.
+  Reason: reviewer findings of 2026-12-18; no contract, threshold or reference change.
+- quant_engine/access/README.md: per-field structural absence masks. Reason: third review (2026-12-18).
+- quant_engine/access/README.md: per-cell absence in arithmetic and `series.field(name)`. Reason: fourth review
+  (2026-12-18); no contract, threshold or reference change.

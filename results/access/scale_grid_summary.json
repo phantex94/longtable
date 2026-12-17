@@ -1,0 +1,320 @@
+{
+  "benchmark": "LT-003 A13 scale grid (synthetic data, measured on this machine; not production numbers)",
+  "environment": {
+    "platform": "macOS-27.0-arm64-arm-64bit-Mach-O",
+    "cpu": "Apple M6",
+    "cpu_count": 12,
+    "ram_gb": 32.0,
+    "python": "3.13.18",
+    "packages": {
+      "numpy": "2.5.5",
+      "polars": "2.2.0",
+      "pyarrow": "26.0.0",
+      "dask": "2026.11.0",
+      "pyyaml": "6.0.5"
+    },
+    "child_thread_env": {
+      "OPENBLAS_NUM_THREADS": "1",
+      "OMP_NUM_THREADS": "1",
+      "VECLIB_MAXIMUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "POLARS_MAX_THREADS": "1",
+      "NUMEXPR_NUM_THREADS": "1"
+    },
+    "seed": 261219,
+    "config": "/Users/frank/.herdr/worktrees/LongTable_Quant_Engine_DevKit/work-6-feat-access-lt-003-data-access/configs/access/grid.yaml",
+    "command": "/Users/frank/.herdr/worktrees/LongTable_Quant_Engine_DevKit/work-6-feat-access-lt-003-data-access/.venv/bin/python -m quant_engine.access.bench --config /Users/frank/.herdr/worktrees/LongTable_Quant_Engine_DevKit/work-6-feat-access-lt-003-data-access/configs/access/grid.yaml",
+    "page_cache": "warm, not purged between repeats or routes (OS file cache state not controlled)"
+  },
+  "config": {
+    "source": "/Users/frank/.herdr/worktrees/LongTable_Quant_Engine_DevKit/work-6-feat-access-lt-003-data-access/configs/access/grid.yaml",
+    "seed": 261219,
+    "tickers": 1000,
+    "days": 10,
+    "repeats": 3,
+    "reads_per_alpha": 5,
+    "instrument_mapping": "identity",
+    "start": "2020-01-01",
+    "nan_rate": 0.02,
+    "data_dir": "/Users/frank/.herdr/worktrees/LongTable_Quant_Engine_DevKit/work-6-feat-access-lt-003-data-access/data/access_bench",
+    "out_dir": "/Users/frank/.herdr/worktrees/LongTable_Quant_Engine_DevKit/work-6-feat-access-lt-003-data-access/results/access",
+    "scratch_dir": "/Users/frank/.herdr/worktrees/LongTable_Quant_Engine_DevKit/work-6-feat-access-lt-003-data-access/data/access_bench/scratch",
+    "grid": {
+      "alphas": [
+        100,
+        1000,
+        5000
+      ],
+      "families": [
+        20,
+        100,
+        500
+      ],
+      "windows": [
+        5,
+        20,
+        60,
+        120
+      ],
+      "coverage": [
+        0.01,
+        0.1,
+        0.5,
+        0.95,
+        1.0
+      ],
+      "masks": [
+        "correlated",
+        "independent"
+      ]
+    },
+    "pinned": [
+      {
+        "alphas": 100,
+        "families": 20,
+        "coverage": 0.1,
+        "mask": "correlated",
+        "window": 5
+      },
+      {
+        "alphas": 1000,
+        "families": 20,
+        "coverage": 0.1,
+        "mask": "correlated",
+        "window": 5
+      },
+      {
+        "alphas": 5000,
+        "families": 20,
+        "coverage": 0.1,
+        "mask": "correlated",
+        "window": 5
+      },
+      {
+        "alphas": 100,
+        "families": 100,
+        "coverage": 0.1,
+        "mask": "correlated",
+        "window": 5
+      },
+      {
+        "alphas": 100,
+        "families": 500,
+        "coverage": 0.1,
+        "mask": "correlated",
+        "window": 5
+      },
+      {
+        "alphas": 100,
+        "families": 20,
+        "coverage": 0.1,
+        "mask": "correlated",
+        "window": 20
+      },
+      {
+        "alphas": 100,
+        "families": 20,
+        "coverage": 0.1,
+        "mask": "correlated",
+        "window": 60
+      },
+      {
+        "alphas": 100,
+        "families": 20,
+        "coverage": 0.1,
+        "mask": "correlated",
+        "window": 120
+      },
+      {
+        "alphas": 100,
+        "families": 20,
+        "coverage": 1.0,
+        "mask": "correlated",
+        "window": 5
+      }
+    ],
+    "routes": [
+      "independent",
+      "shared_scan",
+      "shared_map",
+      "shared_block",
+      "shared_ring",
+      "dask_time_slices"
+    ],
+    "independent_cache": true,
+    "raw_budget_mb": 2048.0,
+    "map_budget_mb": 1024.0,
+    "block_budget_mb": 1024.0,
+    "dask_shards": 4,
+    "per_cell_s": 120.0,
+    "total_s": 2400.0,
+    "disk_gb": 20.0,
+    "child_timeout_s": 300.0,
+    "safety": 1.25,
+    "isolate": true
+  },
+  "grid_wall_s": 2370.7,
+  "cells_total": 360,
+  "cells_measured": 34,
+  "cells_all_routes": 29,
+  "cells_not_run": 326,
+  "rows_by_status": {
+    "MEASURED": 198,
+    "NOT_RUN": 1962,
+    "FAILED": 0,
+    "TIMEOUT": 0
+  },
+  "outputs_equal_all_measured": true,
+  "repeats_per_route": 3,
+  "p95_note": "P95 over n=3 repeats (interpolated)",
+  "routes": {
+    "independent": {
+      "cells_measured": 29,
+      "sum_wall_p50_s_common_cells": 203.1803,
+      "sum_wall_p95_s_common_cells": 207.3785,
+      "median_cell_wall_p50_s": 6.8184
+    },
+    "shared_scan": {
+      "cells_measured": 33,
+      "sum_wall_p50_s_common_cells": 73.5407,
+      "sum_wall_p95_s_common_cells": 74.055,
+      "median_cell_wall_p50_s": 2.7772
+    },
+    "shared_map": {
+      "cells_measured": 34,
+      "sum_wall_p50_s_common_cells": 63.9623,
+      "sum_wall_p95_s_common_cells": 64.7809,
+      "median_cell_wall_p50_s": 2.1711
+    },
+    "shared_block": {
+      "cells_measured": 34,
+      "sum_wall_p50_s_common_cells": 62.2259,
+      "sum_wall_p95_s_common_cells": 63.1533,
+      "median_cell_wall_p50_s": 2.0071
+    },
+    "shared_ring": {
+      "cells_measured": 34,
+      "sum_wall_p50_s_common_cells": 27.1638,
+      "sum_wall_p95_s_common_cells": 27.4742,
+      "median_cell_wall_p50_s": 0.9474
+    },
+    "dask_time_slices": {
+      "cells_measured": 34,
+      "sum_wall_p50_s_common_cells": 61.6337,
+      "sum_wall_p95_s_common_cells": 63.4733,
+      "median_cell_wall_p50_s": 1.8734
+    }
+  },
+  "gains_note": "ratio = earlier route / later route, median over cells measured in both; independent->shared_scan is the Shared Scan increment (opens, bytes); estimates are never mixed in",
+  "gains": {
+    "independent->shared_scan": {
+      "opens": {
+        "median": 5.0,
+        "cells": 29
+      },
+      "bytes_read": {
+        "median": 5.001,
+        "cells": 29
+      },
+      "map_builds": {
+        "median": 1.0,
+        "cells": 29
+      },
+      "wall_p50_s": {
+        "median": 3.071,
+        "cells": 29
+      }
+    },
+    "shared_scan->shared_map": {
+      "opens": {
+        "median": 1.0,
+        "cells": 33
+      },
+      "bytes_read": {
+        "median": 1.0,
+        "cells": 33
+      },
+      "map_builds": {
+        "median": 5.0,
+        "cells": 33
+      },
+      "wall_p50_s": {
+        "median": 1.196,
+        "cells": 33
+      }
+    },
+    "shared_map->shared_block": {
+      "opens": {
+        "median": 1.0,
+        "cells": 34
+      },
+      "bytes_read": {
+        "median": 1.0,
+        "cells": 34
+      },
+      "map_builds": {
+        "median": 1.0,
+        "cells": 34
+      },
+      "wall_p50_s": {
+        "median": 1.073,
+        "cells": 34
+      }
+    },
+    "shared_block->shared_ring": {
+      "opens": {
+        "median": 3.571,
+        "cells": 34
+      },
+      "bytes_read": {
+        "median": 3.573,
+        "cells": 34
+      },
+      "map_builds": {
+        "median": 3.571,
+        "cells": 34
+      },
+      "wall_p50_s": {
+        "median": 2.117,
+        "cells": 34
+      }
+    },
+    "independent->shared_ring": {
+      "opens": {
+        "median": 17.857,
+        "cells": 29
+      },
+      "bytes_read": {
+        "median": 17.861,
+        "cells": 29
+      },
+      "map_builds": {
+        "median": 17.857,
+        "cells": 29
+      },
+      "wall_p50_s": {
+        "median": 8.187,
+        "cells": 29
+      }
+    }
+  },
+  "base_cell": "a100_f20_c0100_correlated_w5",
+  "base_cell_independent_over_shared_ring": {
+    "opens": {
+      "median": 89.286,
+      "cells": 1
+    },
+    "bytes_read": {
+      "median": 89.457,
+      "cells": 1
+    },
+    "map_builds": {
+      "median": 89.286,
+      "cells": 1
+    },
+    "wall_p50_s": {
+      "median": 13.034,
+      "cells": 1
+    }
+  }
+}

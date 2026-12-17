@@ -1,0 +1,565 @@
+{
+  "stores": 56,
+  "atol": 0.0,
+  "all_semantic_exact": true,
+  "all_mask_exact": true,
+  "all_bitwise_equal": true,
+  "max_abs_diff": 0.0,
+  "rows": {
+    "barra/dev/base/B2": {
+      "receipts": 120,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/dev/base/B3": {
+      "receipts": 120,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/dev/cov010/B2": {
+      "receipts": 120,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/dev/cov010/B3": {
+      "receipts": 120,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/dev/independent/B2": {
+      "receipts": 120,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/dev/independent/B3": {
+      "receipts": 120,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/dev/invalid/B2": {
+      "receipts": 117,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/dev/invalid/B3": {
+      "receipts": 117,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/dev/timing/B2": {
+      "receipts": 117,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/dev/timing/B3": {
+      "receipts": 117,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/base/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/base/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/cov010/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/cov010/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/cov050/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/cov050/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/cov095/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/cov095/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/cov100/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/cov100/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/empty/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/empty/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/exact_zero/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/exact_zero/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/high_leverage_missing/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/high_leverage_missing/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/independent/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/independent/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/invalid/B2": {
+      "receipts": 13,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/invalid/B3": {
+      "receipts": 13,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/near_threshold/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/near_threshold/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/rank_deficient/B2": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/rank_deficient/B3": {
+      "receipts": 16,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/timing/B2": {
+      "receipts": 13,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "barra/tiny/timing/B3": {
+      "receipts": 13,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/dev/base/full/alpha": {
+      "receipts": 3800,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/dev/base/full/ridge": {
+      "receipts": 742,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/base/full/alpha": {
+      "receipts": 80,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/base/full/ridge": {
+      "receipts": 45,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/base/incremental/alpha": {
+      "receipts": 80,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/base/incremental/ridge": {
+      "receipts": 45,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/base/sharded/alpha": {
+      "receipts": 80,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/base/sharded/ridge": {
+      "receipts": 45,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/invalid/full/alpha": {
+      "receipts": 80,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/invalid/full/ridge": {
+      "receipts": 40,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/invalid/incremental/alpha": {
+      "receipts": 80,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/invalid/incremental/ridge": {
+      "receipts": 40,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/invalid/sharded/alpha": {
+      "receipts": 80,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/invalid/sharded/ridge": {
+      "receipts": 40,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/timing/full/alpha": {
+      "receipts": 80,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/timing/full/ridge": {
+      "receipts": 46,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/timing/incremental/alpha": {
+      "receipts": 80,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/timing/incremental/ridge": {
+      "receipts": 46,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/timing/sharded/alpha": {
+      "receipts": 80,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    },
+    "ridge/tiny/timing/sharded/ridge": {
+      "receipts": 46,
+      "semantic_exact": true,
+      "mask_exact": true,
+      "max_abs_diff": 0.0,
+      "bitwise_equal": true,
+      "differences": []
+    }
+  },
+  "passed": true,
+  "base_rev": "657c89b86c566d3862df2e9d3f6da7cb519e511a",
+  "after_rev": "4f2115e0d25af43e961e6350c9264135edfe1129",
+  "after_code_uncommitted": [],
+  "threads": {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1"
+  },
+  "seconds": {
+    "before": {
+      "barra/tiny/base/B3": 0.045,
+      "barra/tiny/base/B2": 0.034,
+      "barra/tiny/independent/B3": 0.038,
+      "barra/tiny/independent/B2": 0.037,
+      "barra/tiny/high_leverage_missing/B3": 0.04,
+      "barra/tiny/high_leverage_missing/B2": 0.035,
+      "barra/tiny/empty/B3": 0.037,
+      "barra/tiny/empty/B2": 0.033,
+      "barra/tiny/exact_zero/B3": 0.038,
+      "barra/tiny/exact_zero/B2": 0.034,
+      "barra/tiny/rank_deficient/B3": 0.04,
+      "barra/tiny/rank_deficient/B2": 0.035,
+      "barra/tiny/near_threshold/B3": 0.055,
+      "barra/tiny/near_threshold/B2": 0.051,
+      "barra/tiny/timing/B3": 0.029,
+      "barra/tiny/timing/B2": 0.027,
+      "barra/tiny/invalid/B3": 0.032,
+      "barra/tiny/invalid/B2": 0.029,
+      "barra/tiny/cov010/B3": 0.038,
+      "barra/tiny/cov010/B2": 0.035,
+      "barra/tiny/cov050/B3": 0.036,
+      "barra/tiny/cov050/B2": 0.035,
+      "barra/tiny/cov095/B3": 0.041,
+      "barra/tiny/cov095/B2": 0.042,
+      "barra/tiny/cov100/B3": 0.044,
+      "barra/tiny/cov100/B2": 0.033,
+      "barra/dev/base/B3": 0.8,
+      "barra/dev/base/B2": 0.586,
+      "barra/dev/independent/B3": 1.137,
+      "barra/dev/independent/B2": 0.861,
+      "barra/dev/timing/B3": 0.667,
+      "barra/dev/timing/B2": 0.561,
+      "barra/dev/invalid/B3": 0.715,
+      "barra/dev/invalid/B2": 0.589,
+      "barra/dev/cov010/B3": 0.598,
+      "barra/dev/cov010/B2": 0.492,
+      "ridge/tiny/base/full": 0.212,
+      "ridge/tiny/base/incremental": 0.202,
+      "ridge/tiny/base/sharded": 0.303,
+      "ridge/tiny/timing/full": 0.212,
+      "ridge/tiny/timing/incremental": 0.198,
+      "ridge/tiny/timing/sharded": 0.198,
+      "ridge/tiny/invalid/full": 0.223,
+      "ridge/tiny/invalid/incremental": 0.193,
+      "ridge/tiny/invalid/sharded": 0.2,
+      "ridge/dev/base/full": 12.841
+    },
+    "after": {
+      "barra/tiny/base/B3": 0.042,
+      "barra/tiny/base/B2": 0.037,
+      "barra/tiny/independent/B3": 0.038,
+      "barra/tiny/independent/B2": 0.038,
+      "barra/tiny/high_leverage_missing/B3": 0.043,
+      "barra/tiny/high_leverage_missing/B2": 0.037,
+      "barra/tiny/empty/B3": 0.037,
+      "barra/tiny/empty/B2": 0.037,
+      "barra/tiny/exact_zero/B3": 0.035,
+      "barra/tiny/exact_zero/B2": 0.036,
+      "barra/tiny/rank_deficient/B3": 0.044,
+      "barra/tiny/rank_deficient/B2": 0.038,
+      "barra/tiny/near_threshold/B3": 0.055,
+      "barra/tiny/near_threshold/B2": 0.052,
+      "barra/tiny/timing/B3": 0.028,
+      "barra/tiny/timing/B2": 0.028,
+      "barra/tiny/invalid/B3": 0.033,
+      "barra/tiny/invalid/B2": 0.031,
+      "barra/tiny/cov010/B3": 0.037,
+      "barra/tiny/cov010/B2": 0.036,
+      "barra/tiny/cov050/B3": 0.038,
+      "barra/tiny/cov050/B2": 0.036,
+      "barra/tiny/cov095/B3": 0.037,
+      "barra/tiny/cov095/B2": 0.036,
+      "barra/tiny/cov100/B3": 0.038,
+      "barra/tiny/cov100/B2": 0.044,
+      "barra/dev/base/B3": 0.915,
+      "barra/dev/base/B2": 0.885,
+      "barra/dev/independent/B3": 1.327,
+      "barra/dev/independent/B2": 1.174,
+      "barra/dev/timing/B3": 0.975,
+      "barra/dev/timing/B2": 0.847,
+      "barra/dev/invalid/B3": 0.89,
+      "barra/dev/invalid/B2": 0.856,
+      "barra/dev/cov010/B3": 0.793,
+      "barra/dev/cov010/B2": 0.919,
+      "ridge/tiny/base/full": 0.222,
+      "ridge/tiny/base/incremental": 0.215,
+      "ridge/tiny/base/sharded": 0.394,
+      "ridge/tiny/timing/full": 0.206,
+      "ridge/tiny/timing/incremental": 0.197,
+      "ridge/tiny/timing/sharded": 0.219,
+      "ridge/tiny/invalid/full": 0.203,
+      "ridge/tiny/invalid/incremental": 0.193,
+      "ridge/tiny/invalid/sharded": 0.239,
+      "ridge/dev/base/full": 12.869
+    }
+  }
+}

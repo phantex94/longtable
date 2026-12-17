@@ -1,0 +1,14 @@
+{
+  "di_index": "date",
+  "ii_index": "instrument_id",
+  "di_shift_back_days": 0,
+  "grain": "sparse_event",
+  "instrument_mapping": "identity",
+  "expected_update": "declared_event_calendar",
+  "key": [
+    "date",
+    "instrument_id",
+    "report_period",
+    "revision_id"
+  ]
+}

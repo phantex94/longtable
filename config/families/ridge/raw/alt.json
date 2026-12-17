@@ -1,0 +1,9 @@
+{
+  "di_index": "date",
+  "ii_index": "instrument_id",
+  "di_shift_back_days": 1,
+  "grain": "full_snapshot",
+  "instrument_mapping": "identity",
+  "expected_update": "each_session",
+  "availability": "next_trading_session_11am"
+}

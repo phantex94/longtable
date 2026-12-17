@@ -1,0 +1,34 @@
+# A13 smoke plan (seconds): two alpha counts at fixed families, in-process; used by tests/access/test_bench.py.
+seed: 261219
+tickers: 60
+days: 3                      # T output days
+repeats: 1
+reads_per_alpha: 5
+instrument_mapping: identity # integer ids in the ii column (no symbol-master decode)
+start: "2020-01-01"
+nan_rate: 0.02
+data_dir: data/access_bench/smoke
+out_dir: results/access/smoke
+scratch_dir: data/access_bench/smoke/scratch
+grid:
+  alphas: [8, 16]
+  families: [6]
+  coverage: [0.01, 0.5]        # 1%: some partitions are legally empty
+  masks: [correlated]
+  windows: [3]
+pinned: []
+routes: [independent, shared_scan, shared_map, shared_block, shared_ring, dask_time_slices]
+access:
+  independent_cache: true    # fresh DataAccess per (alpha, DI); its caches die with it
+  raw_budget_mb: 512
+  map_budget_mb: 256
+  block_budget_mb: 256
+dask:
+  shards: 2
+budget:
+  per_cell_s: 60
+  total_s: 120
+  disk_gb: 1
+  child_timeout_s: 120
+  safety: 1.25
+isolate: false

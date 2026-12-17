@@ -33,7 +33,7 @@ def test_example_configs_load_and_match_lab(path):
     (lambda r: r["profile"].update(refit_rule="calendar_quarter_end"), "exactly one of"),
     (lambda r: r["run"].update(workers="four"), "'workers' must be int"),
     (lambda r: r.update(case="barra"), "must be 'ridge'"),
-    (lambda r: r["inputs"].update(registry="config/none.json"), "'registry' file not found"),
+    (lambda r: r["inputs"].update(registry="config/none.json"), "'registry' (Data Family folder) not found"),
 ])
 def test_invalid_configs_have_clear_errors(edit, message):
     raw = yaml.safe_load((ROOT / "configs" / "ridge" / "tiny.yaml").read_text())

@@ -1,0 +1,103 @@
+# quant_engine.access — LT-003 Data Access Engine
+
+One shared read path for every alpha: Data Family registry → PIT plan (core `Planner`) → fused projected
+scan → Raw / Layout / Map / Block rings → `ctx.read` → `ctx.align` (coverage, fill, sample policy) →
+`ctx.emit`. 1000 alphas on one DI read each partition once and match each (partition, axis) once.
+Design: [docs/LT-003_Data_Access_Engine.md](../../docs/LT-003_Data_Access_Engine.md). Pure Python
+(NumPy, Polars, pyarrow; Dask for shards). Nothing is persisted: rings live in one `DataAccess`
+(one run / shard / worker) and losing them costs time, never output.
+
+## Write an alpha
+
+`alphas/<name>.py` holds one subclass of `Alpha`; `alphas/<name>.json` declares what it reads.
+
+```python
+from quant_engine.access import Alpha
+
+class UnionSum(Alpha):
+    def compute(self, ctx):
+        a = ctx.read("example/a.value")                      # 'family.field', lookback=rows (default 1)
+        b = ctx.read("example/b.value")
+        a, b = ctx.align(a, b, coverage="union", fill_values=[0, 0])
+        ctx.emit(alpha_001=a + b)
+```
+
+```json
+{"name": "example_union_sum", "version": "1", "level": "L1", "outputs": ["alpha_001"],
+ "reads": [{"family": "example/a", "fields": ["value"], "lookback": 1},
+           {"family": "example/b", "fields": ["value"], "lookback": 1}],
+ "anchor": null, "sample_policy": "observed", "params": {"coverage": "union", "fill": 0}}
+```
+
+`python mock/tc03.py --example --out <dir>` writes the §5 fixture (families `example/a`, `example/b`, symbol
+master, calendar); then `load_alpha("alphas/example_union_sum.json").spec(FamilyRegistry.load("<dir>/families"))`
+gives the core `AlphaSpec` (the registry is the folder holding the families the alpha reads; the seed cases
+use `config/families`); the Engine plans, falls back and commits it like any output group (LT-002 unchanged). L2/L3
+alphas declare `{"alpha": "<upstream>", "fields": [...]}` reads and read upstream outputs with the same
+`ctx.read("<upstream>.<field>")` at the same use_day. A read wider than declared (family, field or
+lookback) is refused, so the planner always sees every input.
+
+## Data Family JSON (`config/families/<group>/<name>.json` is family `<group>/<name>`)
+
+| Member | Default | Meaning |
+|---|---|---|
+| `di_index`, `ii_index`, `di_shift_back_days` | required | time column, instrument column, extra sessions back (LT-002) |
+| `grain` | `full_snapshot` | or `sparse_event` (backward as-of) / `sample_day_training_only` |
+| `instrument_mapping` | `symbol_master` | tickers → instrument_id via `<fixture>/symbol_master.json` on the file day; `identity` = column already holds int ids |
+| `key`, `tie_breaker` | `[di_index, ii_index]`, none | refusal only on the full declared key (every key column is read; exact order, no float cast); for a wider event key the row with the highest (tie_breaker, other extra key columns in declared order) wins per (di, ii) |
+| `known_at` | `available_time` | row-level knowledge time; rows known after the DI cutoff are dropped |
+| `asof_tolerance_sessions` | none | sparse only: a state older than this many sessions expires |
+| `expected_update`, `calendar`, `version_policy`, `unknown_instrument`, `fields`, `availability`, `description` | see `family.py` | unknown members are refused |
+
+A daily row whose `di_index` value differs from its file day is refused (never moved); an unknown ticker
+is refused; inf is refused (quarantine); null/NaN is an observed-invalid cell, not an error.
+
+## Coverage, fill, sample (LT-003 §5)
+
+`ctx.align(*series, coverage=..., fill_value=... | fill_values=[...], base=k, sample=...)` never re-matches
+keys. `intersection` / `union` = AND / OR of key coverage; `left` / `right` = first / last input (N > 2
+needs `base`); `anchor` = the alpha's declared anchor (`{"family": f}`, `{"symbol_master": true}` or
+`{"ids": [...]}`). Fill: `None` keeps NaN, a number fills, `{field: value}` per field, one entry per
+source. `AlignedSeries` keeps `key_coverage` [W, N] (a source key existed), `observed_valid`, `filled`, `domain` and per field
+`structural_absent` / `observed_invalid` [W, N, C] (an upstream output read together with others keeps each field's
+own absence; `series.field(name)` picks one field as its own series, equal to reading it alone; arithmetic
+marks a cell structurally absent only when no operand had a source key there, whatever else was read with it); `effective_valid` = domain ∧ (observed ∨ filled if `include_filled`). The
+default sample policy is `observed`; Barra always uses its observed valid common sample. Every `align`
+starts from the original observation (re-aligning an aligned series never keeps an old fill); arithmetic
+marks a cell observed only if every operand is observed and the result is finite. `ctx.emit` commits a
+`<output>__filled` and `<output>__absent` columns next to each output; a downstream `ctx.read` of that
+output marks those cells `filled` (never observed) and keeps upstream structural absence apart from an
+upstream null. Results computed from filled operands keep their value when re-aligned (only cells with
+no value are filled again). Ridge declares its J_t sample in YAML (`inputs.sample_policy`,
+`inputs.feature_fill`).
+
+## Rings (one `DataAccess` per run / shard / worker)
+
+| Ring | Key | Saves |
+|---|---|---|
+| raw | snapshot id + universe filter + column | open / read / decode of overlapping windows |
+| layout | snapshot id + filter + known-at token | key decode, cutoff visibility, duplicate checks |
+| map | axis label + snapshot id + layout token (as-of: all versions + days + tolerance) | key matching |
+| block | map key + field | repeated gathers of the same field |
+
+An axis keeps its label while its content is equal, so a stable universe reuses maps day after day.
+`share_day_axis(di, plans)` is the global request of one DI: one fused open per partition for the
+union of columns every alpha needs on that day, and one axis for every context of that DI. The daily
+runner `run_use_day` calls it (via `Engine.prepare_day`) before running the groups of the DI; a partition
+refused there (duplicate key, corrupt content) is skipped, so only the groups reading it are quarantined.
+
+## Commands (tool index)
+
+| Command | What it does |
+|---|---|
+| `python -m quant_engine.acceptance --case access --profile tiny [--no-timings] [--base-rev <rev>]` | A-test suite (TC03 A01..A13 + §5) → `results/access/` correctness, evidence, run manifest; A10 / A12 / A13 rows are judged from their evidence files (run modes, before/after parity, grid), never from pytest status alone; with timings the grid reruns, with `--base-rev` the parity reruns |
+| `python -m quant_engine.access.bench --config configs/access/grid.yaml` | A13 scale grid (routes independent / shared map / shared block / shared ring) → `results/access/scale_grid.csv` |
+| `python -m quant_engine.access.parity --base-rev <rev> --work <scratch>` | Barra + Ridge cases with the code of `<rev>` and of this tree, both run fresh every time; every receipt and frame compared → `results/access/case_parity.json` (records both revisions and any uncommitted code); `passed` needs exact keys / masks and bitwise values or `--atol` (default 0) |
+| `python mock/tc03.py --example --out <dir>` | the LT-003 §5 hand-example fixture used by `alphas/example_union_sum` |
+| `python mock/tc03.py --out <dir>` | TC03 mock Data Families (different names, lags, dtypes, universes, revisions, faults) |
+
+## Files
+`family.py` registry · `symbols.py` symbol master · `scan.py` projected reads with measured bytes ·
+`ring.py` LRU byte-budget rings · `series.py` AlignedSeries + coverage/fill/sample · `context.py`
+DataAccess, layouts, maps, `AlphaContext` · `alpha.py` base class + JSON metadata · `acceptance.py`,
+`parity.py`, `bench.py` commands above.

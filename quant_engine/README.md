@@ -10,7 +10,7 @@ YAML (`configs/<case>/*.yaml`); the Ridge case lives in `quant_engine/ridge/` (s
 ```python
 from quant_engine.api import *
 
-catalog  = Catalog(fixture_root, DatasetRegistry.load("config/datasets.json"))
+catalog  = Catalog(fixture_root, FamilyRegistry.load("config/families"))   # quant_engine.access
 calendar = Calendar.from_json(fixture_root / "calendar.json")
 engine   = Engine(catalog, calendar, Dag((l1, l2, l3)), OutputStore(out_root))
 
@@ -24,7 +24,8 @@ receipts = run_use_day(engine, di)                         # all groups, L1 -> L
 | Name | Role |
 |---|---|
 | `Calendar` | declared sessions, `prev_td`/`next_td`, `cutoff(DI)` = DI 08:30 in the calendar timezone |
-| `DatasetRegistry`, `Catalog` | source specs (shift is *additional* to alpha_offset), manifest, PIT version choice, integrity preflight |
+| `DatasetRegistry`, `Catalog` | source specs (shift is *additional* to alpha_offset), manifest, PIT version choice, integrity preflight; `access.FamilyRegistry` (one JSON per Data Family) is the drop-in registry every case uses, the legacy `config/datasets.json` stays for the seed generator and the core probe tests |
+| `Operator.context`, `Engine(access=)` | an operator with `context` (an `access.AlphaMeta`) gets an LT-003 `ctx` instead of an `AlignedBlock`; the engine holds one `DataAccess` (rings) per run / shard / worker — see `quant_engine/access/README.md` |
 | `Dag`, `Planner`, `resolve_day`, `resolve_window` | per-day decision before the day's output is written; memoised. A day FRESH by manifest is confirmed by its committed receipt or one cached computation (quarantine, runtime parent degradation), so every run order decides the same |
 | `resolve_training_day` | label/weight of a `sample_data_day` as known at a fit cutoff; `feature_plans` (every required L1 at use_day next_td(t), from `Engine.planner`, required) — any non-FRESH → `EXCLUDED`; absent label keeps its reason (`label_not_mature` only if not yet available) |
 | `load_aligned_day`, `gather_map`, `gather` | dense float64 block `[W, N, C]` per source on one sorted id axis (`AlphaSpec.anchor`: one source, or a tuple → union of their ids); `-1` = absent → NaN |
@@ -38,7 +39,7 @@ receipts = run_use_day(engine, di)                         # all groups, L1 -> L
 - A version is usable only if committed, `available_time <= cutoff(DI)` and complete (footer row count = manifest);
   among those the latest `(available_time, revision_id)` wins. Rows whose own `available_time` is later are dropped.
 - L2 reads L1, L3 reads L2, at the same use_day, `alpha_offset = 0`, no raw sources (the `Dag` refuses anything else).
-- Sparse sources (`grain: sparse_event`) are an as-of carry-in up to their shifted file day; a missing or not-yet-known event never triggers a fallback, a known but corrupt one does.
+- Sparse sources (`grain: sparse_event`) are an as-of carry-in up to their shifted file day; a missing or not-yet-known event never triggers a fallback, a known but corrupt one does. An as-of window of `lookback_sessions` rows that starts before the calendar is `history_window_incomplete`.
 
 ## Status vocabulary
 | Status | Meaning | Rows |
@@ -61,6 +62,12 @@ Every receipt carries `release_gate: ["max_fallback_depth_unset"]` while `max_fa
 - Full / incremental / restart / shuffled runs share this one path; T-12 checks their parity.
 - A store holds one snapshot label per frozen manifest (`Catalog(snapshot=...)`, default: fixture folder name);
   a committed receipt is reused only with the same operator version, otherwise `CONTENT_CONFLICT`.
+
+## Data Access (LTQE-6)
+`quant_engine/access/` — see its README: Data Family registry, dated symbol master, fused projected scan with
+measured bytes, Raw / Layout / Map / Block rings, `ctx.read` / `ctx.align` / `ctx.emit`, base `Alpha` class +
+JSON metadata (`alphas/`). Barra and Ridge read through it; `load_aligned_day` remains for the core probe
+operators of the T tests. `python -m quant_engine.acceptance --case access --profile tiny`.
 
 ## Ridge (LTQE-3)
 `quant_engine/ridge/` — see its README: L1 passthrough, daily J_t, expanding/rolling fits with candidate + pin,

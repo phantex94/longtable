@@ -9,7 +9,8 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.api import Calendar, Catalog, Dag, DatasetRegistry, Engine, OutputStore, Status
+from quant_engine.access import FamilyRegistry
+from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, Status
 from quant_engine.barra import BarraRunner, NoCache, barra_spec
 from quant_engine.barra.evaluate import evaluate_day
 from quant_engine.barra.pipeline import compare_stores, run_dask, start_cluster, use_days
@@ -233,7 +234,7 @@ def test_b10_cache_on_off_and_version_change(barra_fx, tmp_path):
     off = bh.run(fx, tmp_path / "off", cache=NoCache())
     par = compare_stores(on.store, off.store)
     assert par["bitwise_equal"]
-    reg = DatasetRegistry.load(ROOT / "config" / "datasets.json")
+    reg = FamilyRegistry.load(ROOT / "config" / "families")
     runner = BarraRunner(path="B3")
     day = use_days(fx)[0]
     for k in range(2):
@@ -310,7 +311,7 @@ def test_b12_round_trip_and_reattempt(barra_fx, tmp_path):
     again = bh.run(fx, res.store, days=[day])
     assert (res.store / "receipts.jsonl").read_text() == lines         # idempotent retry, nothing re-published
     assert asdict(again.receipts[day.isoformat()]) == asdict(res.receipts[day.isoformat()])
-    reg = DatasetRegistry.load(ROOT / "config" / "datasets.json")
+    reg = FamilyRegistry.load(ROOT / "config" / "families")
     for crash in ("after_stage", "after_publish"):
         store_root = tmp_path / crash
         runner = BarraRunner(path="B3")
@@ -328,7 +329,7 @@ def test_b12_round_trip_and_reattempt(barra_fx, tmp_path):
 @pytest.mark.acceptance("B10", variant="basis_identity_across_inputs")
 def test_b10_one_runner_never_reuses_a_basis_across_inputs(barra_fx, tmp_path):
     from quant_engine.api import Reason, Refusal
-    reg = DatasetRegistry.load(ROOT / "config" / "datasets.json")
+    reg = FamilyRegistry.load(ROOT / "config" / "families")
     base, rankdef = barra_fx("base"), barra_fx("rankdef", mask_case="rank_deficient")
     day = use_days(base)[0]
     shared = BarraRunner(path="B3")

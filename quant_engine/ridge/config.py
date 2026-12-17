@@ -78,13 +78,20 @@ def _reject_unknown(raw: dict, allowed: set[str], where: str) -> None:
 def _inputs(raw: Any, where: str, base: Path) -> Inputs:
     if not isinstance(raw, dict):
         raise ConfigError(f"{where}: must be a mapping")
-    _reject_unknown(raw, {"registry", "pv", "alt", "label", "weight"}, where)
+    _reject_unknown(raw, {"registry", "pv", "alt", "label", "weight", "sample_policy", "feature_fill"}, where)
     named = {k: _get(raw, k, str, where, check=bool, hint="non-empty dataset name") for k in ("pv", "alt", "label",
                                                                                             "weight")}
     registry = base / _get(raw, "registry", str, where)
-    if not registry.is_file():
-        raise ConfigError(f"{where}: 'registry' file not found: {registry}")
-    return Inputs(registry, **named)
+    if not registry.exists():
+        raise ConfigError(f"{where}: 'registry' (Data Family folder) not found: {registry}")
+    policy = _get(raw, "sample_policy", str, where, default="observed",
+                  check=lambda v: v in ("observed", "include_filled"), hint="observed | include_filled")
+    fill = raw.get("feature_fill")
+    if fill is not None and (isinstance(fill, bool) or not isinstance(fill, (int, float))):
+        raise ConfigError(f"{where}: 'feature_fill' must be null or a number")
+    if policy == "include_filled" and fill is None:
+        raise ConfigError(f"{where}: 'sample_policy: include_filled' needs a numeric 'feature_fill'")
+    return Inputs(registry, **named, sample_policy=policy, feature_fill=None if fill is None else float(fill))
 
 
 def _profile(raw: Any, where: str, inputs: Inputs) -> RidgeConfig:

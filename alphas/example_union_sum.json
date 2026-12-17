@@ -1,0 +1,13 @@
+{
+  "name": "example_union_sum",
+  "version": "1",
+  "level": "L1",
+  "description": "LT-003 §5 hand example: a + b over two Data Families; coverage and fill from params.",
+  "outputs": ["alpha_001"],
+  "reads": [
+    {"family": "example/a", "fields": ["value"], "lookback": 1},
+    {"family": "example/b", "fields": ["value"], "lookback": 1}
+  ],
+  "sample_policy": "observed",
+  "params": {"coverage": "union", "fill": 0}
+}

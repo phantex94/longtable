@@ -25,3 +25,7 @@ python mock/generate.py --case ridge --profile tiny --scenario timing --out data
 ```
 
 `--dry-run` 检查 arrays、时间 metadata、计划写入数量，不写实际文件；除 tiny 外仅预览 2 日。Mock generator 的基础数组和 dry-run 经过 smoke，真实 Parquet 输出检查请查看包内 QA 报告；在本地安装 requirements 后首先实际运行 tiny 并 round-trip 校验。
+
+## TC03 mock Data Families（LTQE-6）
+
+`python mock/tc03.py --out <dir> [--tickers 40 --days 30 --seed 261218]` 写出 `families/*.json`、`symbol_master.json`（ticker 字符串 → instrument_id，含一次改名 T007→N007、一次退市、一次新上市）、`calendar.json`、`partitions.jsonl` 与 Parquet。各 family 列名、dtype、lag 不同：`tc03/market`（Date 列 trade_date、ticker、乱序行、字段 null、一行晚于下一 cutoff 才可见）、`tc03/risk`（int yyyymmdd、lag 1、与 market 相关 coverage）、`tc03/flow`（文本日期，独立 coverage；缺失 / 损坏 / 晚到 / 合法空分区各一）、`tc03/fundamental`（sparse，report_date 经济时间、r1 晚到修订、后续文件重述旧报告期、as-of tolerance 12）、`tc03/events`（事件键 + seq tie-breaker）。只写合成数据，`mock/generate.py` 未改动。

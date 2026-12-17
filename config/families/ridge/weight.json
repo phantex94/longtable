@@ -1,0 +1,8 @@
+{
+  "di_index": "sample_data_day",
+  "ii_index": "instrument_id",
+  "di_shift_back_days": 0,
+  "grain": "sample_day_training_only",
+  "instrument_mapping": "identity",
+  "expected_update": "each_sample"
+}
