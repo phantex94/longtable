@@ -1,0 +1,41 @@
+id,case,scenario,assertion,mandatory,initial_status
+T-01,Temporal,alpha_offset=1 and shifts 0/1/2,expected physical file days AND no DI visibility,true,NOT_RUN
+T-02,Temporal,late same-file event,available_time cutoff excludes late record,true,NOT_RUN
+T-03,Temporal,latest required partition missing,whole output group carry; no mixed sources,true,NOT_RUN
+T-04,Temporal,two-day missing then restored,fallback depth advances; fresh on recovery,true,NOT_RUN
+T-05,Temporal,committed empty vs missing,"distinct status, no fabricated row",true,NOT_RUN
+T-06,Temporal,seasonal no scheduled update,"valid carry-in, not false fallback",true,NOT_RUN
+T-07,Temporal,internal window missing/corrupt,explicit requested policy; never shorten window silently,true,NOT_RUN
+T-08,Temporal,L1→L2→L3 same use_day,"source offset once, topological consistency",true,NOT_RUN
+T-09,Temporal,required parent degraded,"strict child whole-alpha carry, training policy",true,NOT_RUN
+T-10,Temporal,future vs known revision perturbation,prior output and model unchanged,true,NOT_RUN
+T-11,Temporal,holiday/year/timezone crossing,resolve using declared calendar,true,NOT_RUN
+T-12,Temporal,full/incremental/restart/random partitions,"key, mask, provenance semantic exact; report numerical/bitwise",true,NOT_RUN
+T-13,Temporal,"cache eviction, worker failure / half-write",immutable committed visibility; idempotency,true,NOT_RUN
+T-14,Temporal,immature/revised label,"no entry before actual availability, no duplicated day",true,NOT_RUN
+B01,Barra,complete mask,raw/direct Q SVD within budget,true,NOT_RUN
+B02,Barra,same mask multi RHS,one factor per mask group,true,NOT_RUN
+B03,Barra,different mask,individual sample sets maintained,true,NOT_RUN
+B04,Barra,95% dense,direct/complement agreement if certified,true,NOT_RUN
+B05,Barra,10% sparse,compact path matches reference,true,NOT_RUN
+B06,Barra,leverage & ill-conditioned / threshold,certified stable SVD or quarantine; rank audited,true,NOT_RUN
+B07,Barra,n_I<r / empty/zero design,explicit rank / EMPTY / EXACT_ZERO,true,NOT_RUN
+B08,Barra,"shuffled IDs, missing/extra rows, duplicates",exact join; duplicate reject,true,NOT_RUN
+B09,Barra,PIT and source missing,"T-series plus complete basis version, group carry",true,NOT_RUN
+B10,Barra,"cache on/off, changing versions",same values; identity changes miss,true,NOT_RUN
+B11,Barra,Dask full/incremental/restart,same frozen contract; expose bitwise,true,NOT_RUN
+B12,Barra,write round trip and reattempt,key and numeric masks equal; no partial publication,true,NOT_RUN
+R01,Ridge,hand calculation two days,"J, n, beta and 0.5 prediction",true,NOT_RUN
+R02,Ridge,daily J independent raw,same common valid rows and moments,true,NOT_RUN
+R03,Ridge,full raw Ridge vs cached + three lambdas,beta and predict budgets,true,NOT_RUN
+R04,Ridge,expanding maturity crossing quarters,"right enter/leave, no duplicate",true,NOT_RUN
+R05,Ridge,rolling FIFO / jump,actual calendar dates and n_used,true,NOT_RUN
+R06,Ridge,"maturity, DI shift, future perturbation",no leakage; real label available time,true,NOT_RUN
+R07,Ridge,same-use-day L1 L2 L3,offset once; infer IO label/w/Gram=0,true,NOT_RUN
+R08,Ridge,required partition fallback / recovery,excluded fallback and no duplicated training,true,NOT_RUN
+R09,Ridge,candidate model vs actual pin,no premature publish and as-served replay,true,NOT_RUN
+R10,Ridge,version / feature order / weights / lambda,reject incompatible mixing; lambda shares J,true,NOT_RUN
+R11,Ridge,"workers, shard, restart, full/incremental",frozen date set / semantic / numeric / bitwise,true,NOT_RUN
+R12,Ridge,Parquet/compaction/retry,no duplicate and crash recovery,true,NOT_RUN
+R13,Ridge,coverage/zero/negative/correlations,explicit eligibility and numerics,true,NOT_RUN
+R14,Ridge,read-count/diagnostic invariants,"actual rows, dates, weight sum, cache hits, inference isolation",true,NOT_RUN

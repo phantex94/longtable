@@ -1,0 +1,27 @@
+# 本地 raw mock 数据
+
+`python mock/generate.py` 的用途是生成可复现的 *原始上游* Parquet 数据，不是 Alpha 引擎，不预生产 L1、Q、J、β 或残差。
+
+- barra：`barra/exposure` 为 X、`barra/weight` 为正权重、`barra/raw_alpha` 为共享因子驱动的 y（按组 NaN mask、乱序 ID）；由本地代码在 DI 时通过 PIT 读取 raw，并生成 Basis + L1 residual。
+- ridge：`ridge/raw/pv` 与 `ridge/raw/alt` 分属不同 source group，各自 coverage/shift；后者额外回拨 1 日、下一交易 session 11:00 才可用。label 按 sample_data_day=t 写文件，同时指定 available_time=t+gap 18:00；y 为模拟 scalar target，不能当作真实 5 日收益。Tiny 的 gap=2/refit_every=4/warmup=4 属于快速数学演示 series；Dev/Realistic 保留原 gap=6/512/季度日程。权重冻结，与拟合系数无关。
+- 每 5 个交易日有一次 sparse seasonal event（下一交易日 11:00 可用）；其余日没有预定事件，不应该被判为 required daily partition 缺失。
+- ID 为稳定整数，5 日后少量成员更换；mock 日历包含显式合成假日，按 `calendar.json` 而非自然日推进。
+- `partitions.jsonl` 是 mock archive 的入站 1 行 1 版本数据。如 `status=missing` 表示预期分区未提交，且 path=null；`committed,row_count=0` 表示明确的空快照。目录内可能有比历史 cutoff 晚的修订文件，不准仅看物理文件存在就使用。
+- 根目录 `run_manifest.json` 最后写入，若缺失/非 complete，则不视为完整 fixture。生成器拒绝覆盖任何非空 output 目录。
+
+## 实际生成的故障
+
+`base` 正常版；`timing` 将目标 raw alpha/pv 在日索引2、3缺失，索引5延迟到下一 DI 12:00，索引6保留 r0 和更晚可见的 r1，索引7为合法空快照。Ridge 标签索引5晚两个 session。加入跨日期相同 ID、群组覆盖差和稀疏季节状态。Tiny 覆盖所有故障，dev 可覆盖成熟、暖机和季度。严格依靠 manifest 验证而非重新读取 Notion。
+`invalid` Barra: 日1负权重，日2重复 Alpha 键，日3 inf，日4零权重和 Barra 轴外 ID。Ridge: 日1负权重、日3 inf、日4零权重。
+
+Barra 可额外选择 `--mask-case independent|high_leverage_missing|empty|exact_zero|rank_deficient|near_threshold`，`--coverage 0.1` 等。数值秩测试还应使用 hand-crafted tiny matrices，特别是旋转弱方向及精确阈值，应由独立高精度参考判定。接受清单中跨市场、崩溃、中途写失败、复杂历史修订和 bitwise 等测试需要 Agent 扩展夹具，**不是 generator 已经全部涵盖的断言**。
+
+示例：
+
+```bash
+python mock/generate.py --case barra --profile tiny --scenario timing --out data/t01
+python mock/generate.py --case barra --profile dev --mask-case high_leverage_missing --coverage .95 --out data/b_leverage
+python mock/generate.py --case ridge --profile tiny --scenario timing --out data/r_timing
+```
+
+`--dry-run` 检查 arrays、时间 metadata、计划写入数量，不写实际文件；除 tiny 外仅预览 2 日。Mock generator 的基础数组和 dry-run 经过 smoke，真实 Parquet 输出检查请查看包内 QA 报告；在本地安装 requirements 后首先实际运行 tiny 并 round-trip 校验。

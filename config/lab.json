@@ -1,0 +1,76 @@
+{
+  "version": "v0.1-20261217",
+  "requested_local_model": "GPT-6.3 Astra",
+  "date_contract": {
+    "calendar": "synthetic_weekdays_excluding_2020-01-20",
+    "timezone": "Asia/Taipei",
+    "cutoff_local": "08:30:00",
+    "alpha_offset": 1,
+    "di_shift_semantics": "additional_to_alpha_offset",
+    "fallback_scope": "whole_output_group",
+    "fallback_source": "previous_legal_committed_alpha",
+    "parent_degraded_policy": "fallback_whole_child",
+    "training_fallback_policy": "explicitly_exclude",
+    "max_fallback_depth": null,
+    "missing_required_history_policy": "fallback_or_unavailable_no_shortening"
+  },
+  "barra": {
+    "seed": 261217,
+    "profiles": {
+      "tiny": {"days": 8, "n": 12, "p": 3, "m": 6, "mask_groups": 3, "coverage": 0.75},
+      "dev": {"days": 60, "n": 1000, "p": 30, "m": 64, "mask_groups": 8, "coverage": 0.95},
+      "realistic": {"days": 252, "n": 3000, "p": 60, "m": 400, "mask_groups": 20, "coverage": 0.95},
+      "full_scale": {"days": 2520, "n": 3000, "p": 60, "m": 400, "mask_groups": 20, "coverage": 0.95}
+    },
+    "coverage_sweep": [0.1,0.5,0.8,0.95,0.99,1.0],
+    "mask_cases": ["shared","independent","high_leverage_missing","empty","exact_zero","rank_deficient","near_threshold"],
+    "basis_dtype": "float64",
+    "rank_reference": "stored_Q_I",
+    "rank_rcond": 1e-12,
+    "weighted_forward_budget": 1e-8,
+    "raw_forward_budget": 1e-8,
+    "route_initial": "direct_first_validated",
+    "fallback_solver": "direct_SVD_then_high_precision_or_quarantine"
+  },
+  "ridge": {
+    "seed": 261218,
+    "profiles": {
+      "tiny": {"days": 16, "n": 6, "k": 3, "rolling_L": 4, "warmup": 4, "gap": 2, "label_horizon": 1, "lambda": 1.0, "refit_every": 4},
+      "dev": {"days": 760, "n": 64, "k": 20, "rolling_L": 252, "warmup": 512, "gap": 6, "label_horizon": 5, "lambda": 1.0, "refit_rule": "calendar_quarter_end"},
+      "realistic": {"days": 2520, "n": 3000, "k": 100, "rolling_L": 512, "warmup": 512, "gap": 6, "label_horizon": 5, "lambda": 1.0, "refit_rule": "calendar_quarter_end"}
+    },
+    "modes": ["expanding","rolling"],
+    "k_sweep": [50,100,200],
+    "lambda_sweep": [0.1,1,10],
+    "coverage_sweep": [1.0,0.99,0.8,0.5],
+    "fit_intercept": false,
+    "loss_norm": "sum",
+    "default_gap": 6,
+    "default_warmup": 512,
+    "default_label_horizon": 5,
+    "dtype": "float64",
+    "gram_atol": 1e-8,
+    "gram_rtol": 1e-10,
+    "beta_atol": 1e-9,
+    "beta_rtol": 1e-9,
+    "solve_relative_residual_max": 1e-10
+  },
+  "benchmark": {
+    "workers": [1,4,8,16],
+    "shard_days": [1,20,60],
+    "threads_per_worker": 1,
+    "warmup_runs": 1,
+    "timed_repetitions_min": 5,
+    "ridge_warm_merge_target_ms": 500,
+    "ridge_solve_target_ms": 50,
+    "time_targets_are_prior_design_not_guaranteed_sla": true,
+    "bitwise_separate_from_tolerance": true
+  },
+  "mock": {
+    "start_date": "2020-01-01",
+    "extra_calendar_sessions": 12,
+    "scenarios": ["base","timing","invalid"],
+    "faults": "see fixture_manifest and mock/README.md",
+    "profile_tiny_ridge_is_nonproduction_test_series": true
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "run_id": null,
+  "timestamp": null,
+  "model_used_if_host_verified": null,
+  "git_revision": null,
+  "environment": {"os": null, "python": null, "cpus": null, "ram_gb": null, "disk_free_gb": null, "versions": {}, "blas": null, "threadpools": [], "worker_threads": null},
+  "seed": null,
+  "scenario": null,
+  "profile": null,
+  "config_ref": null,
+  "input_snapshot_ref": null,
+  "commands": [],
+  "correctness_csv": null,
+  "timings_csv": null,
+  "semantic_exact": "NOT_RUN",
+  "numeric_tolerance": "NOT_RUN",
+  "bitwise_strict": "NOT_RUN",
+  "all_failures_and_quarantines": [],
+  "performance_target_comparison": null,
+  "stop_reason": null,
+  "notes": ""
+}

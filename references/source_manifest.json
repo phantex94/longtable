@@ -1,0 +1,48 @@
+{
+  "export_date": "2026-12-17",
+  "purpose": "provenance only; no external ref required",
+  "sources": [
+    {
+      "notion_page_id": "439d5db57dae81eebe8dc71bc7c81190",
+      "title": "LT-001｜LongTable Quant Engine — 完整架构与第一性原理 Building Blocks",
+      "filename": "docs/LT-001_Architecture.md",
+      "source_text_chars": 30042,
+      "last_edited": "2026-12-17T13:07:35.316Z"
+    },
+    {
+      "notion_page_id": "439d5db57dae8164b02dd0190042c290",
+      "title": "LT-002｜强制时间契约：DI shift、alpha_offset、整体 fallback、L1/L2/L3",
+      "filename": "docs/LT-002_Temporal_Contract.md",
+      "source_text_chars": 7678,
+      "last_edited": "2026-12-17T12:54:33.658Z"
+    },
+    {
+      "notion_page_id": "439d5db57dae812098a5f458f399ba50",
+      "title": "LT-TC01｜Barra Residualization — Weighted SVD、NaN Mask、Shared Alignment 与 Benchmark",
+      "filename": "docs/LT-TC01_Barra_Residualization.md",
+      "source_text_chars": 19944,
+      "last_edited": "2026-12-17T13:02:38.759Z"
+    },
+    {
+      "notion_page_id": "439d5db57dae816b85fcf5c2abe9f6bf",
+      "title": "LT-TC02｜Rolling WLS Ridge — L2/L3 Alpha Combine、每日 Gram、FIFO、fit/infer 与 Benchmark",
+      "filename": "docs/LT-TC02_Rolling_WLS_Ridge.md",
+      "source_text_chars": 19662,
+      "last_edited": "2026-12-17T13:06:58.094Z"
+    },
+    {
+      "notion_page_id": "405d5db57dae81c2bc25e16dc0582f2d",
+      "title": "05｜Rolling WLS Ridge｜可加 Gram、Parquet 状态与 fit／infer 双入口",
+      "filename": "references/Rolling_WLS_Ridge_Original.md",
+      "source_text_chars": 37288,
+      "last_edited": "2026-11-07T05:17:29.911Z"
+    },
+    {
+      "library_file_id": "libfile_fde3_f-b0230fbb53908191b1fa188f94e2f4fd_1b9617845fc48191aa13c1d1742c1094",
+      "title": "IMPLEMENTATION_CONTRACT.md",
+      "filename": "references/WLS_Solver_Implementation_Contract.md",
+      "source_text_chars": 4725,
+      "version": "0"
+    }
+  ]
+}

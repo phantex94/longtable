@@ -1,0 +1,19 @@
+{
+  "version": "v0.1",
+  "key_default": ["date","instrument_id"],
+  "partition_format": "date=YYYY-MM-DD/YYYY-MM-DD.parquet",
+  "available_time": "ISO-8601 +08:00; verify <= DI cutoff, not file existence",
+  "manifest": "partitions.jsonl",
+  "datasets": {
+    "barra/exposure":{"di_shift_back_days":0,"grain":"full_snapshot","expected_update":"each_session"},
+    "barra/weight":{"di_shift_back_days":0,"grain":"full_snapshot","expected_update":"each_session"},
+    "barra/raw_alpha":{"di_shift_back_days":0,"grain":"full_snapshot","expected_update":"each_session"},
+    "ridge/raw/pv":{"di_shift_back_days":0,"grain":"full_snapshot","expected_update":"each_session"},
+    "ridge/raw/alt":{"di_shift_back_days":1,"grain":"full_snapshot","expected_update":"each_session","availability":"next_trading_session_11am"},
+    "ridge/label":{"di_shift_back_days":0,"grain":"sample_day_training_only","availability":"sample_day_plus_gap_at_18:00","key":["sample_data_day","instrument_id"]},
+    "ridge/weight":{"di_shift_back_days":0,"grain":"sample_day_training_only","key":["sample_data_day","instrument_id"]},
+    "aux/seasonal":{"di_shift_back_days":0,"grain":"sparse_event","expected_update":"declared_event_calendar","key":["date","instrument_id","report_period","revision_id"]}
+  },
+  "fresh_output_grain":"use_day,instrument_id",
+  "no_multi_day_basis_mix":true
+}

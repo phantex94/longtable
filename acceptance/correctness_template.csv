@@ -1,0 +1,1 @@
+test_id,variant,actual_status,semantic_pass,numeric_pass,bitwise_pass,relative_weighted_err,relative_raw_err,relative_beta_error,solve_residual,rank_agreement,actual_n_used,input_snapshot,model_pin,evidence,notes
