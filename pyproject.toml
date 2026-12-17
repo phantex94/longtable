@@ -1,0 +1,9 @@
+[project]
+name = "quant-engine"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "checks"]
+pythonpath = ["."]
+markers = ["acceptance(test_id, variant): maps a test to an acceptance/test_matrix.csv row"]

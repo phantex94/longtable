@@ -1,0 +1,54 @@
+{
+  "run_id": "core-acceptance-tiny-20261217T141324Z",
+  "timestamp": "2026-12-17T14:13:24.492667+00:00",
+  "model_used_if_host_verified": "claude-opus-5-5 (declared by the host session)",
+  "git_revision": "c11f3417c2c2ddaa98b6e4fc666e0a74c71f7075",
+  "environment": {
+    "os": "macOS-27.0-arm64-arm-64bit-Mach-O",
+    "python": "3.13.18",
+    "cpus": 12,
+    "ram_gb": 32.0,
+    "disk_free_gb": 785.7,
+    "versions": {
+      "numpy": "2.5.5",
+      "polars": "2.2.0",
+      "pyarrow": "26.0.0",
+      "dask": "2026.11.0",
+      "scipy": "1.18.1",
+      "pytest": "9.2.0",
+      "psutil": "7.2.2",
+      "threadpoolctl": "3.8.0"
+    },
+    "blas": [],
+    "threadpools": [],
+    "worker_threads": null
+  },
+  "seed": {
+    "barra": 261217,
+    "ridge": 261218
+  },
+  "scenario": [
+    "base",
+    "timing",
+    "invalid"
+  ],
+  "profile": "tiny",
+  "config_ref": [
+    "config/lab.json",
+    "config/datasets.json"
+  ],
+  "input_snapshot_ref": "mock/generate.py tiny base+timing+invalid, seeds barra 261217 ridge 261218",
+  "commands": [
+    "python -m quant_engine.acceptance --profile tiny",
+    "-m pytest tests checks -v -p no:cacheprovider"
+  ],
+  "correctness_csv": "results/core/correctness.csv",
+  "timings_csv": null,
+  "semantic_exact": "PASS",
+  "numeric_tolerance": "PASS",
+  "bitwise_strict": "NOT_RUN",
+  "all_failures_and_quarantines": [],
+  "performance_target_comparison": null,
+  "stop_reason": null,
+  "notes": "Core variants use probe operators on tiny synthetic Parquet; bitwise is measured on the toy path only and is not a strict production approval (O2). pytest exit code 0."
+}

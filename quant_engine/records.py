@@ -1,0 +1,208 @@
+"""Frozen records shared by every layer: specs, plans, blocks, results, receipts.
+
+Layer 0: imports nothing from quant_engine. Status and provenance live here,
+never inside the value columns.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from enum import StrEnum
+from typing import Any, Callable, Literal
+
+import numpy as np
+
+
+class Status(StrEnum):
+    FRESH = "FRESH"
+    FALLBACK = "FALLBACK"
+    UNAVAILABLE = "UNAVAILABLE"
+    QUARANTINED = "QUARANTINED"
+    EXCLUDED = "EXCLUDED"
+
+
+class Reason(StrEnum):
+    MISSING_PARTITION = "missing_partition"
+    NOT_COMMITTED = "not_committed"
+    NOT_AVAILABLE_AT_CUTOFF = "not_available_at_cutoff"
+    CORRUPT_PARTITION = "corrupt_partition"
+    HISTORY_WINDOW_INCOMPLETE = "history_window_incomplete"
+    PARENT_DEGRADED = "parent_degraded"
+    NO_LEGAL_PREDECESSOR = "no_legal_predecessor"
+    FALLBACK_TARGET_NOT_FRESH = "fallback_target_not_fresh"
+    INVALID_INPUT = "invalid_input"
+    OUTSIDE_CALENDAR = "outside_calendar"
+    LABEL_NOT_MATURE = "label_not_mature"
+    FEATURE_DEGRADED = "feature_degraded"
+    CONTENT_CONFLICT = "content_conflict"
+
+
+class Refusal(Exception):
+    """Fail-closed business refusal; carries a reason and readable evidence."""
+
+    def __init__(self, reason: Reason, evidence: dict[str, Any] | None = None):
+        self.reason = Reason(reason)
+        self.evidence = dict(evidence or {})
+        super().__init__(f"{self.reason.value}: {self.evidence}")
+
+
+# Readiness reasons that make a required partition "not there" (fallback),
+# as opposed to INVALID_INPUT (quarantine).
+DATA_GAP_REASONS = frozenset({
+    Reason.MISSING_PARTITION, Reason.NOT_COMMITTED, Reason.NOT_AVAILABLE_AT_CUTOFF,
+    Reason.CORRUPT_PARTITION, Reason.HISTORY_WINDOW_INCOMPLETE,
+})
+
+FULL_SNAPSHOT = "full_snapshot"
+SPARSE_EVENT = "sparse_event"
+TRAINING_ONLY = "sample_day_training_only"
+
+
+@dataclass(frozen=True)
+class SourceSpec:
+    """One raw dataset an alpha reads; shift is additional to alpha_offset."""
+    dataset: str
+    columns: tuple[str, ...]
+    di_shift_back_days: int
+    grain: str
+    expected_update: str
+    lookback_sessions: int = 0
+
+
+@dataclass(frozen=True)
+class Operator:
+    """Kernel slot: fn(block, params) -> (ids int64 [N], values float64 [N, n_outputs])."""
+    name: str
+    version: str
+    fn: Callable[..., tuple[np.ndarray, np.ndarray]]
+
+
+@dataclass(frozen=True)
+class AlphaSpec:
+    """One output group: all outputs decide, fall back and commit together."""
+    name: str
+    level: Literal["L1", "L2", "L3"]
+    alpha_offset: int
+    sources: tuple[SourceSpec, ...]
+    parents: tuple[str, ...]
+    outputs: tuple[str, ...]
+    operator: Operator
+    params: tuple[tuple[str, Any], ...] = ()
+    anchor: str | None = None  # dataset or parent whose ids form the cross-section
+
+
+@dataclass(frozen=True)
+class PartitionRef:
+    """One manifest line (one dataset, one file_day, one revision)."""
+    dataset: str
+    file_day: date
+    revision_id: str
+    status: str
+    path: str | None
+    available_time: datetime
+    row_count: int | None
+    snapshot_id: str
+
+
+@dataclass(frozen=True)
+class SourceNeed:
+    """Resolved need of one source: physical file days and the chosen versions."""
+    spec: SourceSpec
+    file_days: tuple[date, ...]
+    chosen: tuple[PartitionRef, ...]
+    ready: bool
+    reason: Reason | None
+
+
+@dataclass(frozen=True)
+class DayPlan:
+    """Pure decision for one output group at one requested DI."""
+    requested_di: date
+    resolved_di: date | None
+    status: Status
+    alpha: str
+    level: str
+    data_day: date | None
+    cutoff: datetime
+    needs: tuple[SourceNeed, ...]
+    parents: tuple[DayPlan, ...]
+    fallback_depth: int
+    fallback_reason: Reason | None
+    snapshot: str
+    effective: bool = False  # True once input content confirmed the status (Engine planner)
+
+    def source_file_days(self) -> dict[str, list[str]]:
+        return {n.spec.dataset: [d.isoformat() for d in n.file_days] for n in self.needs}
+
+    def source_snapshots(self) -> list[str]:
+        return [r.snapshot_id for n in self.needs for r in n.chosen]
+
+
+@dataclass(frozen=True)
+class AlignedBlock:
+    """Dense day block on one sorted anchor axis; NaN = absent, never zero."""
+    use_day: date
+    ids: np.ndarray                        # int64 [N], sorted, unique
+    arrays: dict[str, np.ndarray]          # source -> float64 [W, N, C], W = window sessions
+    columns: dict[str, tuple[str, ...]]    # source -> column names (C axis)
+    present: dict[str, np.ndarray]         # source -> bool [W, N], row existed in source
+    plan: DayPlan
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class OperatorResult:
+    ids: np.ndarray        # int64 [N]
+    values: np.ndarray     # float64 [N, n_outputs]
+    outputs: tuple[str, ...]
+    status: Status
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """Committed provenance for one output group and use_day (LT-002 §3)."""
+    output_group: str
+    use_day: str
+    requested_di: str
+    resolved_di: str | None
+    origin_data_day: str | None
+    status: Status
+    fallback_depth: int
+    fallback_reason: str | None
+    source_file_days: dict[str, list[str]]
+    source_snapshots: list[str]
+    cutoff: str
+    parents: list[str]
+    operator_version: str
+    model_ref: str | None
+    path: str | None
+    row_count: int
+    commit_seq: int
+    snapshot: str
+    release_gate: list[str]
+    kind: str = "alpha"
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def key(self) -> str:
+        return f"{self.kind}:{self.output_group}:{self.use_day}:{self.snapshot}"
+
+
+@dataclass(frozen=True)
+class TrainingNeed:
+    """Training-only inputs of one sample_data_day as seen at a fit cutoff."""
+    sample_data_day: date
+    feature_use_day: date
+    fit_cutoff: datetime
+    label: PartitionRef | None
+    weight: PartitionRef | None
+    status: Status            # FRESH (usable) or EXCLUDED
+    reason: Reason | None
+
+    @property
+    def contribution_key(self) -> str:
+        """Readable identity of the daily contribution: day + input revisions."""
+        lab = self.label.revision_id if self.label else "none"
+        wgt = self.weight.revision_id if self.weight else "none"
+        return f"{self.sample_data_day.isoformat()}:label={lab}:weight={wgt}"

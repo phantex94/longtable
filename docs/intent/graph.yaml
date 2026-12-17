@@ -1,0 +1,32 @@
+# Compute graph of the LongTable Quant Engine; updated by every Add/Rewire task.
+graph: 1
+repo: "LongTable_Quant_Engine_DevKit"
+updated_by: "LTQE-1-s1-temporal-core.yaml"
+nodes:
+  - { id: calendar, stage: data, axis: ts, inputs: [calendar_json], outputs: [trading_calendar], code: "quant_engine/temporal.py:Calendar" }
+  - { id: source_manifest, stage: data, axis: cs, group_by: file_day, inputs: [partitions_jsonl, datasets_json], outputs: [partition_refs], code: "quant_engine/catalog.py:Catalog" }
+  - { id: day_plan, stage: data, axis: cs, group_by: use_day, inputs: [trading_calendar, partition_refs, parent_plans], outputs: [day_plan], code: "quant_engine/planner.py:resolve_day", note: "FRESH/FALLBACK/UNAVAILABLE/QUARANTINED, independent of run order" }
+  - { id: pit_read, stage: data, axis: cs, group_by: file_day, inputs: [day_plan, raw_parquet], outputs: [pit_frames], code: "quant_engine/storage.py:read_partition" }
+  - { id: gather_map, stage: data, axis: cs, group_by: use_day, inputs: [pit_frames], outputs: [gather_maps], code: "quant_engine/alignment.py:gather_map" }
+  - { id: aligned_block, stage: data, axis: cs, group_by: use_day, inputs: [pit_frames, gather_maps, parent_outputs], outputs: [aligned_block], code: "quant_engine/runtime.py:load_aligned_day" }
+  - { id: operator_run, stage: factor, axis: cs, group_by: use_day, inputs: [aligned_block], outputs: [operator_result], code: "quant_engine/runtime.py:run_operator", note: "kernel slot: L1 Barra (LTQE-2), L2/L3 Ridge (LTQE-3)" }
+  - { id: fallback_carry, stage: data, axis: cs, group_by: use_day, inputs: [day_plan, committed_outputs], outputs: [operator_result], code: "quant_engine/runtime.py:carry" }
+  - { id: commit, stage: data, axis: cs, group_by: use_day, inputs: [operator_result, day_plan], outputs: [committed_outputs, receipts], code: "quant_engine/runtime.py:validate_and_commit" }
+  - { id: training_inputs, stage: model, axis: cs, group_by: sample_data_day, inputs: [trading_calendar, partition_refs, day_plan], outputs: [training_need], code: "quant_engine/planner.py:resolve_training_day" }
+edges:
+  - { from: calendar, to: day_plan, carries: trading_calendar }
+  - { from: source_manifest, to: day_plan, carries: partition_refs }
+  - { from: day_plan, to: pit_read, carries: day_plan }
+  - { from: pit_read, to: gather_map, carries: pit_frames }
+  - { from: gather_map, to: aligned_block, carries: gather_maps }
+  - { from: aligned_block, to: operator_run, carries: aligned_block }
+  - { from: operator_run, to: commit, carries: operator_result }
+  - { from: day_plan, to: fallback_carry, carries: day_plan }
+  - { from: fallback_carry, to: commit, carries: operator_result }
+  - { from: commit, to: aligned_block, carries: parent_outputs }
+  - { from: commit, to: day_plan, carries: parent_plans }
+  - { from: day_plan, to: training_inputs, carries: day_plan }
+  - { from: source_manifest, to: training_inputs, carries: partition_refs }
+clis:
+  - command: "python -m quant_engine.acceptance --profile tiny"
+    path: [calendar, day_plan, pit_read, gather_map, aligned_block, operator_run, commit]

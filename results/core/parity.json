@@ -1,0 +1,100 @@
+{
+  "barra_timing:incremental": {
+    "outputs": 18,
+    "keys_equal": true,
+    "semantic_exact": true,
+    "masks_equal": true,
+    "max_abs_diff": 0.0,
+    "numeric_tolerance_pass": true,
+    "bitwise_equal": true
+  },
+  "barra_timing:restart": {
+    "outputs": 18,
+    "keys_equal": true,
+    "semantic_exact": true,
+    "masks_equal": true,
+    "max_abs_diff": 0.0,
+    "numeric_tolerance_pass": true,
+    "bitwise_equal": true
+  },
+  "barra_timing:shuffled": {
+    "outputs": 18,
+    "keys_equal": true,
+    "semantic_exact": true,
+    "masks_equal": true,
+    "max_abs_diff": 0.0,
+    "numeric_tolerance_pass": true,
+    "bitwise_equal": true
+  },
+  "barra_timing:statuses": [
+    "FALLBACK",
+    "FRESH",
+    "UNAVAILABLE"
+  ],
+  "ridge_timing:incremental": {
+    "outputs": 85,
+    "keys_equal": true,
+    "semantic_exact": true,
+    "masks_equal": true,
+    "max_abs_diff": 0.0,
+    "numeric_tolerance_pass": true,
+    "bitwise_equal": true
+  },
+  "ridge_timing:restart": {
+    "outputs": 85,
+    "keys_equal": true,
+    "semantic_exact": true,
+    "masks_equal": true,
+    "max_abs_diff": 0.0,
+    "numeric_tolerance_pass": true,
+    "bitwise_equal": true
+  },
+  "ridge_timing:shuffled": {
+    "outputs": 85,
+    "keys_equal": true,
+    "semantic_exact": true,
+    "masks_equal": true,
+    "max_abs_diff": 0.0,
+    "numeric_tolerance_pass": true,
+    "bitwise_equal": true
+  },
+  "ridge_timing:statuses": [
+    "FALLBACK",
+    "FRESH",
+    "UNAVAILABLE"
+  ],
+  "barra_invalid:incremental": {
+    "outputs": 18,
+    "keys_equal": true,
+    "semantic_exact": true,
+    "masks_equal": true,
+    "max_abs_diff": 0.0,
+    "numeric_tolerance_pass": true,
+    "bitwise_equal": true
+  },
+  "barra_invalid:restart": {
+    "outputs": 18,
+    "keys_equal": true,
+    "semantic_exact": true,
+    "masks_equal": true,
+    "max_abs_diff": 0.0,
+    "numeric_tolerance_pass": true,
+    "bitwise_equal": true
+  },
+  "barra_invalid:shuffled": {
+    "outputs": 18,
+    "keys_equal": true,
+    "semantic_exact": true,
+    "masks_equal": true,
+    "max_abs_diff": 0.0,
+    "numeric_tolerance_pass": true,
+    "bitwise_equal": true
+  },
+  "barra_invalid:statuses": [
+    "FALLBACK",
+    "FRESH",
+    "QUARANTINED",
+    "UNAVAILABLE"
+  ],
+  "note": "bitwise_equal is measured on the toy operator path only; it is not a strict production bitwise approval for Barra/Ridge kernels (O2)."
+}

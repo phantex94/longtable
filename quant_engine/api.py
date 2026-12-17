@@ -1,0 +1,17 @@
+"""Frozen public interface of the temporal/PIT/fallback/IO core (see README.md)."""
+from .alignment import gather, gather_map, sorted_unique_ids
+from .catalog import Catalog, DatasetRegistry, select_version
+from .planner import Dag, Planner, resolve_day, resolve_training_day, resolve_window
+from .records import (AlignedBlock, AlphaSpec, DayPlan, Operator, OperatorResult, PartitionRef, Reason, Receipt,
+                      Refusal, SourceNeed, SourceSpec, Status, TrainingNeed)
+from .runtime import Engine, load_aligned_day, output_frame, run_operator, run_use_day, validate_and_commit
+from .storage import OutputStore, frames_identical, read_partition
+from .temporal import Calendar, parse_time
+
+__all__ = [
+    "AlignedBlock", "AlphaSpec", "Calendar", "Catalog", "Dag", "DatasetRegistry", "DayPlan", "Engine", "Operator",
+    "OperatorResult", "OutputStore", "PartitionRef", "Planner", "Reason", "Receipt", "Refusal", "SourceNeed",
+    "SourceSpec", "Status", "TrainingNeed", "frames_identical", "gather", "gather_map", "load_aligned_day",
+    "output_frame", "parse_time", "read_partition", "resolve_day", "resolve_training_day", "resolve_window",
+    "run_operator", "run_use_day", "select_version", "sorted_unique_ids", "validate_and_commit",
+]
