@@ -143,6 +143,7 @@ class RunPart:
     shard_days: int
     scheduler: str
     seed: int
+    block_days: int | None = None
 
 
 @dataclass(frozen=True)
@@ -161,12 +162,14 @@ class PipelineConfig:
 
 
 def _run(raw, where, src) -> RunPart:
-    r = take(raw, ("mode", "workers", "shard_days", "scheduler", "seed"), where, src)
+    r = take(raw, ("mode", "workers", "shard_days", "scheduler", "seed"), where, src, optional=("block_days",))
+    bd = None if r.get("block_days") is None else typed(r["block_days"], int, where + "block_days", src, low=1)
     return RunPart(typed(r["mode"], str, where + "mode", src, choices=RUN_MODES),
                    typed(r["workers"], int, where + "workers", src, low=1),
                    typed(r["shard_days"], int, where + "shard_days", src, low=1),
                    typed(r["scheduler"], str, where + "scheduler", src, choices=SCHEDULERS),
-                   typed(r["seed"], int, where + "seed", src))
+                   typed(r["seed"], int, where + "seed", src),
+                   block_days=bd)
 
 
 def _barra_part(raw, where, src) -> BarraPart:

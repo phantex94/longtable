@@ -523,7 +523,7 @@ class RidgeLab:
                 staged_meta.append((idx, out))
                 results[idx] = out
             if staged:
-                committed = store.commit_batch(staged, fsync_files=False)
+                committed = store.commit_batch(staged)
                 for (_, out), rec in zip(staged_meta, committed):
                     if out.contribution is not None:
                         self._contributions[(str(store.root), rec.key, rec.commit_seq)] = out.contribution
@@ -785,7 +785,7 @@ class RidgeLab:
 
     def _fit_through(self, eng, s, anchor, d):
         done = self._fit_done.get((s.name, anchor))
-        if done is not None:
+        if done is not None and d >= date.fromisoformat(done["attempt_day"]):
             return done
         snap = eng.catalog.snapshot
         last = None
@@ -855,12 +855,15 @@ def _preload_alpha_frames(eng: Engine, names: tuple[str, ...], days: Sequence[da
     if not uniq_days:
         return
     snap = eng.catalog.snapshot
+    eng.store._refresh()
+    eng.store.preload_keys([f"alpha:{n}:{d.isoformat()}:{snap}" for n in names for d in uniq_days
+                            if (n, d) not in eng._block_frames and (n, d) not in eng._frames])
     for name in names:
         items: list[tuple[date, str]] = []
         for d in uniq_days:
             if (name, d) in eng._block_frames or (name, d) in eng._frames:
                 continue
-            rec = eng.store.receipt(name, d.isoformat(), snap)
+            rec = eng.store._receipt_loaded(f"alpha:{name}:{d.isoformat()}:{snap}")
             if rec is None:
                 continue
             eng._check_receipt(name, d, rec)
@@ -889,35 +892,10 @@ def _preload_alpha_frames(eng: Engine, names: tuple[str, ...], days: Sequence[da
                     eng._block_frames[(name, d)] = pl.read_parquet(path_str)
 
 
-def _exec_l1_blocks(lab: RidgeLab, eng: Engine, blocks: Sequence[Sequence[date]], *,
-                    single_commit: bool = False) -> None:
-    """Execute L1 groups over date blocks with Polars preload and atomic commit_batch."""
+def _exec_l1_blocks(lab: RidgeLab, eng: Engine, blocks: Sequence[Sequence[date]]) -> None:
+    """Execute L1 groups one bounded date block at a time with Polars preload and atomic commit_batch."""
     from ..book import _retire_access
     groups = l1_groups(eng)
-    if single_commit:
-        all_days = [d for blk in blocks for d in blk]
-        if lab.read_mode != "independent" and len(all_days) > 1:
-            eng.prepare_block(all_days, groups)
-        staged_items = []
-        try:
-            for blk in blocks:
-                for d in blk:
-                    if lab.read_mode == "shared_day":
-                        eng.prepare_day(d)
-                    try:
-                        for g in groups:
-                            if lab.read_mode == "independent":
-                                _retire_access(eng)
-                            _, staged = eng.stage_group(g, d, fast=True, keep_block_frame=True)
-                            if staged is not None:
-                                staged_items.append(staged)
-                    finally:
-                        eng.release_day(d)
-            if staged_items:
-                eng.store.commit_batch(staged_items, fsync_files=False)
-        finally:
-            eng.release_block()
-        return
     for blk in blocks:
         if lab.read_mode != "independent" and len(blk) > 1:
             eng.prepare_block(blk, groups)
@@ -936,33 +914,14 @@ def _exec_l1_blocks(lab: RidgeLab, eng: Engine, blocks: Sequence[Sequence[date]]
                 finally:
                     eng.release_day(d)
             if staged_items:
-                eng.store.commit_batch(staged_items, fsync_files=False)
+                eng.store.commit_batch(staged_items)
         finally:
             eng.release_block()
 
 
-def _exec_infer_blocks(eng: Engine, blocks: Sequence[Sequence[date]], *, single_commit: bool = False) -> None:
-    """Execute L2/L3 groups over date blocks with Polars L1 preload and atomic commit_batch."""
+def _exec_infer_blocks(eng: Engine, blocks: Sequence[Sequence[date]]) -> None:
+    """Execute L2/L3 groups one bounded date block at a time with Polars L1 preload and atomic commit_batch."""
     upper = tuple(n for n in eng.dag.order if eng.dag[n].level != "L1")
-    if single_commit:
-        all_days = [d for blk in blocks for d in blk]
-        _preload_alpha_frames(eng, (L1_PV, L1_ALT), all_days)
-        staged_items = []
-        try:
-            for blk in blocks:
-                for d in blk:
-                    try:
-                        for name in upper:
-                            _, staged = eng.stage_group(name, d, fast=True, keep_block_frame=True)
-                            if staged is not None:
-                                staged_items.append(staged)
-                    finally:
-                        eng.release_day(d)
-            if staged_items:
-                eng.store.commit_batch(staged_items, fsync_files=False)
-        finally:
-            eng.release_block()
-        return
     for blk in blocks:
         _preload_alpha_frames(eng, (L1_PV, L1_ALT), blk)
         staged_items = []
@@ -976,7 +935,7 @@ def _exec_infer_blocks(eng: Engine, blocks: Sequence[Sequence[date]], *, single_
                 finally:
                     eng.release_day(d)
             if staged_items:
-                eng.store.commit_batch(staged_items, fsync_files=False)
+                eng.store.commit_batch(staged_items)
         finally:
             eng.release_block()
 
@@ -984,7 +943,7 @@ def _exec_infer_blocks(eng: Engine, blocks: Sequence[Sequence[date]], *, single_
 def run_l1(lab: RidgeLab, days, *, block_days: int | None = None, _catalog_lines=None,
            _catalog_integrity=None) -> dict:
     eng = lab.engine(_catalog_lines=_catalog_lines, _catalog_integrity=_catalog_integrity)
-    _exec_l1_blocks(lab, eng, partition_blocks(days, block_days), single_commit=False)
+    _exec_l1_blocks(lab, eng, partition_blocks(days, block_days))
     return io_counts(eng)
 
 
@@ -1007,15 +966,16 @@ def run_fits(lab: RidgeLab, days, *, _catalog_lines=None, _catalog_integrity=Non
 def run_infer(lab: RidgeLab, days, *, block_days: int | None = None, _catalog_lines=None,
               _catalog_integrity=None) -> dict:
     eng = lab.engine(_catalog_lines=_catalog_lines, _catalog_integrity=_catalog_integrity)
-    _exec_infer_blocks(eng, partition_blocks(days, block_days), single_commit=False)
+    _exec_infer_blocks(eng, partition_blocks(days, block_days))
     return {"book_reads": list(eng.book.reads), "raw_reads": list(eng.catalog.read_log), **io_counts(eng)}
 
 
-def run_full(lab: RidgeLab, days=None) -> dict:
+def run_full(lab: RidgeLab, days=None, *, block_days: int | None = None) -> dict:
     days = tuple(days or lab.use_days)
     cat = Catalog(lab.fixture, lab.registry, snapshot=lab.snapshot)
     kw = {"_catalog_lines": cat._lines, "_catalog_integrity": cat._integrity}
-    return {"l1": run_l1(lab, days, **kw), "fit": run_fits(lab, days, **kw), "infer": run_infer(lab, days, **kw)}
+    return {"l1": run_l1(lab, days, block_days=block_days, **kw), "fit": run_fits(lab, days, **kw),
+            "infer": run_infer(lab, days, block_days=block_days, **kw)}
 
 
 def run_incremental(lab: RidgeLab, days=None) -> None:
@@ -1026,7 +986,10 @@ def run_incremental(lab: RidgeLab, days=None) -> None:
     upper = tuple(n for n in eng.dag.order if eng.dag[n].level != "L1")
     for d in tuple(days or lab.use_days):
         anchor = lab.schedule.anchor_for(d)
-        needs_fit = anchor is not None and any((s.name, anchor) not in lab._fit_done for s in lab.series)
+        needs_fit = anchor is not None and any(
+            (done := lab._fit_done.get((s.name, anchor))) is None or d < date.fromisoformat(done["attempt_day"])
+            for s in lab.series
+        )
         if needs_fit:
             run_groups(eng, l1, d, read_mode=lab.read_mode, release=False)
             for s in lab.series:
@@ -1048,7 +1011,7 @@ def run_incremental(lab: RidgeLab, days=None) -> None:
                     if staged is not None:
                         staged_items.append(staged)
                 if staged_items:
-                    eng.store.commit_batch(staged_items, fsync_files=False)
+                    eng.store.commit_batch(staged_items)
             finally:
                 eng.release_day(d)
 
@@ -1067,7 +1030,7 @@ def run_upper(eng: Engine, d: date) -> dict:
                 staged_names.append(name)
                 staged_items.append(staged)
         if staged_items:
-            for name, rec in zip(staged_names, eng.store.commit_batch(staged_items, fsync_files=False)):
+            for name, rec in zip(staged_names, eng.store.commit_batch(staged_items)):
                 out[name] = rec
     finally:
         eng.release_day(d)
@@ -1082,13 +1045,13 @@ def _blocks(days, size, seed):
 
 def _run_worker_blocks(lab: RidgeLab, lane: str, block_list: list[tuple[date, ...]], _catalog_lines=None,
                        _catalog_integrity=None, _resolved_fits=None):
-    """Run one worker's assigned shuffled blocks sequentially on one Engine (warm ring + block commit_batch)."""
+    """Run one worker's assigned shuffled blocks sequentially on one Engine, committing and releasing per block."""
     eng = lab.engine(_catalog_lines=_catalog_lines, _catalog_integrity=_catalog_integrity,
                      _resolved_fits=_resolved_fits)
     if lane == "l1":
-        _exec_l1_blocks(lab, eng, block_list, single_commit=True)
+        _exec_l1_blocks(lab, eng, block_list)
         return io_counts(eng)
-    _exec_infer_blocks(eng, block_list, single_commit=True)
+    _exec_infer_blocks(eng, block_list)
     return {"book_reads": list(eng.book.reads), "raw_reads": list(eng.catalog.read_log), **io_counts(eng)}
 
 
@@ -1130,14 +1093,15 @@ def _thread_task(lane: str, lab: RidgeLab, catalog_lines, catalog_integrity, arg
 
 
 def run_sharded(lab: RidgeLab, days=None, *, workers: int = 4, shard_days: int = 3, seed: int = 0,
-                scheduler: str = "threads") -> dict:
+                scheduler: str = "threads", block_days: int | None = None) -> dict:
     """Dask date shards in random order: L1 and J_t prepare in parallel, fits in date order, infer in parallel."""
     import dask
     days = tuple(days or lab.use_days)
     blocks = _blocks(days, shard_days, seed)
+    exec_blocks = [sub for b in blocks for sub in partition_blocks(b, block_days)] if block_days is not None else blocks
     opts = {"scheduler": scheduler, "num_workers": workers}
-    n_groups = max(1, min(workers, len(blocks)))
-    worker_blocks = [blocks[i::n_groups] for i in range(n_groups) if blocks[i::n_groups]]
+    n_groups = max(1, min(workers, len(exec_blocks)))
+    worker_blocks = [exec_blocks[i::n_groups] for i in range(n_groups) if exec_blocks[i::n_groups]]
     spec = lab.spec()
     use_threads = scheduler == "threads"
     cat = Catalog(lab.fixture, lab.registry, snapshot=lab.snapshot) if use_threads else None
@@ -1214,12 +1178,12 @@ def run_pipeline(cfg) -> dict:
     started = time.perf_counter()
     detail = {}
     if cfg.run.mode == "full":
-        run_full(lab)
+        run_full(lab, block_days=cfg.run.block_days)
     elif cfg.run.mode == "incremental":
         run_incremental(lab)
     else:
         detail = run_sharded(lab, workers=cfg.run.workers, shard_days=cfg.run.shard_days, seed=cfg.run.seed,
-                             scheduler=cfg.run.scheduler)
+                             scheduler=cfg.run.scheduler, block_days=cfg.run.block_days)
     store = OutputStore(lab.out / "alpha")
     counts: dict[str, int] = {}
     for r in store.receipts():

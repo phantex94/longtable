@@ -170,8 +170,12 @@ def _check_unique_keys(draft: Receipt, frame: pl.DataFrame) -> None:
 
 
 def _same_receipt(a: Receipt, b: Receipt) -> bool:
-    return (all(getattr(a, f) == getattr(b, f) for f in PROVENANCE_FIELDS)
-            and a.diagnostics == json.loads(json.dumps(b.diagnostics, default=str)))
+    if not all(getattr(a, f) == getattr(b, f) for f in PROVENANCE_FIELDS):
+        return False
+    if a.diagnostics == b.diagnostics:
+        return True
+    return (json.loads(json.dumps(a.diagnostics, default=str))
+            == json.loads(json.dumps(b.diagnostics, default=str)))
 
 
 class OutputStore:
@@ -189,7 +193,6 @@ class OutputStore:
         self._latest_idx: dict[str, int] = {}
         self._parsed: dict[int, Receipt] = {}
         self._parsed_bytes = 0
-        self._idx_synced_bytes = 0
         self._latest: dict[str, Receipt] = {}
         self._stat_sig: tuple[int, int, int] | None = None
         self._created_dirs: set[Path] = set()
@@ -212,7 +215,6 @@ class OutputStore:
         self._parsed.clear()
         self._latest.clear()
         self._parsed_bytes = 0
-        self._idx_synced_bytes = 0
         self._stat_sig = None
 
     def _try_load_idx(self, log_handle, log_size: int) -> bool:
@@ -240,7 +242,7 @@ class OutputStore:
             return False
         if not entries:
             return False
-        last_off, last_len, last_kind, last_key = entries[-1]
+        last_off, last_len, _, _ = entries[-1]
         if last_off + last_len > log_size:
             return False
         # Verify first and last entry directly against receipts.jsonl (no hashes, pure content check).
@@ -257,7 +259,6 @@ class OutputStore:
         self._entries = entries
         self._latest_idx = latest
         self._parsed_bytes = last_off + last_len
-        self._idx_synced_bytes = self._parsed_bytes
         return True
 
     def _materialize(self, idx: int, handle=None) -> Receipt:
@@ -513,21 +514,37 @@ class OutputStore:
             self.commit_count += len(results)
             return results  # type: ignore[return-value]
 
+    def _idx_tail_end(self) -> int | None:
+        """Read the last recorded end offset (off + len) from .receipts.idx in O(1) tail bytes."""
+        try:
+            with self._idx_path.open("rb") as handle:
+                size = handle.seek(0, os.SEEK_END)
+                if size == 0:
+                    return 0
+                start = max(0, size - 512)
+                handle.seek(start)
+                buf = handle.read(size - start)
+            if not buf.endswith(b"\n"):
+                return None
+            prev = buf.rfind(b"\n", 0, len(buf) - 1)
+            last_line = buf[prev + 1:-1] if prev >= 0 else buf[:-1]
+            parts = last_line.split(b"\t")
+            return int(parts[0]) + int(parts[1]) if len(parts) == 4 else None
+        except (OSError, ValueError):
+            return None
+
     def _update_idx(self, base_off: int, new_lines: list[str]) -> None:
-        """Keep the disposable .receipts.idx cache in sync under the writer lock."""
+        """Keep the disposable .receipts.idx cache in sync under the writer lock in O(1) bytes."""
         try:
             if base_off == 0:
                 self._idx_path.write_text("".join(new_lines), encoding="utf8")
-                self._idx_synced_bytes = self._parsed_bytes
-            elif self._idx_path.is_file() and self._idx_synced_bytes == base_off:
+            elif self._idx_path.is_file() and self._idx_tail_end() == base_off:
                 with self._idx_path.open("a", encoding="utf8") as handle:
                     handle.write("".join(new_lines))
-                self._idx_synced_bytes = self._parsed_bytes
             elif len(self._entries) >= 32:
                 tmp = self.root / f".receipts.idx.pid{os.getpid()}"
                 tmp.write_text("".join(f"{o}\t{l}\t{k}\t{key}\n" for o, l, k, key in self._entries), encoding="utf8")
                 os.replace(tmp, self._idx_path)
-                self._idx_synced_bytes = self._parsed_bytes
         except OSError:
             pass
 
@@ -578,7 +595,7 @@ class OutputStore:
                             operator_version="", model_ref=None, path=None, row_count=0, commit_seq=0,
                             snapshot=snapshot, release_gate=[], kind=kind, diagnostics=diagnostics or {})
             staged.append(self.stage_fast(draft, frame))
-        return self.commit_batch(staged, fsync_files=False)
+        return self.commit_batch(staged)
 
     def visible_files(self) -> set[str]:
         return {r.path for r in self.receipts() if r.path}

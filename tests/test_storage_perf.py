@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
+import os
 from datetime import date
 from pathlib import Path
 
@@ -398,3 +400,237 @@ def test_ridge_block_full_vs_incremental_vs_sharded_bitwise_parity(mock_root, tm
     for other in (inc_lab, shd_lab):
         par = compare_stores(full_lab.out / "alpha", other.out / "alpha")
         assert par["semantic_exact"] and par["mask_exact"] and par["bitwise_equal"] and par["max_abs_diff"] == 0.0
+
+
+# ---------------------------------------------------------------- review fix regressions
+def test_known_ns_rejects_decimal_comma_timestamp():
+    """Uniform ISO parser must reject decimal comma (matching Polars TIME_FORMAT) and keep 1 ns precision."""
+    from datetime import datetime, timezone, timedelta
+    from quant_engine.temporal import known_ns, to_ns
+
+    cutoff = datetime(2020, 1, 7, 8, 30, 0, tzinfo=timezone(timedelta(hours=8)))
+    # Decimal comma must be refused, never truncated to cutoff.
+    comma = pl.Series("available_time", ["2020-01-07T08:30:00,000000001+08:00"] * 2)
+    with pytest.raises(Refusal) as exc:
+        known_ns(comma, "test")
+    assert exc.value.reason == Reason.INVALID_INPUT
+
+    # Decimal point preserves exact +1 ns (strictly after cutoff).
+    dot = pl.Series("available_time", ["2020-01-07T08:30:00.000000001+08:00"] * 2)
+    ns = known_ns(dot, "test")
+    assert int(ns[0]) == to_ns(cutoff) + 1
+    assert not (ns <= to_ns(cutoff)).any()
+
+
+def test_ridge_sharded_respects_shard_and_block_bounds(mock_root, tmp_path, monkeypatch):
+    """Ridge Dask workers preload, stage and commit per bounded shard/block rather than flattening all shards."""
+    cfg = load_config("configs/ridge/tiny.yaml")
+    src = mock_root("ridge", "base")
+    lab = RidgeLab(src, tmp_path / "shd", cfg.profile, cfg.series)
+
+    preload_lens: list[int] = []
+    alpha_batch_lens: list[int] = []
+    orig_prep = Engine.prepare_block
+    orig_commit_batch = OutputStore.commit_batch
+
+    def spy_prep(self, days, names=None):
+        preload_lens.append(len(days))
+        return orig_prep(self, days, names)
+
+    def spy_commit(self, staged_list, *, fsync_files=False):
+        if self.root.name == "alpha" and staged_list:
+            alpha_batch_lens.append(len(staged_list))
+        return orig_commit_batch(self, staged_list, fsync_files=fsync_files)
+
+    monkeypatch.setattr(Engine, "prepare_block", spy_prep)
+    monkeypatch.setattr(OutputStore, "commit_batch", spy_commit)
+
+    detail = run_sharded(lab, workers=2, shard_days=2, seed=7, scheduler="threads")
+    assert len(detail["blocks"]) == 8
+    assert len(preload_lens) == 8 and max(preload_lens) <= 2
+    # 2 days x 2 L1 groups = 4 outputs max; 2 days x 3 upper groups = 6 outputs max.
+    assert alpha_batch_lens and max(alpha_batch_lens) <= 6
+
+
+def test_alternating_writers_append_offset_index_without_full_rewrite(tmp_path, monkeypatch):
+    """Two alternating long-lived OutputStore writers append .receipts.idx in O(1) without full rewrites."""
+    root = tmp_path / "shared"
+    w1 = OutputStore(root)
+    w2 = OutputStore(root)
+    idx_rewrites = 0
+    orig_replace = os.replace
+
+    def spy_replace(src, dst):
+        nonlocal idx_rewrites
+        if Path(dst).name == ".receipts.idx":
+            idx_rewrites += 1
+        return orig_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy_replace)
+    for i in range(100):
+        w = w1 if i % 2 == 0 else w2
+        w.commit(w.stage(_draft(f"g{i:03d}", "2024-01-02"), _frame("2024-01-02", float(i))), fsync_files=False)
+    assert idx_rewrites == 0
+    assert len(OutputStore(root).receipts()) == 100
+
+
+def test_ridge_fit_day_cache_respects_requested_day(mock_root, tmp_path):
+    """Cached _fit_done must not return a future FIT attempt when fit_day is queried for an earlier BLOCKED day."""
+    from quant_engine.ridge.lab import ATTEMPT, BLOCKED, FIT
+    cfg = load_config("configs/ridge/tiny.yaml")
+    src = mock_root("ridge", "timing")
+    lab = RidgeLab(src, tmp_path / "out", cfg.profile, cfg.series)
+    run_full(lab)
+    eng = lab.engine()
+
+    # Find a (series, anchor) that was BLOCKED on an earlier day and FIT on a later day.
+    found = None
+    for s in lab.series:
+        atts = [r.diagnostics for r in lab.ridge_store.receipts(ATTEMPT) if r.output_group == s.name]
+        by_anchor: dict[str, list[dict]] = {}
+        for a in atts:
+            by_anchor.setdefault(a["anchor"], []).append(a)
+        for anchor, rows in by_anchor.items():
+            blocked = [r for r in rows if r["status"] == BLOCKED]
+            fit = [r for r in rows if r["status"] == FIT]
+            if blocked and fit:
+                found = (s, date.fromisoformat(blocked[0]["attempt_day"]), date.fromisoformat(fit[0]["attempt_day"]))
+                break
+        if found:
+            break
+    assert found is not None
+    s, early_day, fit_day_later = found
+    same_lab_early = lab.fit_day(eng, s, early_day)
+    fresh_lab = RidgeLab(src, tmp_path / "out", cfg.profile, cfg.series)
+    fresh_early = fresh_lab.fit_day(fresh_lab.engine(), s, early_day)
+    assert same_lab_early["status"] == BLOCKED == fresh_early["status"]
+    assert same_lab_early["attempt_day"] == early_day.isoformat()
+    assert lab.fit_day(eng, s, fit_day_later)["status"] == FIT
+
+
+def test_same_store_artifact_retry_with_tuple_diagnostics(tmp_path):
+    """Identical put_artifact retry with tuple diagnostics succeeds both in-process and after restart."""
+    store = OutputStore(tmp_path / "out")
+    df = pl.DataFrame({"x": [1.0, 2.0]})
+    diag = {"features": ("x",), "nested": {"pair": (1, 2)}}
+    r1 = store.put_artifact("ridge_test", "g", "2024-01-02", df, snapshot="snap", diagnostics=diag)
+    r2 = store.put_artifact("ridge_test", "g", "2024-01-02", df, snapshot="snap", diagnostics=diag)
+    r3 = OutputStore(tmp_path / "out").put_artifact("ridge_test", "g", "2024-01-02", df, snapshot="snap", diagnostics=diag)
+    assert r1.commit_seq == r2.commit_seq == r3.commit_seq == 1
+
+
+def test_day_frames_not_retained_across_standalone_run_or_ridge_fit(mock_root, tmp_path):
+    """Standalone Engine.run and on-demand Ridge fitting must not retain finished frames in _day_frames."""
+    from quant_engine.ridge.lab import L1_PV, run_fits
+    cfg = load_config("configs/ridge/tiny.yaml")
+    src = mock_root("ridge", "base")
+
+    # 1. Fitting from an empty store with one shared Engine leaves _day_frames and _block_frames empty.
+    lab = RidgeLab(src, tmp_path / "fit_only", cfg.profile, cfg.series)
+    eng = lab.engine()
+    run_fits(lab, lab.use_days, _eng=eng)
+    assert len(eng._day_frames) == 0 and len(eng._block_frames) == 0
+
+    # 2. Direct Engine.run across all timing days leaves _day_frames empty.
+    src_t = mock_root("ridge", "timing")
+    lab_t = RidgeLab(src_t, tmp_path / "direct", cfg.profile, cfg.series)
+    eng_t = lab_t.engine()
+    for d in lab_t.use_days:
+        eng_t.run(L1_PV, d)
+    assert len(eng_t._day_frames) == 0 and len(eng_t._block_frames) == 0
+
+
+def test_yaml_block_days_accepted_and_threaded(mock_root, tmp_path, monkeypatch):
+    """YAML validators for ridge, pipeline and barra accept run.block_days (and reject < 1) and thread it."""
+    import yaml
+    from quant_engine.barra.config import parse_config as parse_barra
+    from quant_engine.config import ConfigError as CoreConfigError, parse_pipeline
+    from quant_engine.ridge.config import ConfigError as RidgeConfigError, parse_config as parse_ridge
+    from quant_engine.ridge.lab import run_pipeline
+
+    # Ridge YAML
+    raw_r = yaml.safe_load(Path("configs/ridge/tiny.yaml").read_text())
+    raw_r["fixture"] = str(mock_root("ridge", "base"))
+    raw_r["out"] = str(tmp_path / "ridge_out")
+    raw_r["run"]["block_days"] = 2
+    cfg_r = parse_ridge(raw_r, Path("configs/ridge/tiny.yaml"))
+    assert cfg_r.run.block_days == 2
+    preload_lens: list[int] = []
+    orig_prep = Engine.prepare_block
+    monkeypatch.setattr(Engine, "prepare_block", lambda self, days, names=None: (preload_lens.append(len(days)), orig_prep(self, days, names))[1])
+    run_pipeline(cfg_r)
+    assert preload_lens and max(preload_lens) <= 2
+
+    raw_r["run"]["block_days"] = 0
+    with pytest.raises(RidgeConfigError):
+        parse_ridge(raw_r, Path("configs/ridge/tiny.yaml"))
+
+    # Pipeline YAML
+    raw_p = yaml.safe_load(Path("configs/pipeline/tiny.yaml").read_text())
+    raw_p["run"]["block_days"] = 5
+    cfg_p = parse_pipeline(raw_p, "configs/pipeline/tiny.yaml")
+    assert cfg_p.run.block_days == 5
+    raw_p["run"]["block_days"] = 0
+    with pytest.raises(CoreConfigError):
+        parse_pipeline(raw_p, "configs/pipeline/tiny.yaml")
+
+    # Barra YAML
+    raw_b = yaml.safe_load(Path("configs/barra/tiny.yaml").read_text())
+    raw_b["dask"]["block_days"] = 4
+    raw_b["run"]["block_days"] = 3
+    cfg_b = parse_barra(raw_b, "configs/barra/tiny.yaml")
+    assert cfg_b.dask.block_days == 4 and cfg_b.run.block_days == 3
+
+
+def test_block_scan_measures_projected_bytes_and_row_group_chunks(tmp_path):
+    """Block preload reports exact projected column chunks across row groups and projected bytes < file_bytes."""
+    import pyarrow.parquet as pq
+    days = trading_calendar(4, "2024-01-02")
+    w = Writer(tmp_path / "fx")
+    w.calendar(days)
+    w.family("f/wide", {"di_index": "d", "ii_index": "id", "di_shift_back_days": 0, "instrument_mapping": "identity"})
+    rng = np.random.default_rng(42)
+    ids = np.arange(1, 401, dtype=np.int64)
+    refs_meta = []
+    for d in days[:2]:
+        df = pl.DataFrame({
+            "d": [d] * ids.size, "id": ids, "available_time": [stamp(d)] * ids.size,
+            **{f"c{i}": rng.standard_normal(ids.size) for i in range(10)},
+        })
+        rel = f"f/wide/file_day={d.isoformat()}/part-r0.parquet"
+        path = tmp_path / "fx" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(df.to_arrow(), path, row_group_size=100)  # 4 row groups per file
+        assert pq.read_metadata(path).num_row_groups == 4
+        rec = {"dataset": "f/wide", "file_day": d.isoformat(), "revision_id": "r0", "path": rel,
+               "row_count": ids.size, "status": "committed", "available_time": stamp(d),
+               "snapshot_id": f"f/wide:{d.isoformat()}:r0"}
+        with (tmp_path / "fx" / "partitions.jsonl").open("a", encoding="utf8") as h:
+            h.write(json.dumps(rec) + "\n")
+        refs_meta.append(d)
+
+    reg = FamilyRegistry.load(tmp_path / "fx" / "families")
+    cat = Catalog(tmp_path / "fx", reg)
+    fam = reg["f/wide"]
+    refs = [cat.entries("f/wide", d)[0] for d in refs_meta]
+
+    # Project 1 data col (+ d, id, available_time = 4 cols) x 4 row groups x 2 files = 32 chunks.
+    acc4 = DataAccess(cat, reg)
+    acc4.preload_refs([(fam, r, ("c0",), "read") for r in refs])
+    # Project 2 data cols (+ d, id, available_time = 5 cols) x 4 row groups x 2 files = 40 chunks.
+    acc5 = DataAccess(cat, reg)
+    acc5.preload_refs([(fam, r, ("c0", "c1"), "read") for r in refs])
+
+    assert acc4.scan.column_chunks == 32
+    assert acc5.scan.column_chunks == 40
+    assert 0 < acc4.scan.bytes_read < acc5.scan.bytes_read < acc4.scan.file_bytes
+    assert acc4.scan.file_bytes == acc5.scan.file_bytes
+
+    # With key_filter matching only IDs in the first row group (1..100), 3 of 4 row groups per file are skipped.
+    acc_pruned = DataAccess(cat, reg)
+    acc_pruned.preload_refs([(fam, r, ("c0",), "read") for r in refs])
+    from quant_engine.access.scan import block_file_stats
+    bfs = block_file_stats(cat.path(refs[0]), ("d", "id", "available_time", "c0"),
+                           key_filter=("id", frozenset({1, 2, 3})))
+    assert bfs.row_groups_skipped == 3 and bfs.column_chunks == 4
+

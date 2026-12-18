@@ -405,8 +405,9 @@ class Engine:
             self.access.release_day(di)
 
     def release_block(self) -> None:
-        """Drop in-block cached frames after the block commits."""
+        """Drop in-block and per-day cached frames after the block commits."""
         self._block_frames.clear()
+        self._day_frames.clear()
 
     def materialize(self, name: str, day: date) -> pl.DataFrame | None:
         """FRESH output of (name, day): committed copy or the cached computation; None if not FRESH."""
@@ -419,11 +420,10 @@ class Engine:
         if (name, day) in self._block_frames:
             return self._block_frames[(name, day)]
         receipt = self.store.receipt(name, day.isoformat(), self.catalog.snapshot)
-        frame = self.store.read(receipt)
-        self._day_frames[(name, day)] = frame
-        return frame
+        return self.store.read(receipt)
 
-    def _prepare_output(self, name: str, di: date, *, keep_block_frame: bool = False) -> tuple[Receipt, pl.DataFrame | None]:
+    def _prepare_output(self, name: str, di: date, *, keep_day_frame: bool = False,
+                        keep_block_frame: bool = False) -> tuple[Receipt, pl.DataFrame | None]:
         """Decide, compute or carry one output group at DI and return (draft_receipt, frame)."""
         alpha = self.dag[name]
         plan = self.planner.resolve(name, di)
@@ -440,7 +440,8 @@ class Engine:
         if plan.status == Status.FRESH:
             frame = self._frames.pop((name, di), None)
             frame = self.compute(plan) if frame is None else frame
-            self._day_frames[(name, di)] = frame
+            if keep_day_frame:
+                self._day_frames[(name, di)] = frame
             if keep_block_frame:
                 self._block_frames[(name, di)] = frame
             draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate,
@@ -464,7 +465,7 @@ class Engine:
         if done is not None:
             self._check_receipt(name, di, done)
             return done, None
-        draft, frame = self._prepare_output(name, di, keep_block_frame=keep_block_frame)
+        draft, frame = self._prepare_output(name, di, keep_day_frame=True, keep_block_frame=keep_block_frame)
         if draft.status in (Status.FRESH, Status.FALLBACK) and frame is None:
             raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "missing"})
         if draft.status not in (Status.FRESH, Status.FALLBACK) and frame is not None:
@@ -532,7 +533,7 @@ def run_use_day(engine: Engine, di: date) -> dict[str, Receipt]:
                 staged_names.append(name)
                 staged_items.append(staged)
         if staged_items:
-            committed = engine.store.commit_batch(staged_items, fsync_files=False)
+            committed = engine.store.commit_batch(staged_items)
             for name, rec in zip(staged_names, committed):
                 out[name] = rec
     finally:

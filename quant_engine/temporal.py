@@ -31,8 +31,8 @@ def to_ns(moment: datetime) -> int:
 @functools.lru_cache(maxsize=4096)
 def _parse_single_iso_ns(text: str) -> int:
     """Parse one offset-aware ISO-8601 string to int64 UTC nanoseconds without truncating or overflowing."""
-    if "T" not in text:
-        raise ValueError("expected ISO-8601 T separator")
+    if "T" not in text or "," in text:
+        raise ValueError("expected ISO-8601 T separator with dot fraction")
     if _SUB_NS_RE.search(text):
         raise ValueError("precision exceeds nanoseconds")
     m = _FRAC_RE.search(text)

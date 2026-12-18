@@ -1,7 +1,8 @@
 """Projected Parquet reads with row-group pruning and measured bytes (LT-003 §6, A07).
 
-pyarrow reads through a counting file object, so bytes_read is what was really
-read from disk (footer + selected column chunks), not an estimate.
+Single-file reads count raw disk bytes through a counting file object; block
+scans account exact footer plus projected compressed column-chunk bytes and
+row-group counts from each file's Parquet metadata.
 """
 from __future__ import annotations
 
@@ -102,6 +103,40 @@ def read_projected(path: Path, columns: tuple[str, ...], *, snapshot_id: str, pu
     stats.add(snapshot_id, purpose, tuple(columns), nbytes, size, len(columns) * len(groups),
               pf.metadata.num_row_groups - len(groups), table.num_rows)
     return frame
+
+
+@dataclass(frozen=True)
+class BlockFileStats:
+    """Measured per-file I/O of a projected block scan from Parquet metadata."""
+    size: int
+    bytes_read: int
+    column_chunks: int
+    row_groups_skipped: int
+
+
+def block_file_stats(path: Path, columns: tuple[str, ...],
+                     key_filter: tuple[str, frozenset] | None = None) -> BlockFileStats:
+    """Measure exact footer + projected compressed column-chunk bytes and row-group counts."""
+    p = Path(path)
+    size = p.stat().st_size
+    with open(p, "rb") as handle:
+        meta = pq.read_metadata(handle)
+    num_rg = meta.num_row_groups
+    groups = list(range(num_rg))
+    if key_filter is not None:
+        groups = [g for g in groups if _keep_group(meta, g, key_filter[0], key_filter[1])]
+    skipped = num_rg - len(groups)
+    col_set = set(columns)
+    col_bytes = 0
+    for g in groups:
+        rg = meta.row_group(g)
+        for j in range(rg.num_columns):
+            col = rg.column(j)
+            if col.path_in_schema in col_set:
+                col_bytes += col.total_compressed_size
+    nbytes = min(size, meta.serialized_size + 12 + col_bytes)
+    return BlockFileStats(size=size, bytes_read=nbytes, column_chunks=len(columns) * len(groups),
+                          row_groups_skipped=skipped)
 
 
 def scan_block_parquet(

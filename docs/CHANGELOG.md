@@ -76,8 +76,10 @@ Edits here never change the business contract, acceptance thresholds or referenc
   The reference implementations and acceptance thresholds are unchanged.
 
 ## 2026-12-19 — LTQE-11 (Storage, Ring Retention & Block Preloading Performance)
-- Updated `quant_engine/README.md`, `quant_engine/access/README.md` and `quant_engine/ridge/README.md` for
-  O(1) incremental `receipts.jsonl` indexing (tail-only crash recovery, disposable `.receipts.idx` offset cache,
-  `commit_batch`), bounded `Planner` predecessor lookup and `Ring` / day-axis retention, and Polars
-  `scan_parquet` calendar-month / configurable block preloading with day-by-day PIT stepping.
+- Updated `quant_engine/README.md`, `quant_engine/access/README.md`, `quant_engine/barra/README.md` and
+  `quant_engine/ridge/README.md` for O(1) incremental `receipts.jsonl` indexing (tail-only crash recovery,
+  multi-writer O(1)-appended disposable `.receipts.idx` offset cache, single-lock `commit_batch` with one
+  log `fsync`), bounded `Planner` predecessor lookup and `Ring` / day-axis retention, Parquet metadata
+  chunk/byte accounting on block scans, and Polars `scan_parquet` calendar-month / YAML-configured
+  `block_days` preloading with day-by-day PIT stepping.
   Reason: LTQE-7 Major #2 & #3 and GitHub issue #1; no business contract, acceptance threshold or reference changed.

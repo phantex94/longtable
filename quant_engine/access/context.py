@@ -20,7 +20,7 @@ from ..segmented import SEGMENT_POS, is_segmented
 from ..temporal import known_ns as _known_ns, to_ns
 from .family import DataFamily, FamilyRegistry
 from .ring import Ring
-from .scan import ScanStats, read_projected, scan_block_parquet
+from .scan import ScanStats, block_file_stats, read_projected, scan_block_parquet
 from .series import AlignedSeries, Axis, align
 from .symbols import SymbolMaster
 
@@ -232,10 +232,15 @@ class DataAccess:
                                 raise
                     continue
                 self.stats.ms["scan"] += (time.perf_counter() - t0) * 1e3
+                stats_by_path: dict[Path, object] = {}
                 for (fam, ref, missing, purpose, _), p in zip(sub, paths):
                     frame = frames[str(p)]
-                    size = p.stat().st_size
-                    self.scan.add(ref.snapshot_id, purpose, proj, size, size, len(proj), 0, frame.height)
+                    bfs = stats_by_path.get(p)
+                    if bfs is None:
+                        bfs = block_file_stats(p, proj, key_filter=key_filter)
+                        stats_by_path[p] = bfs
+                    self.scan.add(ref.snapshot_id, purpose, proj, bfs.bytes_read, bfs.size,
+                                  bfs.column_chunks, bfs.row_groups_skipped, frame.height)
                     self.catalog.read_log.append((ref.snapshot_id, purpose))
                     self.raw.stats.misses += 1
                     try:

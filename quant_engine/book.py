@@ -91,7 +91,7 @@ def run_groups(eng: Engine, groups, day: date, *, read_mode: str = "shared_day",
                 staged_groups.append(g)
                 staged_items.append(staged)
         if staged_items:
-            for g, rec in zip(staged_groups, eng.store.commit_batch(staged_items, fsync_files=False)):
+            for g, rec in zip(staged_groups, eng.store.commit_batch(staged_items)):
                 statuses[g] = rec.status.value
     finally:
         if release:
@@ -232,7 +232,7 @@ def _block_task(book: Book, store: str, days: list[str], block_days: int | None 
                 finally:
                     eng.release_day(d)
             if staged_items:
-                for key, rec in zip(staged_keys, eng.store.commit_batch(staged_items, fsync_files=False)):
+                for key, rec in zip(staged_keys, eng.store.commit_batch(staged_items)):
                     statuses[key] = rec.status.value
         finally:
             eng.release_block()

@@ -303,7 +303,7 @@ def run_days(fixture_root: Path, store: Path, days: list[date], *, path: str, po
                     eng.release_day(d)
             if staged_items:
                 tc = time.perf_counter()
-                committed = eng.store.commit_batch(staged_items, fsync_files=False)
+                committed = eng.store.commit_batch(staged_items)
                 eng.stage_ms.append({"alpha": GROUP, "day": staged_days[-1], "stage": "commit",
                                      "commit_ms": (time.perf_counter() - tc) * 1e3})
                 for d_iso, rec in zip(staged_days, committed):
@@ -317,10 +317,11 @@ def run_days(fixture_root: Path, store: Path, days: list[date], *, path: str, po
                      len(eng.kernel_runs), reads, nbytes, peak_rss_mb(), runner.basis_builds)
 
 
-def run_block(fixture_root: str, store: str, days: list[str], path: str, policy: dict, shape: dict) -> dict:
+def run_block(fixture_root: str, store: str, days: list[str], path: str, policy: dict, shape: dict,
+              block_days: int | None = None) -> dict:
     """Dask task: one date block in a worker; returns only small summaries, never arrays."""
     res = run_days(Path(fixture_root), Path(store), [date.fromisoformat(d) for d in days], path=path,
-                   policy=Policy(**policy), shape=shape)
+                   policy=Policy(**policy), shape=shape, block_days=block_days)
     counts = {}
     for rep in res.reports.values():
         for k, v in rep.counts.items():
@@ -345,12 +346,13 @@ def start_cluster(workers: int, threads: int):
 
 
 def run_dask(client, fixture_root: Path, store: Path, *, shard_days: int, policy: Policy, shape: dict,
-             path: str = "B3") -> tuple[float, list[dict]]:
+             path: str = "B3", block_days: int | None = None) -> tuple[float, list[dict]]:
     """B4: date blocks of `shard_days` sessions as independent tasks; returns wall ms and block summaries."""
     days = [d.isoformat() for d in use_days(fixture_root)]
     blocks = [days[i:i + shard_days] for i in range(0, len(days), shard_days)]
     t0 = time.perf_counter()
-    futures = [client.submit(run_block, str(fixture_root), str(store), b, path, asdict(policy), shape, pure=False)
+    futures = [client.submit(run_block, str(fixture_root), str(store), b, path, asdict(policy), shape,
+                             block_days, pure=False)
                for b in blocks]
     out = client.gather(futures)
     wall = (time.perf_counter() - t0) * 1e3
@@ -543,7 +545,8 @@ def benchmark(config: BarraConfig) -> tuple[list[dict], dict]:
                 for kind, i in runs:
                     store = stores / f"dask-{config.profile}-w{workers}-s{shard}-{kind}{i}"
                     shutil.rmtree(store, ignore_errors=True)
-                    wall, blocks = run_dask(client, fx, store, shard_days=shard, policy=config.policy, shape=shape)
+                    wall, blocks = run_dask(client, fx, store, shard_days=shard, policy=config.policy, shape=shape,
+                                            block_days=config.dask.block_days)
                     par = compare_stores(store, reference)
                     if kind == "timed" and i == 1:
                         parity[f"dask_w{workers}_s{shard}"] = par
@@ -682,7 +685,8 @@ def residualize(config: BarraConfig) -> dict:
         raise ValueError(f"{config.source}: 'run' block required for barra residualize/dump")
     variant = next(v for v in config.variants if v.name == config.run.variant)
     fx = fixture(config, variant)
-    res = run_days(fx, config.run.store, use_days(fx), path=config.run.path, policy=config.policy, shape=config.shape)
+    res = run_days(fx, config.run.store, use_days(fx), path=config.run.path, policy=config.policy,
+                   shape=config.shape, block_days=config.run.block_days)
     counts: dict[str, int] = {}
     for rec in res.receipts.values():
         counts[rec.status.value] = counts.get(rec.status.value, 0) + 1

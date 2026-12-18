@@ -42,6 +42,7 @@ class DaskSpec:
     workers: tuple[int, ...]
     shard_days: tuple[int, ...]
     threads_per_worker: int
+    block_days: int | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class RunSpec:
     path: str
     store: Path
     dump: Path
+    block_days: int | None = None
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,8 @@ def parse_config(raw: dict, src: str = "<dict>") -> BarraConfig:
     if len(set(names)) != len(names):
         raise ConfigError(f"{src}: 'evaluation.variants' names must be unique, got {names}")
     tm = _take(top["timing"], ("paths", "warmup_runs", "repetitions"), "timing.", src)
-    dk = _take(top["dask"], ("workers", "shard_days", "threads_per_worker"), "dask.", src)
+    dk = _take(top["dask"], ("workers", "shard_days", "threads_per_worker"), "dask.", src, optional=("block_days",))
+    dk_bd = None if dk.get("block_days") is None else _typed(dk["block_days"], int, "dask.block_days", src, low=1)
     pol_keys = tuple(f.name for f in fields(Policy))
     pol = _take(top["policy"], pol_keys, "policy.", src)
     policy = Policy(**{k: _typed(pol[k], type(getattr(Policy(), k)), f"policy.{k}", src) for k in pol_keys})
@@ -114,7 +117,8 @@ def parse_config(raw: dict, src: str = "<dict>") -> BarraConfig:
                           _typed(tm["repetitions"], int, "timing.repetitions", src, low=1)),
         dask=DaskSpec(_list(dk["workers"], int, "dask.workers", src, low=1),
                       _list(dk["shard_days"], int, "dask.shard_days", src, low=1),
-                      _typed(dk["threads_per_worker"], int, "dask.threads_per_worker", src, low=1)),
+                      _typed(dk["threads_per_worker"], int, "dask.threads_per_worker", src, low=1),
+                      block_days=dk_bd),
         policy=policy, run=_run(top.get("run"), names, src),
         days=_typed(top["days"], int, "days", src, low=2) if top.get("days") is not None else None,
         reference_every=_typed(top.get("reference_every", 0), int, "reference_every", src, low=0))
@@ -123,10 +127,11 @@ def parse_config(raw: dict, src: str = "<dict>") -> BarraConfig:
 def _run(raw, variants: list[str], src: str) -> RunSpec | None:
     if raw is None:
         return None
-    r = _take(raw, ("variant", "path", "store", "dump"), "run.", src)
+    r = _take(raw, ("variant", "path", "store", "dump"), "run.", src, optional=("block_days",))
+    bd = None if r.get("block_days") is None else _typed(r["block_days"], int, "run.block_days", src, low=1)
     return RunSpec(_typed(r["variant"], str, "run.variant", src, choices=tuple(variants)),
                    _typed(r["path"], str, "run.path", src, choices=ALL_PATHS), _path(r["store"], "run.store", src),
-                   _path(r["dump"], "run.dump", src))
+                   _path(r["dump"], "run.dump", src), block_days=bd)
 
 
 def load_config(path: str | Path) -> BarraConfig:
