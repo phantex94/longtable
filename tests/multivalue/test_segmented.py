@@ -9,7 +9,7 @@ import pytest
 
 from quant_engine.access import FamilyError, parse_family
 from quant_engine.api import Refusal
-from quant_engine.multivalue.alphas import trimmed_mean
+from quant_engine.operators.multivalue.alphas import trimmed_mean
 from quant_engine.segmented import SegmentedBlock, aggregate
 
 from . import oracle

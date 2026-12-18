@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from quant_engine.ridge import RidgeLab, load_config, run_full
+from quant_engine.models.ridge import RidgeLab, load_config, run_full
 
 from ..fixtures import generate
 
@@ -22,7 +22,7 @@ WORKERS = int(os.environ.get("QE_RIDGE_WORKERS", "0"))   # large profile: new pi
 
 def full(lab) -> None:
     """A whole pipeline for a test's own lab: run_full, or at large scale Dask processes (R11 proves them equal)."""
-    from quant_engine.ridge.lab import run_sharded
+    from quant_engine.models.ridge.lab import run_sharded
     if WORKERS:
         run_sharded(lab, workers=WORKERS, shard_days=60, scheduler="processes")
     else:

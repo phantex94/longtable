@@ -12,6 +12,7 @@
 
 | 文件 | 作用 |
 |---|---|
+| [docs/ARCHITECTURE_LAYERS.md](docs/ARCHITECTURE_LAYERS.md) | 引擎四层依赖、模型扩展接口与 AST 守卫 |
 | docs/LT-001_Architecture.md | 完整 17 节架构及 10 个 Building Blocks |
 | docs/LT-002_Temporal_Contract.md | 强制 DI shift / alpha_offset / 整体 fallback / L1 L2 L3 |
 | docs/LT-TC01_Barra_Residualization.md | Weighted SVD、NaN mask、补集 Gram、Shared Map、Batch GEMM |

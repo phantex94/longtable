@@ -10,7 +10,7 @@ import dask
 import numpy as np
 import pytest
 
-from quant_engine.access.parity import compare_store
+from quant_engine.eval.access.parity import compare_store
 from quant_engine.api import Reason, Status, run_use_day
 from reference.oracles import raw_daily_statistic, raw_wls_residual
 
@@ -137,9 +137,9 @@ def test_a12_ridge_sample_policy_decides_filled_rows(tmp_path):
     """RidgeLab J_t: 'observed' uses common observed rows; a declared include_filled + feature_fill adds the
     label rows whose committed L1 features are absent, filled with that value (TC02 raw oracle on both)."""
     from tests.fixtures import generate
-    from quant_engine.ridge import load_config
-    from quant_engine.ridge.config import ConfigError, parse_config
-    from quant_engine.ridge.lab import RidgeLab, run_l1
+    from quant_engine.models.ridge import load_config
+    from quant_engine.models.ridge.config import ConfigError, parse_config
+    from quant_engine.models.ridge.lab import RidgeLab, run_l1
     import yaml
     root_dir = Path(__file__).resolve().parents[2]
     root = generate(tmp_path / "ridge_tiny_base", "ridge", "base")
@@ -177,7 +177,7 @@ def test_a12_ridge_sample_policy_decides_filled_rows(tmp_path):
         for x in (x0, x1):
             j, n = raw_daily_statistic(x, y0, w0)
             ns.append(n)
-            from quant_engine.ridge.kernel import daily_gram
+            from quant_engine.models.ridge.kernel import daily_gram
             jj, nn, _ = daily_gram(x, y0, w0)
             np.testing.assert_allclose(jj, j, rtol=1e-12, atol=1e-10)
             assert nn == n

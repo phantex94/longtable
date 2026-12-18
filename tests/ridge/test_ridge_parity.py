@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 from quant_engine.api import OutputStore, frames_identical
-from quant_engine.ridge import canonical_reduce, daily_gram
-from quant_engine.ridge.lab import ATTEMPT, PIN, STATS, _contribution_from, run_fits, run_full, run_incremental, run_sharded
+from quant_engine.models.ridge import canonical_reduce, daily_gram
+from quant_engine.models.ridge.lab import ATTEMPT, PIN, STATS, _contribution_from, run_fits, run_full, run_incremental, run_sharded
 from quant_engine.storage import InjectedCrash
 
 from .conftest import PROFILE, make_lab, sample

@@ -1,6 +1,6 @@
 """TC04 L2 alpha: aggregates computed from the segmented L1 mv_active output."""
 from quant_engine.access import Alpha
-from quant_engine.multivalue.alphas import emit_aggregates
+from quant_engine.operators.multivalue.alphas import emit_aggregates
 
 
 class UpstreamAggregate(Alpha):

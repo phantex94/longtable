@@ -10,10 +10,10 @@ import polars as pl
 import pytest
 
 from mock.tc04 import FAMILY, apply_fault
-from quant_engine.access.parity import compare_store
+from quant_engine.eval.access.parity import compare_store
 from dataclasses import replace
 
-from quant_engine.multivalue.case import GROUPS
+from quant_engine.operators.multivalue.case import GROUPS
 
 from . import oracle
 from .helpers import frame_of, okw, records, run_all, strip

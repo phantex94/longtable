@@ -20,7 +20,8 @@ from pathlib import Path
 import numpy as np
 
 from . import chain
-from .barra.pipeline import blas_env, compare_stores, environment, peak_rss_mb
+from .utils.comparison import compare_stores
+from .utils.environment import blas_env, environment, peak_rss_mb
 from .book import STAGES, backfill as book_backfill, daily_update, update_dask
 from .config import DEFAULT_MODE, ROOT, BarraPart, BenchmarkConfig, Layout, PipelineConfig, RunPart
 
@@ -439,7 +440,7 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict:
     write_csv(out / "daily_summary.csv", summary, summary[0].keys() if summary else ["empty"])
     write_csv(out / "backfill_scaling.csv", backfill_rows, BACKFILL_FIELDS)
     (out / "parity.json").write_text(json.dumps(parity, indent=2))
-    from .acceptance import _git_revision
+    from .utils.environment import _git_revision
     par_ok, bit_ok = parity_ok(parity), bitwise_ok(parity)
     result = {"config": cfg.source, "config_text": cfg.text, "git_revision": _git_revision(),
               "profile": cfg.profile, "started": started.isoformat(),

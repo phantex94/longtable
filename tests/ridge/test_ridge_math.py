@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from quant_engine.api import Refusal, Status
-from quant_engine.ridge import Contribution, WindowState, canonical_reduce, daily_gram, predict, solve_ridge, split
+from quant_engine.models.ridge import Contribution, WindowState, canonical_reduce, daily_gram, predict, solve_ridge, split
 
 from .helpers import attempts, checkpoints, ckpt_n_used, oracle_of
 from .oracle import ORACLES

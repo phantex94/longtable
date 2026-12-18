@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 
 from .api import Calendar, OutputStore, Status, frames_identical, parse_time
-from .barra.pipeline import compare_stores
+from .utils.comparison import compare_stores
 from .config import PipelineConfig
 from . import chain
 
@@ -100,7 +100,7 @@ def chain_evidence(cfg: PipelineConfig, out: Path) -> dict:
     """Base fixture: full / incremental / sharded parity + same planner + ridge unchanged; timing: faults."""
     out.mkdir(parents=True, exist_ok=True)
     chain.build_fixture(cfg)
-    from .acceptance import _git_revision
+    from .utils.environment import _git_revision
     result = {"config": cfg.source, "git_revision": _git_revision(), "fixture": chain.fixture_name(cfg), "timings_ms": {}}
     runs = {}
     for mode in ("full", "incremental", "sharded"):
@@ -110,7 +110,7 @@ def chain_evidence(cfg: PipelineConfig, out: Path) -> dict:
     result["same_planner"] = same_planner(runs["full"])
     result["status_counts"] = chain.status_counts(runs["full"])
     if cfg.ridge is not None:
-        from .ridge.lab import RidgeLab, run_full
+        from .models.ridge.lab import RidgeLab, run_full
         rc = chain._ridge_cfg(cfg)
         part = cfg.work_dir / "fixtures" / chain.PARTS / f"{chain.fixture_name(cfg)}-ridge"
         ridge_out = cfg.work_dir / "evidence" / "ridge-only"

@@ -8,7 +8,7 @@ from pathlib import Path
 import polars as pl
 
 from quant_engine.api import run_use_day
-from quant_engine.multivalue.case import CaseParams, case_engine
+from quant_engine.operators.multivalue.case import CaseParams, case_engine
 
 from . import oracle
 

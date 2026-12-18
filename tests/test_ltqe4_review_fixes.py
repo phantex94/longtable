@@ -12,11 +12,11 @@ from unittest.mock import patch
 import pytest
 
 from quant_engine import acceptance, benchmark, cli, config, owned, report, scale
-from quant_engine.access import acceptance as access_acc
-from quant_engine.access.bench import load_config as load_grid
-from quant_engine.barra import pipeline as barra_pipeline
-from quant_engine.ridge import acceptance as ridge_acc
-from quant_engine.ridge import sweep as ridge_sweep
+from quant_engine.eval.access import acceptance as access_acc
+from quant_engine.eval.access.bench import load_config as load_grid
+from quant_engine.eval.barra import pipeline as barra_pipeline
+from quant_engine.eval.ridge import acceptance as ridge_acc
+from quant_engine.eval.ridge import sweep as ridge_sweep
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -179,8 +179,8 @@ def test_c18_access_failed_parity_overwrites_stale_and_checks_revisions(tmp_path
     side_effects = [SimpleNamespace(stdout="", stderr="", returncode=rc) for rc in (0, 1, 0)]
     with patch.object(access_acc.subprocess, "run", side_effect=side_effects) as cmd, \
          patch("builtins.print"), \
-         patch("quant_engine.acceptance._git_revision", return_value="newrev123456"), \
-         patch("quant_engine.acceptance._environment", return_value={}):
+         patch("quant_engine.utils.environment._git_revision", return_value="newrev123456"), \
+         patch("quant_engine.utils.environment._environment", return_value={}):
         rc = access_acc.main("tiny", tmp_path, grid=ROOT / "configs/access/grid_smoke.yaml", base_rev="newbase12345")
     assert rc == 1
     a12 = next(r for r in access_acc.evidence_rows(tmp_path, None) if r["test_id"] == "A12")
@@ -316,7 +316,7 @@ def test_c21_memory_figures_separate_driver_child_worker_and_aggregate(tmp_path)
     # Barra Dask timing row separates worker peak, driver peak and simultaneous aggregate
     bcfg = barra_pipeline.load_config(ROOT / "configs" / "barra" / "tiny.yaml") if hasattr(barra_pipeline, "load_config") else None
     if bcfg is None:
-        from quant_engine.barra.config import load_config as load_barra
+        from quant_engine.operators.barra.config import load_config as load_barra
         bcfg = load_barra(ROOT / "configs" / "barra" / "tiny.yaml")
     brow = barra_pipeline._timing_row(
         bcfg, path="B4", mode="dask", repeat="timed1", workers=2, shard_days=4, cold_warm="warm",

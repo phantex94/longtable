@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from quant_engine.access.parity import compare_store
-from quant_engine.multivalue import pipeline
-from quant_engine.multivalue.config import ConfigError, load_config
+from quant_engine.eval.access.parity import compare_store
+from quant_engine.eval.multivalue import pipeline
+from quant_engine.operators.multivalue.config import ConfigError, load_config
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -64,7 +64,7 @@ def test_pipeline_run_modes_agree_and_daily_is_idempotent(tmp_path):
 
 def test_latency_rows_carry_stage_breakdown_and_cli_daily_runs(tmp_path):
     from quant_engine import cli
-    from quant_engine.multivalue.latency import run_latency
+    from quant_engine.eval.multivalue.latency import run_latency
     from quant_engine.book import STAGES
     path = _write(tmp_path, "lat", latency={"history_days": 2, "days": 1, "warmup_runs": 0, "repetitions": 2,
                                             "threads": 1, "fresh_process": True})

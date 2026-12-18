@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from quant_engine.barra import Policy
-from quant_engine.barra.pipeline import run_days, use_days
+from quant_engine.operators.barra import Policy
+from quant_engine.eval.barra.pipeline import run_days, use_days
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = os.environ.get("QE_BARRA_PROFILE", "tiny")

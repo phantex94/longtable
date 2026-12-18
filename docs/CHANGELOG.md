@@ -83,3 +83,10 @@ Edits here never change the business contract, acceptance thresholds or referenc
   chunk/byte accounting on block scans, and Polars `scan_parquet` calendar-month / YAML-configured
   `block_days` preloading with day-by-day PIT stepping.
   Reason: LTQE-7 Major #2 & #3 and GitHub issue #1; no business contract, acceptance threshold or reference changed.
+
+## 2026-12-19 — LTQE-12 (package boundaries)
+
+- Added [the layer guide](ARCHITECTURE_LAYERS.md) and updated the READMEs to show where to add
+  a model without duplicating the timing, exclusion and pin rules. Shared helpers now live in
+  `utils/`, training and inference in `lifecycle/`, implementations in `operators/` and `models/`,
+  and case harnesses in `eval/`. The Alpha clock, numerical policies and acceptance gates are unchanged.

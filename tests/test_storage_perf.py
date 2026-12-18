@@ -17,9 +17,9 @@ from quant_engine.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, Re
 from quant_engine.access.ring import Ring
 from quant_engine.api import (Calendar, Catalog, Dag, Engine, OutputStore, Reason, Receipt, Refusal, Status,
                               frames_identical, run_use_day)
-from quant_engine.barra.pipeline import compare_stores
+from quant_engine.eval.barra.pipeline import compare_stores
 from quant_engine.planner import Planner
-from quant_engine.ridge import RidgeLab, load_config, run_full, run_incremental, run_sharded
+from quant_engine.models.ridge import RidgeLab, load_config, run_full, run_incremental, run_sharded
 from quant_engine.runtime import partition_blocks
 from quant_engine.storage import InjectedCrash
 
@@ -476,7 +476,7 @@ def test_alternating_writers_append_offset_index_without_full_rewrite(tmp_path, 
 
 def test_ridge_fit_day_cache_respects_requested_day(mock_root, tmp_path):
     """Cached _fit_done must not return a future FIT attempt when fit_day is queried for an earlier BLOCKED day."""
-    from quant_engine.ridge.lab import ATTEMPT, BLOCKED, FIT
+    from quant_engine.models.ridge.lab import ATTEMPT, BLOCKED, FIT
     cfg = load_config("configs/ridge/tiny.yaml")
     src = mock_root("ridge", "timing")
     lab = RidgeLab(src, tmp_path / "out", cfg.profile, cfg.series)
@@ -521,7 +521,7 @@ def test_same_store_artifact_retry_with_tuple_diagnostics(tmp_path):
 
 def test_day_frames_not_retained_across_standalone_run_or_ridge_fit(mock_root, tmp_path):
     """Standalone Engine.run and on-demand Ridge fitting must not retain finished frames in _day_frames."""
-    from quant_engine.ridge.lab import L1_PV, run_fits
+    from quant_engine.models.ridge.lab import L1_PV, run_fits
     cfg = load_config("configs/ridge/tiny.yaml")
     src = mock_root("ridge", "base")
 
@@ -543,10 +543,10 @@ def test_day_frames_not_retained_across_standalone_run_or_ridge_fit(mock_root, t
 def test_yaml_block_days_accepted_and_threaded(mock_root, tmp_path, monkeypatch):
     """YAML validators for ridge, pipeline and barra accept run.block_days (and reject < 1) and thread it."""
     import yaml
-    from quant_engine.barra.config import parse_config as parse_barra
+    from quant_engine.operators.barra.config import parse_config as parse_barra
     from quant_engine.config import ConfigError as CoreConfigError, parse_pipeline
-    from quant_engine.ridge.config import ConfigError as RidgeConfigError, parse_config as parse_ridge
-    from quant_engine.ridge.lab import run_pipeline
+    from quant_engine.models.ridge.config import ConfigError as RidgeConfigError, parse_config as parse_ridge
+    from quant_engine.models.ridge.lab import run_pipeline
 
     # Ridge YAML
     raw_r = yaml.safe_load(Path("configs/ridge/tiny.yaml").read_text())
