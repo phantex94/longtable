@@ -11,9 +11,9 @@ import pytest
 
 from quant_engine.access import FamilyRegistry
 from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, Status
-from quant_engine.barra import BarraRunner, NoCache, barra_spec
-from quant_engine.barra.evaluate import evaluate_day
-from quant_engine.barra.pipeline import compare_stores, run_dask, start_cluster, use_days
+from quant_engine.operators.barra import BarraRunner, NoCache, barra_spec
+from quant_engine.eval.barra.evaluate import evaluate_day
+from quant_engine.eval.barra.pipeline import compare_stores, run_dask, start_cluster, use_days
 from quant_engine.storage import InjectedCrash
 
 from . import barra_helpers as bh

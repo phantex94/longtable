@@ -4,8 +4,8 @@ from __future__ import annotations
 import shutil
 
 from quant_engine import acceptance
-from quant_engine.access.acceptance import correctness_rows
-from quant_engine.access.parity import compare_runs, compare_store
+from quant_engine.eval.access.acceptance import correctness_rows
+from quant_engine.eval.access.parity import compare_runs, compare_store
 
 from .helpers import S5_DAYS, engine_for, example_spec, s5_fixture
 
@@ -60,7 +60,7 @@ def test_readme_example_is_constructible(tmp_path):
 
 
 def test_parity_fails_on_measured_value_difference(tmp_path):
-    from quant_engine.access.parity import summarize
+    from quant_engine.eval.access.parity import summarize
     fx = s5_fixture(tmp_path / "s5")
     for name, fill in (("before", 0), ("after", 1.0)):
         eng = engine_for(fx, tmp_path / name / "store", (example_spec(fx, fill=fill),))
@@ -81,8 +81,8 @@ def test_ridge_root_refuses_a_second_sample_policy(tmp_path):
     from pathlib import Path
     from tests.fixtures import generate
     from quant_engine.api import Refusal
-    from quant_engine.ridge.config import parse_config
-    from quant_engine.ridge.lab import lab_from_config, run_pipeline
+    from quant_engine.models.ridge.config import parse_config
+    from quant_engine.models.ridge.lab import lab_from_config, run_pipeline
     from .helpers import ROOT
     fx = generate(tmp_path / "ridge_tiny_base", "ridge", "base")
     raw = yaml.safe_load((ROOT / "configs" / "ridge" / "tiny.yaml").read_text())

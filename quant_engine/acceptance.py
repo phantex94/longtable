@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import argparse
 import csv
-import importlib.metadata
 import json
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -22,39 +20,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .owned import fresh, mark
+from .utils.environment import _environment, _git_revision
 
 ROOT = Path(__file__).resolve().parents[1]
 CASE = "Temporal"
 SUPPORTED_PROFILES = ("tiny",)
-PACKAGES = ("numpy", "polars", "pyarrow", "dask", "scipy", "pytest", "psutil", "threadpoolctl")
 DEFERRED: dict[str, str] = {}  # variants owned by another task and not yet built
 SCOPE_NOTE = ("Core variants use probe operators on tiny synthetic Parquet; bitwise is measured on the toy "
               "path only and is not a strict production approval (O2).")
-
-
-def _versions() -> dict[str, str | None]:
-    out = {}
-    for name in PACKAGES:
-        try:
-            out[name] = importlib.metadata.version(name)
-        except importlib.metadata.PackageNotFoundError:
-            out[name] = None
-    return out
-
-
-def _environment() -> dict:
-    import psutil
-    from threadpoolctl import threadpool_info
-    return {"os": platform.platform(), "python": platform.python_version(), "cpus": os.cpu_count(),
-            "ram_gb": round(psutil.virtual_memory().total / 2**30, 1),
-            "disk_free_gb": round(shutil.disk_usage(ROOT).free / 2**30, 1), "versions": _versions(),
-            "blas": [p.get("internal_api") for p in threadpool_info()], "threadpools": threadpool_info(),
-            "worker_threads": None}
-
-
-def _git_revision() -> str | None:
-    done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-    return done.stdout.strip() or None
 
 
 def _matrix_rows(case: str = CASE) -> list[dict]:
@@ -94,11 +67,35 @@ def _correctness(outcomes: list[dict], parity: dict, snapshot: str) -> list[dict
     return rows
 
 
+def _barra(profile, out, config, **options):
+    from .eval.barra.acceptance import main_barra
+    return main_barra(profile, config, out)
+
+
+def _ridge(profile, out, config, *, timings=True, **options):
+    from .eval.ridge.acceptance import main
+    return main(profile, out, timings=timings, config_path=config)
+
+
+def _access(profile, out, config, *, timings=True, base_rev=None):
+    from .eval.access.acceptance import main
+    return main(profile, out, timings=timings, grid=config, base_rev=base_rev)
+
+
+def _multivalue(profile, out, config, *, timings=True, **options):
+    from .eval.multivalue.acceptance import main
+    return main(config, timings=timings)
+
+
+SINGLE_CASES = {"barra": _barra, "ridge": _ridge, "access": _access}
+CASES = {**SINGLE_CASES, "multivalue": _multivalue}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", required=True)
     parser.add_argument("--out", type=Path, default=None)
-    parser.add_argument("--case", choices=("core", "barra", "ridge", "access"), default=None,
+    parser.add_argument("--case", choices=("core", *SINGLE_CASES), default=None,
                         help="one case only (default: every case of configs/acceptance/<profile>.yaml)")
     parser.add_argument("--config", type=Path, help="barra: YAML config (default configs/barra/<profile>.yaml); "
                                                      "access: scale grid YAML (default configs/access/grid.yaml)")
@@ -123,16 +120,8 @@ def main(argv: list[str] | None = None) -> int:
         summary = run_acceptance(cfg)
         print(json.dumps(summary, indent=2, default=str))
         return 0 if summary["all_pass"] else 1
-    if args.case == "access":
-        from .access.acceptance import main as access_main
-        return access_main(args.profile, args.out, timings=not args.no_timings, grid=args.config,
-                           base_rev=args.base_rev)
-    if args.case == "barra":
-        from .barra.acceptance import main_barra
-        return main_barra(args.profile, args.config, args.out)
-    if args.case == "ridge":
-        from .ridge.acceptance import main as ridge_main
-        return ridge_main(args.profile, args.out, timings=not args.no_timings, config_path=args.config)
+    if args.case != "core":
+        return CASES[args.case](args.profile, args.out, args.config, timings=not args.no_timings, base_rev=args.base_rev)
     args.out = args.out or ROOT / "results" / "core"
     if args.profile not in SUPPORTED_PROFILES:
         print(json.dumps({"refusal": "profile_not_implemented", "profile": args.profile,
@@ -203,35 +192,30 @@ def run_acceptance(cfg) -> dict:
     steps: list[dict] = []
     active_sources: set[tuple[str, str]] = set()
 
-    def step(name, fn, *a):
+    def step(name, fn, *a, **options):
         t0 = datetime.now(timezone.utc)
-        code = fn(*a)
+        code = fn(*a, **options)
         steps.append({"step": name, "exit_code": code, "started": t0.isoformat(),
                       "finished": datetime.now(timezone.utc).isoformat()})
     if cfg.core:
         step("core T-01..T-14 (tiny fixtures)", main,
              ["--case", "core", "--profile", "tiny", "--out", str(results / "core")])
         active_sources.add(("core", "tiny"))
-    if cfg.barra is not None:
-        from .barra.acceptance import main_barra
-        barra_out = (results / "barra" / cfg.profile) if custom_root else None
-        step(f"barra {cfg.profile}", main_barra, cfg.profile, cfg.barra, barra_out)
-        active_sources.add(("barra", cfg.profile))
-    if cfg.ridge is not None:
-        from .ridge.acceptance import main as ridge_main
-        ridge_out = results / "ridge" / cfg.profile
-        step(f"ridge {cfg.profile}", lambda: ridge_main(cfg.profile, ridge_out, timings=cfg.ridge_timings,
-                                                        config_path=cfg.ridge))
-        active_sources.add(("ridge", cfg.profile))
-    if cfg.access:
-        from .access.acceptance import main as access_main
-        step(f"access {cfg.profile}", lambda: access_main(cfg.profile, results / "access", timings=cfg.access_timings,
-                                                          grid=cfg.access_grid, base_rev=cfg.access_base_rev))
-        active_sources.add(("access", "tiny"))
-    if cfg.multivalue is not None:
-        from .multivalue.acceptance import main as multivalue_main
-        step(f"multivalue {cfg.profile}", multivalue_main, cfg.multivalue)
-        active_sources.add(("multivalue", cfg.profile))
+    for case, runner in CASES.items():
+        config = getattr(cfg, case)
+        if not config:
+            continue
+        out = results / case / cfg.profile
+        options = {}
+        if case == "barra" and not custom_root:
+            out = None
+        if case == "access":
+            out, config = results / case, cfg.access_grid
+            options = {"timings": cfg.access_timings, "base_rev": cfg.access_base_rev}
+        if case == "ridge":
+            options = {"timings": cfg.ridge_timings}
+        step(f"{case} {cfg.profile}", runner, cfg.profile, out, config, **options)
+        active_sources.add((case, "tiny" if case == "access" else cfg.profile))
     s4 = results / "s4" / cfg.profile
     if cfg.chain is not None:
         from .config import load
@@ -248,7 +232,7 @@ def run_acceptance(cfg) -> dict:
         active_sources.add(("s4", cfg.profile))
     if cfg.sweep is not None:
         from .config import load
-        from .ridge.sweep import run_sweep
+        from .eval.ridge.sweep import run_sweep
         sweep_cfg = load(cfg.sweep, "sweep")
         if custom_root:
             sweep_out = results / "ridge_sweep" / cfg.profile

@@ -12,9 +12,9 @@ import polars as pl
 import pytest
 
 from quant_engine.api import OutputStore, Reason, Refusal, Status, frames_identical
-from quant_engine.ridge import RidgeConfig, SeriesSpec
-from quant_engine.ridge.kernel import SOLVE_RESIDUAL_MAX
-from quant_engine.ridge.lab import (ATTEMPT, CHECKPOINT, L1_ALT, L1_PV, L3, MODEL, PIN, STATS, run_fits, run_full,
+from quant_engine.models.ridge import RidgeConfig, SeriesSpec
+from quant_engine.models.ridge.kernel import SOLVE_RESIDUAL_MAX
+from quant_engine.models.ridge.lab import (ATTEMPT, CHECKPOINT, L1_ALT, L1_PV, L3, MODEL, PIN, STATS, run_fits, run_full,
                                     run_infer, run_l1)
 
 from .. import fixtures as fx

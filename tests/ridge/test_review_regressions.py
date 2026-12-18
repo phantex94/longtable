@@ -6,8 +6,8 @@ import polars as pl
 import pytest
 
 from quant_engine.api import Reason, Refusal, Status, frames_identical
-from quant_engine.ridge import RidgeLab, SeriesSpec, daily_gram, load_config, run_full, run_sharded, solve_ridge
-from quant_engine.ridge.lab import BLOCK, BLOCKED, MODEL, STATS
+from quant_engine.models.ridge import RidgeLab, SeriesSpec, daily_gram, load_config, run_full, run_sharded, solve_ridge
+from quant_engine.models.ridge.lab import BLOCK, BLOCKED, MODEL, STATS
 from reference.oracles import raw_ridge
 
 from ..fixtures import copy_fixture, partition_path
@@ -145,7 +145,7 @@ def test_04_replay_refuses_changed_training_revision(lab):
 
 
 def test_02_retry_keeps_earliest_visible_cutoff_in_shards(lab, tmp_path):
-    from quant_engine.access.parity import compare_store
+    from quant_engine.eval.access.parity import compare_store
 
     anchor = lab.schedule.anchors[0]
     retry = lab.calendar.next_td(anchor)

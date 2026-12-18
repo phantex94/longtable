@@ -1,90 +1,15 @@
-"""YAML configs of the CLI commands: strict loaders that name the file and the dotted field on error.
-
-Case configs (configs/barra, configs/ridge) keep their own loaders; this module holds the
-shared validation helpers and the S4 configs: mock, pipeline (combined chain, daily,
-backfill), benchmark (daily-update latency, Dask scaling) and acceptance.
-"""
+"""YAML schemas for the combined chain, fixtures, benchmarks and acceptance."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
+from .utils.config import READ_MODES, ROOT, ConfigError, existing, lab, list_of, path_of, read_yaml, take, typed
 
-ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS = ("base", "timing", "invalid")
 RUN_MODES = ("full", "incremental", "sharded")
-READ_MODES = ("shared_day", "shared_rings", "independent")   # = quant_engine.book.READ_MODES
 DEFAULT_MODE = "shared_day"   # daily path of run_use_day; the benchmark's Dask / fresh-process runs use it
 SCHEDULERS = ("sync", "threads", "processes")
-
-
-class ConfigError(ValueError):
-    """Invalid config; the message names the file and the dotted field."""
-
-
-def take(raw: dict, keys: tuple[str, ...], where: str, src: str, optional: tuple[str, ...] = ()) -> dict:
-    """The mapping, refused on unknown or missing fields (optional ones may be absent)."""
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{src}: '{where or '<root>'}' must be a mapping, got {type(raw).__name__}")
-    unknown = sorted(set(raw) - set(keys) - set(optional))
-    missing = [k for k in keys if k not in raw]
-    if unknown:
-        raise ConfigError(f"{src}: unknown field(s) {', '.join(f'{where}{k}' for k in unknown)}")
-    if missing:
-        raise ConfigError(f"{src}: missing field(s) {', '.join(f'{where}{k}' for k in missing)}")
-    return raw
-
-
-def typed(value, kind, name: str, src: str, *, choices=None, low=None):
-    ok = isinstance(value, kind) and not (kind is int and isinstance(value, bool))
-    if kind is float and isinstance(value, int) and not isinstance(value, bool):
-        value, ok = float(value), True
-    if not ok:
-        raise ConfigError(f"{src}: '{name}' must be {kind.__name__}, got {value!r}")
-    if choices is not None and value not in choices:
-        raise ConfigError(f"{src}: '{name}' must be one of {list(choices)}, got {value!r}")
-    if low is not None and value < low:
-        raise ConfigError(f"{src}: '{name}' must be >= {low}, got {value!r}")
-    return value
-
-
-def list_of(value, kind, name, src, **kw) -> tuple:
-    if not isinstance(value, list) or not value:
-        raise ConfigError(f"{src}: '{name}' must be a non-empty list, got {value!r}")
-    return tuple(typed(v, kind, f"{name}[{i}]", src, **kw) for i, v in enumerate(value))
-
-
-def path_of(value, name, src) -> Path:
-    path = Path(typed(value, str, name, src))
-    return path if path.is_absolute() else ROOT / path
-
-
-def existing(value, name, src) -> Path:
-    path = path_of(value, name, src)
-    if not path.is_file():
-        raise ConfigError(f"{src}: '{name}' file not found: {path}")
-    return path
-
-
-def read_yaml(path: str | Path) -> tuple[dict, str]:
-    """(mapping, raw text) of one YAML file; the text is copied into run manifests."""
-    path = Path(path)
-    if not path.is_file():
-        raise ConfigError(f"{path}: config file not found")
-    text = path.read_text()
-    try:
-        raw = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"{path}: not valid YAML ({exc})") from exc
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{path}: top level must be a mapping")
-    return raw, text
-
-
-def lab() -> dict:
-    return json.loads((ROOT / "config" / "lab.json").read_text())
 
 
 # ----------------------------------------------------------------------------- mock
@@ -155,7 +80,7 @@ class PipelineConfig:
     work_dir: Path          # fixtures + stores (gitignored, rebuildable)
     days: int
     scenario: str
-    read_mode: str          # shared_day | shared_rings | independent (quant_engine/book.py READ_MODES; speed only)
+    read_mode: str          # shared_day | shared_rings | independent (utils.config.READ_MODES; speed only)
     barra: BarraPart | None
     ridge: Path | None      # configs/ridge/<profile>.yaml: profile and series of the Ridge part
     run: RunPart
@@ -174,7 +99,7 @@ def _run(raw, where, src) -> RunPart:
 
 def _barra_part(raw, where, src) -> BarraPart:
     b = take(raw, ("barra_profile", "datasets", "alphas_per_dataset", "path", "policy_from"), where, src)
-    from .barra.kernel import PATHS
+    from .operators.barra.kernel import PATHS
     return BarraPart(typed(b["barra_profile"], str, where + "barra_profile", src,
                            choices=tuple(lab()["barra"]["profiles"])),
                      typed(b["datasets"], int, where + "datasets", src, low=1),
@@ -253,7 +178,7 @@ def parse_benchmark(raw: dict, src: str, text: str = "") -> BenchmarkConfig:
                               typed(item["alphas_per_dataset"], int, w + "alphas_per_dataset", src, low=1)))
     dk = take(top["dask"], ("workers", "daily_tasks"), "dask.", src)
     bf = take(top["backfill"], ("days", "shard_days", "repetitions"), "backfill.", src)
-    from .barra.kernel import PATHS
+    from .operators.barra.kernel import PATHS
     sizes = {lay.datasets * lay.alphas_per_dataset for lay in layouts}
     if len(sizes) != 1:
         raise ConfigError(f"{src}: every entry of 'layouts' must hold the same number of alphas "
@@ -318,7 +243,7 @@ def parse_acceptance(raw: dict, src: str, text: str = "") -> AcceptanceConfig:
 # ----------------------------------------------------------------------------- ridge K sweep
 @dataclass(frozen=True)
 class SweepConfig:
-    """Ridge K sweep at the profile's N: single process vs Dask threads / processes per K (quant_engine/ridge/sweep.py)."""
+    """Ridge K sweep at the profile's N: single process vs Dask threads / processes per K (quant_engine/eval/ridge/sweep.py)."""
     source: str
     text: str
     profile: str                   # config/lab.json ridge profile (n, warmup, gap, refit rule, rolling L, lambda)

@@ -13,21 +13,20 @@ from datetime import date
 from pathlib import Path
 
 from .api import AlphaSpec, Calendar, Catalog, Dag, Engine, OutputStore, Status
-from .barra.basis import Policy
-from .barra.operator import BarraRunner, barra_spec
-from .barra.pipeline import cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
+from .operators.barra.basis import Policy
+from .operators.barra.operator import BarraRunner, barra_spec
 from .access import FamilyRegistry
 from .runtime import partition_blocks
 from .scale import FAMILIES, ScaleFixture
+from .utils.config import READ_MODES
+from .utils.environment import STAGES, cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
+from .utils.execution import _counts, _retire_access, _scan_opens, run_groups
 
-READ_MODES = ("shared_day", "shared_rings", "independent")
 READ_MODE_TEXT = {
     "shared_day": "Engine.prepare_day (one fused scan + one axis for the day) and the engine's shared access rings",
     "shared_rings": "the engine's shared access rings only (no day-level fused scan)",
     "independent": "a fresh access layer per group: every group reads and key-matches its own sources (baseline)",
 }
-STAGES = ("open", "prepare", "plan", "preflight", "read", "align", "kernel", "frame", "write", "verify", "commit", "fsync",
-          "receipt_index", "output_read")
 
 
 @dataclass(frozen=True)
@@ -67,40 +66,6 @@ def open_engine(book: Book, store: Path) -> tuple[Engine, BarraRunner, float]:
     return eng, runner, (time.perf_counter() - t0) * 1e3
 
 
-def run_groups(eng: Engine, groups, day: date, *, read_mode: str = "shared_day", release: bool = True) -> dict:
-    """Run the given groups at one use_day with atomic commit_batch; statuses and exclusive stage ms."""
-    if read_mode not in READ_MODES:
-        raise ValueError(f"read_mode {read_mode!r} not in {READ_MODES}")
-    before = eng.watch.snapshot()
-    calls, logged, scanned = dict(eng.watch.calls), len(eng.catalog.read_log), _scan_opens(eng)
-    commits_before = eng.store.commit_count
-    t0 = time.perf_counter()
-    if read_mode == "shared_day":
-        eng.prepare_day(day)
-    statuses = {}
-    staged_groups = []
-    staged_items = []
-    try:
-        for g in groups:
-            if read_mode == "independent":
-                _retire_access(eng)
-            existing, staged = eng.stage_group(g, day, fast=True)
-            if existing is not None:
-                statuses[g] = existing.status.value
-            elif staged is not None:
-                staged_groups.append(g)
-                staged_items.append(staged)
-        if staged_items:
-            for g, rec in zip(staged_groups, eng.store.commit_batch(staged_items)):
-                statuses[g] = rec.status.value
-    finally:
-        if release:
-            eng.release_day(day)
-    wall = (time.perf_counter() - t0) * 1e3
-    return {"wall_ms": wall, "stages": eng.watch.since(before), "statuses": statuses, "pid": os.getpid(),
-            **_counts(eng, calls, logged, scanned, commits_before)}
-
-
 def daily_update(book: Book, store: Path, day: date) -> dict:
     """Single-process daily update: open a fresh engine, run every group of `day` once."""
     t0 = time.perf_counter()
@@ -114,32 +79,6 @@ def daily_update(book: Book, store: Path, day: date) -> dict:
     out["worker_peak_rss_mb"] = rss_peak
     out["simultaneous_aggregate_rss_mb"] = current_rss_mb()
     return out
-
-
-def _retire_access(eng: Engine) -> None:
-    """Drop the engine's access layer (rings, maps, axes); its scan bytes stay counted."""
-    if eng.access is not None:
-        eng.retired_bytes = getattr(eng, "retired_bytes", 0) + eng.access.scan.bytes_read
-        eng.access = None
-
-
-def _scan_opens(eng: Engine) -> tuple[int, int]:
-    """(opens, bytes read) of the engine's data access layers so far (retired ones included)."""
-    retired = getattr(eng, "retired_bytes", 0)
-    return (eng.access.scan.opens, eng.access.scan.bytes_read + retired) if eng.access is not None else (0, retired)
-
-
-def _counts(eng: Engine, calls: dict, logged: int, scanned: tuple[int, int] = (0, 0),
-            commits_before: int = 0) -> dict:
-    """Partition opens by purpose (core and access-layer reads both log to the catalog), access bytes read,
-    commits and fsyncs since a mark."""
-    opens: dict[str, int] = {}
-    for _, purpose in eng.catalog.read_log[logged:]:
-        opens[purpose] = opens.get(purpose, 0) + 1
-    scan = _scan_opens(eng)
-    return {"opens": opens, "bytes_read": scan[1] - scanned[1],
-            "commits": eng.store.commit_count - commits_before,
-            "fsyncs": eng.watch.calls.get("fsync", 0) - calls.get("fsync", 0)}
 
 
 def _merge_opens(results: list[dict]) -> dict:

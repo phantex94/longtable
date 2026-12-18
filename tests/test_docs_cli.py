@@ -74,7 +74,7 @@ def test_documented_command_is_valid(where, text, capsys):
         assert cli.main([*args, "--dry-run"]) == 0, f"{where}: {text}: {capsys.readouterr().err}"
     elif argv[:2] == ["-m", "quant_engine.acceptance"]:
         acceptance.build_parser().parse_args(argv[2:])
-    elif argv[0] == "-m":   # developer module of a case (e.g. quant_engine.access.parity): must exist
+    elif argv[0] == "-m":   # developer module of a case (e.g. quant_engine.eval.access.parity): must exist
         assert importlib.util.find_spec(argv[1]) is not None, f"{where}: module {argv[1]} does not exist"
     elif argv[0] == "mock/generate.py":
         args = [a for a in argv[1:] if a != "--dry-run"]

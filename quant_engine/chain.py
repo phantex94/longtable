@@ -13,10 +13,11 @@ import sys
 import time
 from dataclasses import replace
 from datetime import date
+from functools import partial
 from pathlib import Path
 
 from .api import Calendar, OutputStore, Status
-from .barra.pipeline import current_rss_mb, peak_rss_mb
+from .utils.environment import current_rss_mb, peak_rss_mb
 from .book import Book, backfill as book_backfill, daily_update
 from .config import ROOT, ConfigError, PipelineConfig
 from .owned import clear, fresh, mark
@@ -44,12 +45,12 @@ def store_root(cfg: PipelineConfig) -> Path:
 
 
 def _policy(cfg: PipelineConfig):
-    from .barra.config import load_config
+    from .operators.barra.config import load_config
     return load_config(cfg.barra.policy_from).policy
 
 
 def _ridge_cfg(cfg: PipelineConfig):
-    from .ridge import load_config
+    from .models.ridge import load_config
     rc = load_config(cfg.ridge, base=ROOT)
     if rc.profile.days != cfg.days:
         raise ConfigError(f"{cfg.source}: 'days' = {cfg.days} must equal the ridge profile days {rc.profile.days} "
@@ -113,15 +114,22 @@ def merge(root: Path, barra_part: Path, ridge_part: Path, fx: ScaleFixture) -> P
     return root
 
 
+def _book_specs(book, registry):
+    from .operators.barra.operator import BarraRunner
+    from .book import book_specs
+    return book_specs(book, registry, BarraRunner(path=book.path, policy=book.policy))
+
+
 def lab_of(cfg: PipelineConfig):
     """RidgeLab over the chain fixture; the Barra book joins its DAG as extra L1 groups."""
-    from .ridge.lab import RidgeLab
+    from .models.ridge.lab import RidgeLab
     rc = _ridge_cfg(cfg)
     root = fixture_root(cfg)
     profile = rc.profile
     if cfg.barra is not None:
         profile = replace(profile, inputs=replace(profile.inputs, registry=root / FAMILIES))
-    return RidgeLab(root, store_root(cfg), profile, rc.series, book=book_of(cfg), read_mode=cfg.read_mode)
+    return RidgeLab(root, store_root(cfg), profile, rc.series, read_mode=cfg.read_mode,
+                    extra_l1=partial(_book_specs, book_of(cfg)) if cfg.barra else None)
 
 
 def use_days(cfg: PipelineConfig) -> list[date]:
@@ -138,7 +146,7 @@ def status_counts(cfg: PipelineConfig) -> dict[str, int]:
 
 def _cluster(workers: int):
     from distributed import Client, LocalCluster
-    from .barra.pipeline import blas_env
+    from .utils.environment import blas_env
     cluster = LocalCluster(n_workers=workers, threads_per_worker=1, processes=True, dashboard_address=None,
                            env=blas_env(1), silence_logs=40)
     return cluster, Client(cluster)
@@ -150,7 +158,7 @@ def run(cfg: PipelineConfig) -> dict:
     t0 = time.perf_counter()
     days = use_days(cfg)
     if cfg.ridge is not None:
-        from .ridge.lab import run_full, run_incremental, run_sharded
+        from .lifecycle import run_full, run_incremental, run_sharded
         lab = lab_of(cfg)
         if cfg.run.mode == "full":
             run_full(lab, days, block_days=cfg.run.block_days)
@@ -191,8 +199,8 @@ def daily(cfg: PipelineConfig, day: date) -> dict:
     if cfg.ridge is None:
         out = daily_update(book_of(cfg), store_root(cfg) / "alpha", day)
     else:
-        from .ridge.lab import l1_groups, run_upper
-        from .book import run_groups
+        from .lifecycle.execution import l1_groups, run_upper
+        from .utils.execution import run_groups
         lab = lab_of(cfg)
         eng = lab.engine()
         run_groups(eng, l1_groups(eng), day, read_mode=cfg.read_mode)
@@ -216,7 +224,7 @@ def backfill(cfg: PipelineConfig, start: date | None, end: date | None) -> dict:
         raise ConfigError(f"{cfg.source}: no use_day of {fixture_name(cfg)} in [{start}, {end}]")
     t0 = time.perf_counter()
     if cfg.ridge is not None:
-        from .ridge.lab import run_sharded
+        from .lifecycle import run_sharded
         run_sharded(lab_of(cfg), days, workers=cfg.run.workers, shard_days=cfg.run.shard_days, seed=cfg.run.seed,
                     scheduler=cfg.run.scheduler, block_days=cfg.run.block_days)
     else:

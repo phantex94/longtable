@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from quant_engine.barra.pipeline import compare_stores
+from quant_engine.eval.barra.pipeline import compare_stores
 from quant_engine.book import Book, daily_update, backfill
 from quant_engine.config import load
 from quant_engine.evidence import chain_evidence
@@ -81,7 +81,7 @@ def test_combined_chain_honours_read_mode(tmp_path, mode, instances, monkeypatch
     monkeypatch.setattr(context.DataAccess, "__init__", lambda self, *a, **k: (made.append(1), original(self, *a, **k))[1])
     cfg = replace(load(ROOT / "configs" / "pipeline" / "tiny.yaml", "pipeline"), work_dir=tmp_path / "w", read_mode=mode)
     chain.build_fixture(cfg)
-    from quant_engine.ridge.lab import run_l1
+    from quant_engine.models.ridge.lab import run_l1
     made.clear()
     run_l1(chain.lab_of(cfg), chain.use_days(cfg)[1:2])
     assert len(made) == instances                     # 2 Barra + 2 Ridge L1 groups

@@ -323,7 +323,7 @@ def _git() -> str | None:
 
 
 def manifest(results: Path, rows: list[dict], status: list[dict]) -> dict:
-    from .barra.pipeline import environment
+    from .utils.environment import environment
     out = json.loads((ROOT / "acceptance" / "run_manifest_template.json").read_text())
     lab = json.loads((ROOT / "config" / "lab.json").read_text())
     runs = {p: _json(results / "s4" / p / "acceptance_run.json") for p in PROFILES}

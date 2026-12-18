@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from quant_engine.multivalue.alphas import load_multivalue_alpha, trimmed_mean
+from quant_engine.operators.multivalue.alphas import load_multivalue_alpha, trimmed_mean
 from dataclasses import replace
 
 from . import oracle

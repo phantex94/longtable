@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from quant_engine import acceptance
-from quant_engine.barra.config import ROOT, ConfigError, load_config, parse_config
+from quant_engine.operators.barra.config import ROOT, ConfigError, load_config, parse_config
 
 
 @pytest.mark.parametrize("profile", ["tiny", "dev"])

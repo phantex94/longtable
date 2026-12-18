@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from quant_engine.access import bench
+from quant_engine.eval.access import bench
 
 SMOKE = Path(__file__).resolve().parents[2] / "configs" / "access" / "grid_smoke.yaml"
 SHARED = ("shared_map", "shared_block", "shared_ring")

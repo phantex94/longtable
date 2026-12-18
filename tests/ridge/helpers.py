@@ -5,7 +5,7 @@ from datetime import date
 
 import numpy as np
 
-from quant_engine.ridge.lab import ATTEMPT, CHECKPOINT, MODEL, PIN, STATS
+from quant_engine.models.ridge.lab import ATTEMPT, CHECKPOINT, MODEL, PIN, STATS
 
 from .oracle import Oracle
 

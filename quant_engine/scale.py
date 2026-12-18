@@ -7,19 +7,18 @@ fixture's Data Family folder copies config/families plus barra/raw_alpha per dat
 from __future__ import annotations
 
 import functools
-import importlib.util
 import json
 import shutil
 import sys
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from .owned import clear, mark, owned
+from .utils.config import ROOT, lab
+from .utils.fixtures import complete, generate_profile, generator
 
-ROOT = Path(__file__).resolve().parents[1]
 EXPOSURE, WEIGHT, RAW_ALPHA = "barra/exposure", "barra/weight", "barra/raw_alpha"
 FAMILIES = "families"   # Data Family folder inside the fixture (LT-003 registry)
 
@@ -56,21 +55,7 @@ class ScaleFixture:
 
 @functools.lru_cache(maxsize=1)
 def _lab() -> dict:
-    return json.loads((ROOT / "config" / "lab.json").read_text())
-
-
-_LOCK = threading.Lock()
-
-
-def generator():
-    """mock/generate.py as a module (loaded once per process, thread-safe)."""
-    with _LOCK:
-        if "qe_mock_generate" not in sys.modules:
-            spec = importlib.util.spec_from_file_location("qe_mock_generate", ROOT / "mock" / "generate.py")
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            sys.modules[spec.name] = mod
-        return sys.modules["qe_mock_generate"]
+    return lab()
 
 
 def registry(fx: ScaleFixture) -> dict:
@@ -91,11 +76,6 @@ def write_families(root: Path, fx: ScaleFixture) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(family)
     return folder
-
-
-def complete(root: Path) -> bool:
-    manifest = Path(root) / "run_manifest.json"
-    return manifest.is_file() and json.loads(manifest.read_text()).get("status") == "complete"
 
 
 def build(fx: ScaleFixture, *, reuse: bool = True) -> Path:
@@ -159,42 +139,3 @@ def generate_mock(cfg) -> dict:
         mark(f.out)
         out.append({"out": str(f.out), "status": "generated"})
     return {"command": "mock", "fixtures": out}
-
-
-def generate_profile(case: str, params: dict, out: Path, *, scenario: str = "base", mask_case: str = "shared",
-                     coverage: float | None = None) -> Path:
-    """mock/generate.py's own day writers with a custom shape (e.g. 300 Barra days, Ridge K from lab.json
-    k_sweep); same seed, calendar, faults and manifest format. `params` = a lab.json profile dict, overridden."""
-    gen = generator()
-    out = Path(out)
-    seed = gen.LAB[case]["seed"]
-    cov = params.get("coverage", .99) if coverage is None else coverage
-    if complete(out):
-        done = json.loads((out / "run_manifest.json").read_text())
-        if (done.get("profile_params"), done.get("scenario"), done.get("mask_case"), done.get("coverage")) == \
-                (params, scenario, mask_case, cov):
-            return out
-    clear(out)
-    days = params["days"]
-    cal = gen.trading_calendar(days + gen.LAB["mock"]["extra_calendar_sessions"], gen.LAB["mock"]["start_date"])
-    archive = gen.Archive(out, cal, scenario, False)
-    mark(out)
-    try:
-        for i in range(days):
-            if case == "barra":
-                gen.make_barra_day(archive, i, params, seed, cov, mask_case)
-            else:
-                gen.make_ridge_day(archive, i, params, seed, cov)
-            gen.make_seasonal(archive, i, params, seed)
-    finally:
-        archive.close()
-    (out / "calendar.json").write_text(json.dumps({
-        "synthetic": True, "timezone": "+08:00", "cutoff_local": "08:30:00",
-        "sessions": [d.isoformat() for d in cal], "raw_data_days": [d.isoformat() for d in cal[:days]],
-        "output_use_days": [d.isoformat() for d in cal[1:days + 1]],
-        "scheduled_seasonal_indices": list(range(0, days, 5))}, indent=1))
-    (out / "run_manifest.json").write_text(json.dumps({
-        "status": "complete", "case": case, "profile_params": params, "seed": seed, "coverage": cov,
-        "scenario": scenario, "mask_case": mask_case, "counts": archive.counts, "actual_data_kind": "synthetic",
-        "generator": "mock/generate.py day writers via quant_engine/scale.py:generate_profile"}, indent=1))
-    return out

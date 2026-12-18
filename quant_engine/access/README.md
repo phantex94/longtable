@@ -113,8 +113,8 @@ refused there (duplicate key, corrupt content) is skipped, so only the groups re
 | Command | What it does |
 |---|---|
 | `python -m quant_engine.acceptance --case access --profile tiny [--no-timings] [--base-rev <rev>]` | A-test suite (TC03 A01..A13 + §5) → `results/access/` correctness, evidence, run manifest; A10 / A12 / A13 rows are judged from their evidence files (run modes, before/after parity, grid), never from pytest status alone; with timings the grid reruns, with `--base-rev` the parity reruns |
-| `python -m quant_engine access grid -c configs/access/grid.yaml` (= `python -m quant_engine.access.bench --config configs/access/grid.yaml`) | A13 scale grid (routes independent / shared map / shared block / shared ring) → `results/access/scale_grid.csv` |
-| `python -m quant_engine.access.parity --base-rev <rev> --work <scratch>` | Barra + Ridge cases with the code of `<rev>` and of this tree, both run fresh every time; every receipt and frame compared → `results/access/case_parity.json` (records both revisions and any uncommitted code); `passed` needs exact keys / masks and bitwise values or `--atol` (default 0) |
+| `python -m quant_engine access grid -c configs/access/grid.yaml` (= `python -m quant_engine.eval.access.bench --config configs/access/grid.yaml`) | A13 scale grid (routes independent / shared map / shared block / shared ring) → `results/access/scale_grid.csv` |
+| `python -m quant_engine.eval.access.parity --base-rev <rev> --work <scratch>` | Barra + Ridge cases with the code of `<rev>` and of this tree, both run fresh every time; every receipt and frame compared → `results/access/case_parity.json` (records both revisions and any uncommitted code); `passed` needs exact keys / masks and bitwise values or `--atol` (default 0) |
 | `python mock/tc03.py --example --out <dir>` | the LT-003 §5 hand-example fixture used by `alphas/example_union_sum` |
 | `python mock/tc04.py --out <dir> [--profile tiny\|dev\|realistic] [--shift k] [--fault kind@index]` | TC04 mock analyst EPS (multi_value family, symbol master, calendar across year end with holidays) |
 | `python mock/tc03.py --out <dir>` | TC03 mock Data Families (different names, lags, dtypes, universes, revisions, faults) |
@@ -124,3 +124,6 @@ refused there (duplicate key, corrupt content) is skipped, so only the groups re
 `ring.py` LRU byte-budget rings · `multivalue.py` ctx.read_multi / MultiSeries · `series.py` AlignedSeries + coverage/fill/sample · `context.py`
 DataAccess, layouts, maps, `AlphaContext` · `alpha.py` base class + JSON metadata · `acceptance.py`,
 `parity.py`, `bench.py` commands above.
+
+The developer commands `python -m quant_engine.access.bench --help` and
+`python -m quant_engine.access.parity --help` still dispatch to Layer 3.
