@@ -19,14 +19,17 @@ from pathlib import Path
 import numpy as np
 
 from ..access import FamilyRegistry
-from ..api import Calendar, Catalog, Dag, Engine, OutputStore, Status, frames_identical
+from ..api import Calendar, Catalog, Dag, Engine, OutputStore, Reason, Refusal, Status, frames_identical
+from ..owned import mark
 from .basis import Policy
 from .config import ROOT, BarraConfig, Variant
 from .evaluate import ERROR_FIELDS, evaluate_day
 from .kernel import FactorCache
-from .operator import BarraRunner, barra_spec
+from .operator import ALPHA, EXPOSURE, OPERATOR_NAME, OPERATOR_VERSION, WEIGHT, BarraRunner, barra_spec
 
 GROUP = "barra_residual"
+FIXTURE_SPEC_FILE = "fixture_spec.json"
+BARRA_DATASETS = (EXPOSURE, WEIGHT, ALPHA)
 BLAS_ENV = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
             "POLARS_MAX_THREADS")
 ROUTE_FIELDS = ("variant", "path", "use_day", "status", "fallback_depth", "fallback_reason", "basis_route",
@@ -81,25 +84,143 @@ def use_days(fixture: Path) -> list[date]:
     return [date.fromisoformat(d) for d in json.loads((fixture / "calendar.json").read_text())["output_use_days"]]
 
 
+def _effective_coverage(config: BarraConfig, variant: Variant) -> float:
+    default = config.shape.get("coverage", 0.83 if config.profile == "tiny" else 0.99)
+    return float(default if variant.coverage is None else variant.coverage)
+
+
+def expected_fixture_spec(config: BarraConfig, variant: Variant) -> dict:
+    """Logical identity of one Barra mock fixture: generator, seed, shape, scenario, masks and registry."""
+    lab = json.loads((ROOT / "config" / "lab.json").read_text())
+    datasets = json.loads((ROOT / "config" / "datasets.json").read_text())["datasets"]
+    families = {name: json.loads((ROOT / "config" / "families" / f"{name}.json").read_text())
+                for name in BARRA_DATASETS}
+    gen = ("mock/generate.py day writers via quant_engine/barra/pipeline.py"
+           if config.days else "mock/generate.py")
+    return {
+        "generator": gen,
+        "generator_version": lab["version"],
+        "case": "barra",
+        "profile": config.profile,
+        "seed": config.seed,
+        "shape": dict(config.shape),
+        "scenario": variant.scenario,
+        "masks": {"mask_case": variant.mask_case, "coverage": _effective_coverage(config, variant)},
+        "registry": {"families": families, "datasets": {name: datasets[name] for name in BARRA_DATASETS}},
+    }
+
+
+def _fixture_base_name(config: BarraConfig, variant: Variant) -> str:
+    return f"{config.profile}-{config.days}d-{variant.name}" if config.days else f"{config.profile}-{variant.name}"
+
+
+def _is_empty_target(path: Path) -> bool:
+    return not path.exists() or (path.is_dir() and not any(path.iterdir()))
+
+
+def _fixture_matches(path: Path, config: BarraConfig, variant: Variant) -> bool:
+    """Direct content check: reuse only when generator, seed, shape, scenario, masks and registry match."""
+    spec = expected_fixture_spec(config, variant)
+    req = (path / "run_manifest.json", path / "calendar.json", path / "partitions.jsonl", path / FIXTURE_SPEC_FILE)
+    if not all(f.is_file() for f in req):
+        return False
+    try:
+        manifest = json.loads(req[0].read_text())
+        cal = json.loads(req[1].read_text())
+        saved = json.loads(req[3].read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    if saved != spec:
+        return False
+    shape = spec["shape"]
+    if (manifest.get("status") != "complete" or manifest.get("case") != "barra"
+            or manifest.get("seed") != spec["seed"] or manifest.get("profile_params") != shape
+            or manifest.get("scenario") != spec["scenario"]
+            or manifest.get("mask_case") != spec["masks"]["mask_case"]
+            or manifest.get("coverage") != spec["masks"]["coverage"]):
+        return False
+    if not config.days and manifest.get("profile") != spec["profile"]:
+        return False
+    if len(cal.get("output_use_days") or []) != shape["days"]:
+        return False
+    return True
+
+
+def _snapshot_candidates(config: BarraConfig, variant: Variant):
+    base_name = _fixture_base_name(config, variant)
+    root = config.work_dir / "fixtures"
+    yield root / base_name
+    cov_tag = f"-cov{_effective_coverage(config, variant):g}" if variant.coverage is not None else ""
+    cand_base = f"{base_name}-{variant.scenario}-{variant.mask_case}{cov_tag}-seed{config.seed}"
+    seq = 1
+    while True:
+        yield root / (cand_base if seq == 1 else f"{cand_base}-{seq}")
+        seq += 1
+
+
+def _resolve_existing_fixture(config: BarraConfig, variant: Variant) -> Path | None:
+    """Find an already generated snapshot matching (generator, seed, shape, scenario, masks, registry)."""
+    for i, cand in enumerate(_snapshot_candidates(config, variant)):
+        if _fixture_matches(cand, config, variant):
+            return cand
+        if i > 0 and _is_empty_target(cand):
+            return None
+    return None
+
+
+def _allocate_snapshot(config: BarraConfig, variant: Variant) -> tuple[Path, bool]:
+    """Return (snapshot_dir, reused); never overwrite a mismatched fixture, allocate a sibling snapshot."""
+    for cand in _snapshot_candidates(config, variant):
+        if _is_empty_target(cand):
+            return cand, False
+        if _fixture_matches(cand, config, variant):
+            return cand, True
+    raise RuntimeError("unreachable")
+
+
+def _generate_custom_days(out: Path, config: BarraConfig, variant: Variant, cov: float) -> None:
+    """Generate a Barra fixture with config.days and config.seed using mock/generate.py day writers."""
+    from ..scale import generator
+    gen = generator()
+    params = dict(config.shape)
+    days = params["days"]
+    cal = gen.trading_calendar(days + gen.LAB["mock"]["extra_calendar_sessions"], gen.LAB["mock"]["start_date"])
+    archive = gen.Archive(out, cal, variant.scenario, False)
+    try:
+        for i in range(days):
+            gen.make_barra_day(archive, i, params, config.seed, cov, variant.mask_case)
+            gen.make_seasonal(archive, i, params, config.seed)
+    finally:
+        archive.close()
+    (out / "calendar.json").write_text(json.dumps({
+        "synthetic": True, "timezone": "+08:00", "cutoff_local": "08:30:00",
+        "sessions": [d.isoformat() for d in cal], "raw_data_days": [d.isoformat() for d in cal[:days]],
+        "output_use_days": [d.isoformat() for d in cal[1:days + 1]],
+        "scheduled_seasonal_indices": list(range(0, days, 5))}, indent=1))
+    (out / "run_manifest.json").write_text(json.dumps({
+        "status": "complete", "case": "barra", "profile": config.profile, "profile_params": params,
+        "seed": config.seed, "coverage": cov, "scenario": variant.scenario, "mask_case": variant.mask_case,
+        "counts": archive.counts, "actual_data_kind": "synthetic", "generator_version": gen.LAB["version"],
+        "generator": "mock/generate.py day writers via quant_engine/barra/pipeline.py"}, indent=1))
+
+
 def fixture(config: BarraConfig, variant: Variant) -> Path:
-    """Generated (or reused, when complete) mock fixture of one variant under work_dir."""
-    if config.days:     # lab.json shape with another day count: the generator's own day writers
-        from ..scale import generate_profile
-        out = config.work_dir / "fixtures" / f"{config.profile}-{config.days}d-{variant.name}"
-        return generate_profile("barra", config.shape, out, scenario=variant.scenario, mask_case=variant.mask_case,
-                                coverage=variant.coverage)
-    out = config.work_dir / "fixtures" / f"{config.profile}-{variant.name}"
-    manifest = out / "run_manifest.json"
-    if manifest.is_file() and json.loads(manifest.read_text()).get("status") == "complete":
-        return out
-    shutil.rmtree(out, ignore_errors=True)
-    cmd = [sys.executable, str(ROOT / "mock" / "generate.py"), "--case", "barra", "--profile", config.profile,
-           "--scenario", variant.scenario, "--mask-case", variant.mask_case, "--seed", str(config.seed),
-           "--out", str(out)]
-    if variant.coverage is not None:
-        cmd += ["--coverage", str(variant.coverage)]
-    subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True)
-    return out
+    """Reuse an identical fixture or generate into a clean snapshot directory without overwriting mismatches."""
+    target, reused = _allocate_snapshot(config, variant)
+    if reused:
+        return target
+    if config.days:
+        _generate_custom_days(target, config, variant, _effective_coverage(config, variant))
+    else:
+        cmd = [sys.executable, str(ROOT / "mock" / "generate.py"), "--case", "barra", "--profile", config.profile,
+               "--scenario", variant.scenario, "--mask-case", variant.mask_case, "--seed", str(config.seed),
+               "--out", str(target)]
+        if variant.coverage is not None:
+            cmd += ["--coverage", str(variant.coverage)]
+        subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True)
+    (target / FIXTURE_SPEC_FILE).write_text(json.dumps(expected_fixture_spec(config, variant), indent=2))
+    mark(target)
+    return target
 
 
 def engine_for(fixture_root: Path, store: Path, runner: BarraRunner, shape: dict) -> Engine:
@@ -286,7 +407,8 @@ def _timing_row(config: BarraConfig, *, path, mode, repeat, workers, shard_days,
                n=shape["n"], r_or_k=shape["p"], m=shape["m"], coverage=shape["coverage"],
                unique_masks=shape["mask_groups"], mode=mode, workers=workers,
                threads_per_worker=config.dask.threads_per_worker, shard_days=shard_days, cold_warm=cold_warm,
-               basis_prepared="per_day_in_process", daily_stats_prepared="n/a", dates=shape["days"],
+               basis_prepared="none" if path == "B0" else "per_day_in_process", daily_stats_prepared="n/a",
+               dates=shape["days"],
                bytes_method="logical file size of partitions opened for read (no OS page-cache accounting)",
                elapsed_ms=round(elapsed_ms, 3), output_ref="work_dir store (rebuildable, not committed)",
                snapshot_id=f"mock barra {config.profile} base seed {config.seed}")
@@ -466,6 +588,23 @@ def environment() -> dict:
             "blas": [p.get("internal_api") for p in threadpool_info()], "threadpools": threadpool_info()}
 
 
+def evaluate_gates(errors: list[dict], policy: Policy) -> dict:
+    """Tolerance gates over published columns: Q_I SVD, raw WLS where ranks agree, and raw risk exposure."""
+    published = [e for e in errors if e["route"] not in ("QUARANTINE", "EMPTY")]
+    gate_q = [e for e in published if e["within_budget_q_svd"] != "true"]
+    gate_raw = [e for e in published if e["rank_agreement"] == "true" and e["within_budget_raw_wls"] != "true"]
+    gate_raw_expo = [e for e in published if e.get("raw_exposure_rel") not in ("", None)
+                     and float(e["raw_exposure_rel"]) > policy.weighted_budget]
+    return {
+        "columns_published": len(published),
+        "published_outside_budget_or_mask_mismatch_q_svd": len(gate_q),
+        "published_outside_budget_raw_wls_where_ranks_agree": len(gate_raw),
+        "published_excess_raw_exposure": len(gate_raw_expo),
+        "rank_disagreements_raw_vs_q": sum(1 for e in errors if e["rank_agreement"] == "false"),
+        "numeric_tolerance_pass": not gate_q and not gate_raw and not gate_raw_expo,
+    }
+
+
 def run_barra(config: BarraConfig) -> dict:
     """Evidence run of one config: errors_summary / routes / timings / timings_summary CSVs, parity.json,
     bench_manifest.json in out_dir; per-column errors.csv in out_dir when small, else in work_dir."""
@@ -484,26 +623,26 @@ def run_barra(config: BarraConfig) -> dict:
     write_csv(out / "timings_summary.csv", summarize(timings))
     (out / "parity.json").write_text(json.dumps(parity, indent=2))
     published = [e for e in errors if e["route"] not in ("QUARANTINE", "EMPTY")]
-    gate_q = [e for e in published if e["within_budget_q_svd"] != "true"]
-    gate_raw = [e for e in published if e["rank_agreement"] == "true" and e["within_budget_raw_wls"] != "true"]
+    gates = evaluate_gates(errors, config.policy)
     skipped = sorted(k for k, v in parity.items() if "skipped" in v)
     summary = {
         "config": config.source, "profile": config.profile, "seed": config.seed, "started": started.isoformat(),
         "finished": datetime.now(timezone.utc).isoformat(), "environment": environment(),
-        "columns_evaluated": len(errors), "columns_published": len(published),
+        "columns_evaluated": len(errors),
         "max_weighted_err_q_svd": max((float(e["weighted_err_q_svd"]) for e in published
                                        if e["weighted_err_q_svd"] not in ("", None)), default=0.0),
         "max_raw_err_q_svd": max((float(e["raw_err_q_svd"]) for e in published
                                   if e["raw_err_q_svd"] not in ("", None)), default=0.0),
         "errors_detail_csv": str(detail), "errors_detail_rows": len(errors),
-        "published_outside_budget_or_mask_mismatch_q_svd": len(gate_q),
-        "published_outside_budget_raw_wls_where_ranks_agree": len(gate_raw),
-        "numeric_tolerance_pass": not gate_q and not gate_raw, "dask_configs_skipped": skipped,
-        "rank_disagreements_raw_vs_q": sum(1 for e in errors if e["rank_agreement"] == "false"),
+        **gates, "dask_configs_skipped": skipped,
         "route_totals": {k: sum(int(r[k] or 0) for r in routes) for k in ROUTE_FIELDS[12:]},
         "parity": parity}
     (out / "bench_manifest.json").write_text(json.dumps(summary, indent=2, default=str))
     return summary
+
+
+def _operator_version(path: str) -> str:
+    return f"{OPERATOR_NAME}@{OPERATOR_VERSION}-{path}"
 
 
 def residualize(config: BarraConfig) -> dict:
@@ -517,32 +656,57 @@ def residualize(config: BarraConfig) -> dict:
     for rec in res.receipts.values():
         counts[rec.status.value] = counts.get(rec.status.value, 0) + 1
     return {"command": "barra residualize", "variant": variant.name, "path": config.run.path,
+            "output_group": GROUP, "snapshot": fx.name, "operator_version": _operator_version(config.run.path),
             "store": str(config.run.store), "use_days": len(res.receipts), "status_counts": counts,
             "elapsed_ms": round(res.elapsed_ms, 3), "stage_ms": {k: round(v, 3) for k, v in res.stage_ms.items()},
             "partition_reads": res.reads, "basis_builds": res.basis_builds}
 
 
 def dump(config: BarraConfig) -> dict:
-    """CLI `barra dump`: committed residuals of run.store as one Parquet (+ every receipt, any status)."""
+    """CLI `barra dump`: committed residuals of the requested (group, snapshot, version) as one Parquet."""
     import polars as pl
     if config.run is None:
         raise ValueError(f"{config.source}: 'run' block required for barra residualize/dump")
+    variant = next(v for v in config.variants if v.name == config.run.variant)
+    fx = _resolve_existing_fixture(config, variant)
+    snapshot = fx.name if fx is not None else _fixture_base_name(config, variant)
+    version = _operator_version(config.run.path)
     store = OutputStore(config.run.store)
-    receipts = sorted(store.receipts("alpha"), key=lambda r: r.use_day)
+    receipts = sorted(
+        (r for r in store.receipts("alpha")
+         if r.output_group == GROUP and r.snapshot == snapshot and r.operator_version == version),
+        key=lambda r: r.use_day,
+    )
     if not receipts:
-        raise ValueError(f"{config.run.store}: no committed receipts; run `barra residualize` first")
-    frames = [store.read(r).with_columns(pl.lit(r.status.value).alias("status"),
+        raise ValueError(f"{config.run.store}: no committed receipts for output_group={GROUP!r}, "
+                         f"snapshot={snapshot!r}, operator_version={version!r}; run `barra residualize` first")
+    days_seen = [r.use_day for r in receipts]
+    if len(set(days_seen)) != len(days_seen):
+        raise Refusal(Reason.CONTENT_CONFLICT, {"barra_dump": "duplicate_use_days", "output_group": GROUP,
+                                                "snapshot": snapshot, "operator_version": version})
+    frames = [store.read(r).with_columns(pl.lit(r.output_group).alias("output_group"),
+                                         pl.lit(r.snapshot).alias("snapshot"),
+                                         pl.lit(r.operator_version).alias("operator_version"),
+                                         pl.lit(r.status.value).alias("status"),
                                          pl.lit(r.resolved_di).alias("resolved_di"),
                                          pl.lit(r.fallback_depth).alias("fallback_depth"))
               for r in receipts if r.path]
-    config.run.dump.parent.mkdir(parents=True, exist_ok=True)
     values = pl.concat(frames) if frames else pl.DataFrame()
+    if values.height:
+        dups = int(values.select("use_day", "instrument_id").is_duplicated().sum())
+        if dups:
+            raise Refusal(Reason.INVALID_INPUT, {"barra_dump": "duplicate_keys", "duplicates": dups,
+                                                 "output_group": GROUP, "snapshot": snapshot,
+                                                 "operator_version": version})
+    config.run.dump.parent.mkdir(parents=True, exist_ok=True)
     values.write_parquet(config.run.dump)
-    table = pl.DataFrame([{"use_day": r.use_day, "status": r.status.value, "resolved_di": r.resolved_di,
-                           "fallback_depth": r.fallback_depth, "fallback_reason": r.fallback_reason,
-                           "rows": r.row_count, "operator_version": r.operator_version,
+    table = pl.DataFrame([{"output_group": r.output_group, "snapshot": r.snapshot,
+                           "operator_version": r.operator_version, "use_day": r.use_day, "status": r.status.value,
+                           "resolved_di": r.resolved_di, "fallback_depth": r.fallback_depth,
+                           "fallback_reason": r.fallback_reason, "rows": r.row_count,
                            "source_snapshots": ";".join(r.source_snapshots)} for r in receipts])
     receipts_path = config.run.dump.with_name(config.run.dump.stem + "_receipts.parquet")
     table.write_parquet(receipts_path)
-    return {"command": "barra dump", "store": str(config.run.store), "dump": str(config.run.dump),
+    return {"command": "barra dump", "output_group": GROUP, "snapshot": snapshot, "operator_version": version,
+            "store": str(config.run.store), "dump": str(config.run.dump),
             "receipts_file": str(receipts_path), "rows": values.height, "receipts": len(receipts)}

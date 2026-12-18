@@ -52,6 +52,8 @@ class Basis:
     route: str                # SVD | HIGH_PRECISION | EXACT_ZERO | EMPTY_AXIS
     ortho_defect: float       # max |G0 - I|
     sigma_ratio: tuple[float, ...]
+    weighted_x: np.ndarray | None = None          # float64 [N, p], raw sqrt(w) X for exposure audit
+    weighted_x_row_norm: np.ndarray | None = None # float64 [N], row L2 norms of weighted_x
 
 
 def rank_verdict(sigma: np.ndarray, rcond: float) -> tuple[int, bool]:
@@ -80,12 +82,17 @@ def mp_left_basis(a: np.ndarray, rcond: float) -> tuple[np.ndarray, int, list[fl
         return uk.reshape(a.shape[0], rank), rank, [float(r) for r in ratios]
 
 
-def legal_axis(exposure: np.ndarray, weight: np.ndarray, present: np.ndarray) -> np.ndarray:
-    """bool [N]: row in exposure and weight, all exposures finite, weight > 0; negative weight refused."""
-    w = weight
-    known = present & np.isfinite(w)
-    if (w[known] < 0).any():
-        raise Refusal(Reason.INVALID_INPUT, {"barra": "negative_weight", "rows": int((w[known] < 0).sum())})
+def legal_axis(exposure: np.ndarray, weight: np.ndarray, present: np.ndarray,
+               weight_present: np.ndarray | None = None) -> np.ndarray:
+    """bool [N]: row in exposure and weight, all exposures finite, weight > 0; negative visible weight refused."""
+    w = np.asarray(weight, dtype=np.float64)
+    w_present = np.ones(w.shape, dtype=bool) if weight_present is None else np.asarray(weight_present, dtype=bool)
+    if np.isinf(w[w_present]).any():
+        raise Refusal(Reason.INVALID_INPUT, {"barra": "inf_weight", "rows": int(np.isinf(w[w_present]).sum())})
+    w_visible = w_present & np.isfinite(w)
+    if (w[w_visible] < 0).any():
+        raise Refusal(Reason.INVALID_INPUT, {"barra": "negative_weight", "rows": int((w[w_visible] < 0).sum())})
+    known = np.asarray(present, dtype=bool) & np.isfinite(w)
     return known & np.isfinite(exposure).all(axis=1) & (np.nan_to_num(w, nan=0.0) > 0)
 
 
@@ -95,10 +102,14 @@ def prepare_basis(axis_ids: np.ndarray, x: np.ndarray, w: np.ndarray, identity: 
     n, p = x.shape
     sqrt_w = np.sqrt(w)
     if n == 0:
-        return Basis(identity, axis_ids, np.zeros((0, 0)), sqrt_w, np.zeros((0, 0)), 0, "EMPTY_AXIS", 0.0, ())
-    a = sqrt_w[:, None] * x
+        empty_a = np.zeros((0, p))
+        return Basis(identity, axis_ids, np.zeros((0, 0)), sqrt_w, np.zeros((0, 0)), 0, "EMPTY_AXIS", 0.0, (),
+                     empty_a, np.zeros(0))
+    a = np.ascontiguousarray(sqrt_w[:, None] * x)
+    row_norm = np.linalg.norm(a, axis=1)
     if not a.any():
-        return Basis(identity, axis_ids, np.zeros((n, 0)), sqrt_w, np.zeros((0, 0)), 0, "EXACT_ZERO", 0.0, ())
+        return Basis(identity, axis_ids, np.zeros((n, 0)), sqrt_w, np.zeros((0, 0)), 0, "EXACT_ZERO", 0.0, (),
+                     a, row_norm)
     u, s, _ = np.linalg.svd(a, full_matrices=False)
     rank, settled = rank_verdict(s, policy.rcond)
     route = "SVD"
@@ -113,4 +124,4 @@ def prepare_basis(axis_ids: np.ndarray, x: np.ndarray, w: np.ndarray, identity: 
                                              "size": int(a.size), "mp_cap": [policy.mp_max_size, policy.mp_max_cols]})
     g0 = q.T @ q
     defect = float(np.abs(g0 - np.eye(rank)).max()) if rank else 0.0
-    return Basis(identity, axis_ids, q, sqrt_w, g0, rank, route, defect, ratios)
+    return Basis(identity, axis_ids, q, sqrt_w, g0, rank, route, defect, ratios, a, row_norm)

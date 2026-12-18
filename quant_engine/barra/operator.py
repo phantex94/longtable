@@ -81,23 +81,27 @@ class BarraRunner:
         return basis
 
     def kernel(self, plan: DayPlan, ids: np.ndarray, x: np.ndarray, w: np.ndarray, y: np.ndarray,
-               in_alpha: np.ndarray, risk_present: np.ndarray):
+               in_alpha: np.ndarray, risk_present: np.ndarray, *, weight_present: np.ndarray | None = None):
         """Residuals of one day on the context axis: (alpha ids, residual values [rows, M])."""
-        t0 = time.perf_counter()
-        axis = legal_axis(x, w, risk_present)
+        axis = legal_axis(x, w, risk_present, weight_present=weight_present)
         identity = basis_identity(plan, int(axis.sum()), self.policy)
-        basis = self.basis(identity, ids[axis], x[axis], w[axis])
-        t1 = time.perf_counter()
         if self.path == "B0":
             result = reference_path(x[axis], w[axis], y[axis], self.policy)
+            basis = None
+            basis_route, basis_rank, ortho_defect = "NONE", 0, 0.0
+            stage = {"basis_ms": 0.0, **result.stage_ms}
         else:
+            t0 = time.perf_counter()
+            basis = self.basis(identity, ids[axis], x[axis], w[axis])
+            t1 = time.perf_counter()
             result = residualize(basis, y[axis], path=self.path, policy=self.policy, cache=self.cache)
+            basis_route, basis_rank, ortho_defect = basis.route, basis.rank, basis.ortho_defect
+            stage = {"basis_ms": (t1 - t0) * 1e3, **result.stage_ms}
         full = np.full(y.shape, np.nan)
         full[axis] = result.residual
-        stage = {"basis_ms": (t1 - t0) * 1e3, **result.stage_ms}
         quarantined = [c for c in result.columns if c.route == "QUARANTINE"]
-        report = DayReport(plan.requested_di.isoformat(), self.path, identity, basis.route, basis.rank,
-                           int(axis.sum()), int(in_alpha.sum()), int((in_alpha & ~axis).sum()), basis.ortho_defect,
+        report = DayReport(plan.requested_di.isoformat(), self.path, identity, basis_route, basis_rank,
+                           int(axis.sum()), int(in_alpha.sum()), int((in_alpha & ~axis).sum()), ortho_defect,
                            result.counts, stage, [c.__dict__ for c in result.columns], bool(quarantined))
         if self.keep_arrays:
             report.arrays = {"x": x[axis], "w": w[axis], "y": y[axis], "residual": result.residual,
@@ -134,11 +138,16 @@ class BarraAlpha(Alpha):
 
     def compute(self, ctx) -> None:
         exposure, weight, alpha = (ctx.read(r.source, fields=r.fields) for r in self.meta.reads)
+        w_raw = weight.values[-1][:, 0]
+        w_neg = weight.key_coverage[-1] & np.isfinite(w_raw) & (w_raw < 0)
+        if w_neg.any():
+            raise Refusal(Reason.INVALID_INPUT, {"barra": "negative_weight", "rows": int(w_neg.sum())})
         # union coverage, no fill: the kernel selects its own legal sample (risk rows with w > 0)
         exposure, weight, alpha = ctx.align(exposure, weight, alpha, coverage="union")
         x, w, y = exposure.values[-1], weight.values[-1][:, 0], alpha.values[-1]
         risk_present = exposure.key_coverage[-1] & weight.key_coverage[-1]
-        ids, values = self.runner.kernel(ctx.plan, ctx.axis.ids, x, w, y, alpha.key_coverage[-1], risk_present)
+        ids, values = self.runner.kernel(ctx.plan, ctx.axis.ids, x, w, y, alpha.key_coverage[-1], risk_present,
+                                         weight_present=weight.key_coverage[-1])
         ctx.emit_rows(ids, values)
 
 

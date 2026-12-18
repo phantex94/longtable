@@ -61,3 +61,10 @@ Edits here never change the business contract, acceptance thresholds or referenc
   hardcoded "40"), separate research tolerance (`parity_ok`) vs strict same-path bitwise (`bitwise_ok`) release gates,
   CLI exit-code normalization, rebased `--out` / `results:` paths and fresh evidence isolation. Reason: LTQE-7 final
   review findings #1, #16-#19, #21, #23. No business contract, threshold or reference change.
+
+## 2026-12-18 — LTQE-9 (Barra review criticals #11-#14, #20)
+- quant_engine/barra/README.md: document pre-publication raw exposure certification and lost-direction quarantine (#11),
+  pre-coverage rejection of visible negative weights (#12), content-checked fixture reuse with sibling snapshot
+  allocation (#13), identity-filtered `barra dump` with `(use_day, instrument_id)` uniqueness enforcement (#14), and
+  B0 branching before basis construction (#20). Reason: LTQE-7 final review findings; no business contract, threshold or
+  reference change.

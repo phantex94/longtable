@@ -23,9 +23,12 @@ summary = run_barra(load_config("configs/barra/tiny.yaml"))   # tables + timings
 | `run_barra(config)` | all of the above, written to `config.out_dir` |
 
 CLI (all parameters from the YAML; the optional `run:` block names variant, path, store and dump file):
-`python -m quant_engine barra residualize -c configs/barra/tiny.yaml`, `python -m quant_engine barra dump -c configs/barra/tiny.yaml`,
-`python -m quant_engine barra evaluate -c configs/barra/tiny.yaml` (= `run_barra`; writes `out_dir`). Many Barra groups on one
-Engine (shared basis, one store) are the alpha book in `quant_engine/book.py`.
+`python -m quant_engine barra residualize -c configs/barra/tiny.yaml`, `python -m quant_engine barra dump -c configs/barra/tiny.yaml`
+(selects only the requested `output_group`, `snapshot`, and `operator_version`, exports identity columns, and enforces
+`(use_day, instrument_id)` uniqueness), `python -m quant_engine barra evaluate -c configs/barra/tiny.yaml` (= `run_barra`;
+writes `out_dir`). Fixture reuse compares generator, seed, shape, scenario, masks, and Data Family / dataset registry
+directly (`fixture_spec.json`) and allocates a sibling snapshot directory on mismatch without overwriting prior fixtures.
+Many Barra groups on one Engine (shared basis, one store) are the alpha book in `quant_engine/book.py`.
 
 Acceptance: `python -m quant_engine.acceptance --profile tiny|dev --case barra [--config ...]` runs
 `tests/test_barra_*.py` at that profile, then `run_barra`, and writes `correctness.csv`, `run_manifest.json`,
@@ -36,20 +39,27 @@ Acceptance: `python -m quant_engine.acceptance --profile tiny|dev --case barra [
    (alpha_offset 1, shift from the Data Families in `config/families`). `BarraAlpha` reads them through
    `ctx.read` / `ctx.align(coverage="union")` (LT-003); the context axis is the union of their ids.
    Missing / late / uncommitted latest partition of any of the three → whole group FALLBACK (core planner).
-2. Legal risk axis = rows in exposure and weight, finite exposures, w > 0. Negative weight, inf, duplicate id → QUARANTINED.
-3. `prepare_basis`: thin SVD of sqrt(w) X; rank `sigma_j > rcond * sigma_max`; ratios in `[rcond/100, 1e-4)` are not
-   settled in float64 → 80-digit SVD within the cap (A.size <= 13000, p <= 16) else QUARANTINE (`basis_rank_unsettled`).
-   G0 = QᵀQ is computed, not assumed. Identity = input snapshot label + use_day + exposure / weight snapshot ids +
-   axis size + exact policy label; a cached basis is reused only if its axis ids, exposures and weights are equal in
-   content (else `content_conflict`). At most 8 bases and 256 factors are kept per process.
+2. Visible negative weights in `barra/weight` (even on instruments absent from `barra/exposure`) are rejected before
+   coverage filtering (`QUARANTINED`, `negative_weight`). Legal risk axis = rows in exposure and weight, finite
+   exposures, w > 0. Inf or duplicate id → QUARANTINED.
+3. Path `B0` branches before basis construction and runs `reference/oracles.py:raw_wls_residual` directly (zero basis
+   builds, zero `basis_ms`, immune to basis rank refusals). For `B1..B3`, `prepare_basis` runs thin SVD of sqrt(w) X;
+   rank `sigma_j > rcond * sigma_max`; ratios in `[rcond/100, 1e-4)` are not settled in float64 → 80-digit SVD within
+   the cap (A.size <= 13000, p <= 16) else QUARANTINE (`basis_rank_unsettled`). G0 = QᵀQ is computed, not assumed.
+   Identity = input snapshot label + use_day + exposure / weight snapshot ids + axis size + exact policy label; a cached
+   basis is reused only if its axis ids, exposures and weights are equal in content (else `content_conflict`). At most 8
+   bases and 256 factors are kept per process.
 4. `residualize(basis, Y, path)` per alpha mask (NaN = not observed; never zero-filled into a Gram):
    - B1: per column, gather Q_I, direct Gram; B2: exact packed-mask groups, one factor per group, multi-RHS;
      B3: groups with coverage >= `policy.dense_coverage` use H = QᵀZ0 (one GEMM, zero only in a scratch RHS),
      complement Gram G0 - Q_CᵀQ_C and one projection GEMM; sparser groups use the B2 compact route.
    - A Gram route is tried only if its eigen spectrum (with a rounding margin) has lambda_min >= 1e-8 lambda_max;
-     every published column needs `certificate <= 0.1 * budget` (weighted and raw, 1e-8 each), computed from QᵀI r
-     recomputed directly. Otherwise SVD of Q_I, then 80 digits, then QUARANTINE.
-   - EMPTY (no valid row) and EXACT_ZERO (zero design: residual = alpha) are explicit column routes.
+     every published column needs `certificate <= 0.1 * budget` (weighted and raw, 1e-8 each, computed from QᵀI r
+     recomputed directly) AND normalized raw exposure `||A_Iᵀ r|| / (||A_I||_F max(||z||, 1e-30)) <= 0.1 * weighted_budget`.
+     Otherwise SVD of Q_I, then 80 digits, then QUARANTINE. When `Q_I` is zero while the raw weighted design `A_I` on
+     the masked rows is non-zero (lost risk direction), the column is QUARANTINED rather than published as `EXACT_ZERO`.
+   - EMPTY (no valid row) and EXACT_ZERO (genuinely zero raw design on the masked rows: residual = alpha) are explicit
+     column routes.
 5. Output rows = alpha ids; ids outside the risk axis and invalid cells are NaN. Any QUARANTINE column → the whole
    group is QUARANTINED with the column evidence (fail closed).
 6. `run_days` commits each computed day's per-column route / rank / certificate table as a `barra_route`
@@ -66,5 +76,6 @@ Acceptance: `python -m quant_engine.acceptance --profile tiny|dev --case barra [
 dev detail stays in the gitignored work_dir), `routes.csv` (per day status incl. QUARANTINED / FALLBACK days, route / mask-group / factor counts; `route_totals` in bench_manifest count columns of computed days only),
 `timings.csv` (every timed run, template columns), `timings_summary.csv` (P50/P95), `parity.json`,
 `barra_parity_<profile>.json` (B11 test), `bench_manifest.json`, `run_manifest.json`, `test_log.txt`.
-`numeric_tolerance` passes only if every published column is within budget of the Q_I SVD with an equal mask, and of
-the raw SX_I WLS wherever the two rank contracts agree.
+`numeric_tolerance` retains both `Q_I` and raw `SX_I` rank reports and passes only if every published column is within
+budget of the Q_I SVD with an equal mask, within budget of raw SX_I WLS wherever the two rank contracts agree, and
+within `weighted_budget` on normalized raw exposure `raw_exposure_rel`.

@@ -29,6 +29,7 @@ class ColumnReport:
     cert_weighted: float
     cert_raw: float
     note: str = ""
+    raw_exposure: float = 0.0
 
 
 @dataclass
@@ -150,6 +151,23 @@ def certified(bound, z, y, s, policy: Policy):
     return ok, cw, craw
 
 
+def _raw_exposure(basis: Basis, rows: np.ndarray, r: np.ndarray, z: np.ndarray,
+                  raw_proj: np.ndarray | None = None) -> tuple[np.ndarray, float]:
+    """Normalized raw exposure ||A_I^T r|| / (||A_I||_F * max(||z||, 1e-30)) and ||A_I||_F."""
+    if basis.weighted_x is None or basis.weighted_x.shape[1] == 0:
+        return np.zeros(r.shape[1]), 0.0
+    a_norm = (float(np.linalg.norm(basis.weighted_x_row_norm[rows]))
+              if basis.weighted_x_row_norm is not None else float(np.linalg.norm(basis.weighted_x[rows])))
+    if a_norm == 0.0:
+        return np.zeros(r.shape[1]), 0.0
+    proj = basis.weighted_x[rows].T @ r if raw_proj is None else raw_proj
+    return _norms(proj) / (a_norm * np.maximum(_norms(z), 1e-30)), a_norm
+
+
+def _raw_exposure_limit(policy: Policy) -> float:
+    return policy.certificate_safety * policy.weighted_budget
+
+
 def mask_groups(valid: np.ndarray) -> list[tuple[np.ndarray, list[int], bytes]]:
     """Columns grouped by exact packed mask bytes (first-seen order)."""
     groups: dict[bytes, list[int]] = {}
@@ -178,11 +196,12 @@ class _Run:
         packed = np.packbits(rows).tobytes() if packed is None else packed
         return (self.b.identity, mode, rows.size, packed, self.policy.label)
 
-    def report(self, cols, group, route, n, rank, cw=None, craw=None, note=""):
+    def report(self, cols, group, route, n, rank, cw=None, craw=None, note="", raw_expo=None):
         for k, j in enumerate(cols):
             self.reports[j] = ColumnReport(j, group, route, n, rank,
                                            float(cw[k]) if cw is not None else 0.0,
-                                           float(craw[k]) if craw is not None else 0.0, note)
+                                           float(craw[k]) if craw is not None else 0.0, note,
+                                           float(raw_expo[k]) if raw_expo is not None else 0.0)
 
     def trivial(self, rows, cols, group) -> bool:
         """EMPTY / EXACT_ZERO columns; True when handled."""
@@ -191,8 +210,14 @@ class _Run:
             self.report(cols, group, "EMPTY", n, 0)
             return True
         if self.b.rank == 0:
+            s_i = self.b.sqrt_w[rows]
+            z = s_i[:, None] * self.y[np.ix_(rows, cols)]
+            expo, a_norm = _raw_exposure(self.b, rows, z, z)
+            if a_norm > 0.0:
+                self.report(cols, group, "QUARANTINE", n, 0, note="lost_risk_direction", raw_expo=expo)
+                return True
             self.out[np.ix_(rows, cols)] = self.y[np.ix_(rows, cols)]
-            self.report(cols, group, "EXACT_ZERO", n, 0)
+            self.report(cols, group, "EXACT_ZERO", n, 0, raw_expo=expo)
             return True
         return False
 
@@ -200,7 +225,7 @@ class _Run:
         self.out[np.ix_(rows, cols)] = r / s_i[:, None]
 
     def robust(self, rows, cols, group, packed=None, note=""):
-        """SVD of Q_I, then 80 digits, then QUARANTINE; certificate checked at each step."""
+        """SVD of Q_I, then 80 digits, then QUARANTINE; certificate and raw exposure checked before publish."""
         t0 = time.perf_counter()
         qi = self.b.q[rows]
         s_i = self.b.sqrt_w[rows]
@@ -209,22 +234,30 @@ class _Run:
         f = self.cache.get(self.key("svd", rows, packed), lambda: svd_factor(qi, self.policy))
         t0 = self.tick("gram_ms", t0)
         if f.mode == "zero":
+            expo, a_norm = _raw_exposure(self.b, rows, z, z)
+            self.tick("verify_ms", t0)
+            if a_norm > 0.0:
+                self.report(cols, group, "QUARANTINE", int(rows.sum()), 0, note="lost_risk_direction", raw_expo=expo)
+                return
             self.publish(rows, cols, z, s_i)
-            self.report(cols, group, "EXACT_ZERO", int(rows.sum()), 0, note=note)
+            self.report(cols, group, "EXACT_ZERO", int(rows.sum()), 0, note=note, raw_expo=expo)
             return
         if f.mode == "quarantine":
             self.report(cols, group, "QUARANTINE", int(rows.sum()), f.rank, note=str(f.evidence))
             return
         r, bound = apply_svd(f, z)
         t0 = self.tick("solve_ms", t0)
-        ok, cw, craw = certified(bound, z, y, s_i, self.policy)
+        ok_q, cw, craw = certified(bound, z, y, s_i, self.policy)
+        expo, _ = _raw_exposure(self.b, rows, r, z)
+        ok_expo = expo <= _raw_exposure_limit(self.policy)
+        ok = ok_q & ok_expo
         self.tick("verify_ms", t0)
         route = "HIGH_PRECISION" if f.mode == "mp" else "SVD"
         good = [c for c, k in zip(cols, ok) if k]
         if good:
             idx = np.flatnonzero(ok)
             self.publish(rows, good, r[:, idx], s_i)
-            self.report(good, group, route, int(rows.sum()), f.rank, cw[idx], craw[idx], note)
+            self.report(good, group, route, int(rows.sum()), f.rank, cw[idx], craw[idx], note, expo[idx])
         bad = np.flatnonzero(~ok)
         if bad.size and f.mode == "svd" and qi.size <= self.policy.mp_max_size and \
                 qi.shape[1] <= self.policy.mp_max_cols:
@@ -232,19 +265,23 @@ class _Run:
             self.cache.builds += 1                     # counted as a factorization, not cached
             hp = type(f)("mp", rank, uk=uk, angle=4.0 * np.sqrt(qi.shape[0]) * EPS)
             r2, b2 = apply_svd(hp, z[:, bad])
-            ok2, cw2, craw2 = certified(b2, z[:, bad], y[:, bad], s_i, self.policy)
+            ok_q2, cw2, craw2 = certified(b2, z[:, bad], y[:, bad], s_i, self.policy)
+            expo2, _ = _raw_exposure(self.b, rows, r2, z[:, bad])
+            ok_expo2 = expo2 <= _raw_exposure_limit(self.policy)
+            ok2 = ok_q2 & ok_expo2
             for k, j in enumerate(bad):
                 if ok2[k]:
                     self.publish(rows, [cols[j]], r2[:, [k]], s_i)
                     self.report([cols[j]], group, "HIGH_PRECISION", int(rows.sum()), rank,
-                                cw2[[k]], craw2[[k]], note)
+                                cw2[[k]], craw2[[k]], note, expo2[[k]])
                 else:
+                    why = "raw_exposure_uncertified" if ok_q2[k] else "certificate_failed_after_high_precision"
                     self.report([cols[j]], group, "QUARANTINE", int(rows.sum()), rank, cw2[[k]], craw2[[k]],
-                                "certificate_failed_after_high_precision")
+                                why, expo2[[k]])
             return
         for j in bad:
-            self.report([cols[j]], group, "QUARANTINE", int(rows.sum()), f.rank, cw[[j]], craw[[j]],
-                        "certificate_failed")
+            why = "raw_exposure_uncertified" if ok_q[j] else "certificate_failed"
+            self.report([cols[j]], group, "QUARANTINE", int(rows.sum()), f.rank, cw[[j]], craw[[j]], why, expo[[j]])
 
     def compact(self, rows, cols, group, packed=None):
         """Gather Q_I once, direct Gram factor (cached), multi-RHS solve, certify; else robust."""
@@ -265,16 +302,20 @@ class _Run:
         t0 = self.tick("rhs_ms", t0)
         r, bound = apply_gram(qi, f, z, h)
         t0 = self.tick("solve_ms", t0)
-        ok, cw, craw = certified(bound, z, y, s_i, self.policy)
+        ok_q, cw, craw = certified(bound, z, y, s_i, self.policy)
+        expo, _ = _raw_exposure(self.b, rows, r, z)
+        ok = ok_q & (expo <= _raw_exposure_limit(self.policy))
         self.tick("verify_ms", t0)
         idx = np.flatnonzero(ok)
         if idx.size:
             good = [cols[k] for k in idx]
             self.publish(rows, good, r[:, idx], s_i)
-            self.report(good, group, "DIRECT", int(rows.sum()), f.rank, cw[idx], craw[idx])
-        bad = [cols[k] for k in np.flatnonzero(~ok)]
-        if bad:
-            self.robust(rows, bad, group, packed, note="gram_certificate_failed")
+            self.report(good, group, "DIRECT", int(rows.sum()), f.rank, cw[idx], craw[idx], raw_expo=expo[idx])
+        bad_idx = np.flatnonzero(~ok)
+        if bad_idx.size:
+            bad = [cols[k] for k in bad_idx]
+            why = "gram_raw_exposure_failed" if ok_q[bad_idx].all() else "gram_certificate_failed"
+            self.robust(rows, bad, group, packed, note=why)
 
     def dense(self, groups):
         """B3: H = Q^T Z0 in one GEMM, complement Gram per group, one GEMM projection and check."""
@@ -307,6 +348,7 @@ class _Run:
         r0 = np.where(valid, z0 - b.q @ c, 0.0)
         t0 = self.tick("solve_ms", t0)
         g = b.q.T @ r0
+        raw_proj = b.weighted_x.T @ r0 if b.weighted_x is not None and b.weighted_x.shape[1] else None
         gamma = 4.0 * np.sqrt(b.q.shape[0]) * EPS
         pos = 0
         for gi, ((rows, cols, packed), f) in enumerate(zip(groups, factors)):
@@ -321,16 +363,20 @@ class _Run:
             r = r0[rows][:, sl]
             s_i = b.sqrt_w[rows]
             bound = (_norms(g[:, sl]) + gamma * _norms(r)) / f.sigma_floor + gamma * (_norms(z) + _norms(c[:, sl]))
-            ok, cw, craw = certified(bound, z, y[rows][:, sl], s_i, self.policy)
+            ok_q, cw, craw = certified(bound, z, y[rows][:, sl], s_i, self.policy)
+            expo, _ = _raw_exposure(b, rows, r, z, None if raw_proj is None else raw_proj[:, sl])
+            ok = ok_q & (expo <= _raw_exposure_limit(self.policy))
             route = "COMPLEMENT" if (~rows).any() else "DIRECT"
             idx = np.flatnonzero(ok)
             if idx.size:
                 good = [cols[k2] for k2 in idx]
                 self.publish(rows, good, r[:, idx], s_i)
-                self.report(good, group, route, int(rows.sum()), f.rank, cw[idx], craw[idx])
-            bad = [cols[k2] for k2 in np.flatnonzero(~ok)]
-            if bad:
-                self.robust(rows, bad, group, packed, note="complement_certificate_failed")
+                self.report(good, group, route, int(rows.sum()), f.rank, cw[idx], craw[idx], raw_expo=expo[idx])
+            bad_idx = np.flatnonzero(~ok)
+            if bad_idx.size:
+                bad = [cols[k2] for k2 in bad_idx]
+                why = "complement_raw_exposure_failed" if ok_q[bad_idx].all() else "complement_certificate_failed"
+                self.robust(rows, bad, group, packed, note=why)
         self.tick("verify_ms", t0)
 
     def counts(self, n_groups: int) -> dict:
