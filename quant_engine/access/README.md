@@ -98,9 +98,14 @@ no value are filled again). Ridge declares its J_t sample in YAML (`inputs.sampl
 | block | map key + field | repeated gathers of the same field |
 
 An axis keeps its label while its content is equal, so a stable universe reuses maps day after day.
+Eviction diagnostics (`Ring._evicted`) and shared day axes (`DataAccess._day_axis`) are strictly bounded
+and finished days are released via `release_day(di)`.
 `share_day_axis(di, plans)` is the global request of one DI: one fused open per partition for the
-union of columns every alpha needs on that day, and one axis for every context of that DI. The daily
-runner `run_use_day` calls it (via `Engine.prepare_day`) before running the groups of the DI; a partition
+union of columns every alpha needs on that day, and one axis for every context of that DI. For multi-day
+blocks and Dask shards, `DataAccess.preload_plans` / `preload_refs` batch-loads each calendar month (or
+configured `block_days`) plus its lookback halo via Polars `scan_parquet` with column projection and
+predicate pushdown into the raw ring before stepping day-by-day (`available_time <= cutoff(DI)`). The daily
+runner `run_use_day` calls `Engine.prepare_day` before running the groups of the DI; a partition
 refused there (duplicate key, corrupt content) is skipped, so only the groups reading it are quarantined.
 
 ## Commands (tool index)

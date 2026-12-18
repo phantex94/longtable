@@ -38,13 +38,22 @@ class RingStats:
 
 @dataclass
 class Ring:
-    """LRU cache with a byte budget; budget 0 disables holding (every get rebuilds)."""
+    """LRU cache with a byte budget and bounded eviction history; budget 0 disables holding."""
     name: str
     budget_bytes: int
+    evicted_limit: int = 4096
     stats: RingStats = field(default_factory=RingStats)
     _items: OrderedDict = field(default_factory=OrderedDict)
     _sizes: dict = field(default_factory=dict)
-    _evicted: set = field(default_factory=set)
+    _evicted: OrderedDict = field(default_factory=OrderedDict)
+
+    def _remember_evicted(self, key: tuple) -> None:
+        if self.evicted_limit <= 0:
+            return
+        self._evicted[key] = None
+        self._evicted.move_to_end(key)
+        while len(self._evicted) > self.evicted_limit:
+            self._evicted.popitem(last=False)
 
     def get(self, key: tuple, build: Callable[[], Any], *, valid: Callable[[Any], bool] | None = None) -> Any:
         if key in self._items and (valid is None or valid(self._items[key])):
@@ -69,18 +78,20 @@ class Ring:
     def put(self, key: tuple, value: Any) -> None:
         size = nbytes_of(value)
         if self.budget_bytes <= 0 or size > self.budget_bytes:
-            self._evicted.add(key)
+            self._remember_evicted(key)
             return
+        self._evicted.pop(key, None)
         if key in self._items:
             self.stats.held_bytes -= self._sizes[key]
         self._items[key] = value
+        self._items.move_to_end(key)
         self._sizes[key] = size
         self.stats.held_bytes += size
         while self.stats.held_bytes > self.budget_bytes:
             old, _ = self._items.popitem(last=False)
             self.stats.held_bytes -= self._sizes.pop(old)
             self.stats.evictions += 1
-            self._evicted.add(old)
+            self._remember_evicted(old)
         self.stats.peak_bytes = max(self.stats.peak_bytes, self.stats.held_bytes)
 
     def __contains__(self, key: tuple) -> bool:

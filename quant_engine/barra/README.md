@@ -16,7 +16,7 @@ summary = run_barra(load_config("configs/barra/tiny.yaml"))   # tables + timings
 | Function | Does |
 |---|---|
 | `load_config(path)` / `parse_config(dict)` | validate every field (all required, unknown keys refused, dotted names in errors) |
-| `run_days(fixture, store, days, path=, policy=, shape=)` | one path (B0..B3) over use_days through `Engine.run` (PIT, fallback, commit) |
+| `run_days(fixture, store, days, path=, policy=, shape=, block_days=)` | one path (B0..B3) over use_days through `Engine` with calendar-month/block Polars preload and atomic `commit_batch` (PIT, fallback, commit) |
 | `run_dask(client, fixture, store, shard_days=, ...)` | B4: B3 per date block in Dask worker processes; tasks return small summaries only |
 | `evaluate(config)` | error table per published column vs stored-Q_I SVD and raw SX_I WLS + route table per day |
 | `benchmark(config)` | paired timings (warm-up + repetitions, paths interleaved), restart / incremental / Dask parity vs B3 |

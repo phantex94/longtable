@@ -10,7 +10,7 @@ import json
 import time
 from dataclasses import asdict, replace
 from datetime import date
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 import polars as pl
@@ -20,7 +20,7 @@ from .catalog import Catalog
 from .planner import Dag, Planner
 from .records import (RESERVED_OUTPUT_COLUMNS, SPARSE_EVENT, AlignedBlock, AlphaSpec, DayPlan, Operator,
                       OperatorResult, Reason, Receipt, Refusal, Status)
-from .storage import OutputStore, read_partition
+from .storage import OutputStore, StagedOutput, read_partition
 from .temporal import Calendar
 
 GATE_DEPTH_UNSET = "max_fallback_depth_unset"
@@ -189,6 +189,27 @@ def draft_receipt(plan: DayPlan, alpha: AlphaSpec, *, status: Status, source_pla
         diagnostics=diagnostics or {})
 
 
+def partition_blocks(days: Sequence[date], block_days: int | None = None) -> list[tuple[date, ...]]:
+    """Group sessions into calendar-month blocks (default) or fixed-size blocks of `block_days` sessions."""
+    seq = tuple(days)
+    if not seq:
+        return []
+    if block_days is not None:
+        if block_days < 1:
+            raise ValueError(f"block_days must be >= 1, got {block_days}")
+        return [seq[i:i + block_days] for i in range(0, len(seq), block_days)]
+    blocks: list[list[date]] = []
+    prev_ym: tuple[int, int] | None = None
+    for d in seq:
+        ym = (d.year, d.month)
+        if ym != prev_ym:
+            blocks.append([d])
+            prev_ym = ym
+        else:
+            blocks[-1].append(d)
+    return [tuple(b) for b in blocks]
+
+
 def validate_and_commit(frame: pl.DataFrame | None, draft: Receipt, store: OutputStore) -> Receipt:
     """Stage, verify and publish one output group/day through the single writer."""
     if draft.status in (Status.FRESH, Status.FALLBACK) and frame is None:
@@ -214,11 +235,14 @@ class Engine:
         self.watch = catalog.watch       # one exclusive-time ledger for catalog, planner, store and data access
         store.watch = self.watch
         self.planner = Planner(catalog, calendar, dag, max_fallback_depth=max_fallback_depth, verify=self._verify,
-                               watch=self.watch)
+                               committed=self._settled, watch=self.watch)
         self.release_gate = [GATE_DEPTH_UNSET] if max_fallback_depth is None else []
         self.kernel_runs: list[tuple[str, str]] = []  # (alpha, day) per kernel execution
         self.stage_ms: list[dict] = []  # per kernel run / commit: wall ms of load, kernel, commit
         self._frames: dict[tuple[str, date], pl.DataFrame] = {}
+        self._day_frames: dict[tuple[str, date], pl.DataFrame] = {}
+        self._block_frames: dict[tuple[str, date], pl.DataFrame] = {}
+        self._checked_receipts: set[tuple[str, int]] = set()
         self._model_refs: dict[tuple[str, date], str | None] = {}  # operator provenance (L2 model id)
         self._evidence: dict[tuple[str, date], dict] = {}
         self._manifest_planner = Planner(catalog, calendar, dag, watch=self.watch)
@@ -234,6 +258,9 @@ class Engine:
 
     def _check_receipt(self, name: str, di: date, receipt: Receipt) -> None:
         """Verify a committed receipt matches this DAG's operator version, binding and parent receipts."""
+        cache_key = (receipt.key, receipt.commit_seq)
+        if cache_key in self._checked_receipts:
+            return
         alpha = self.dag[name]
         version = f"{alpha.operator.name}@{alpha.operator.version}"
         if receipt.operator_version != version:
@@ -243,7 +270,7 @@ class Engine:
             raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "cutoff"})
         expected = self._bindings[name]
         if receipt.resolved_di is not None:
-            origin = self._manifest_planner.resolve(name, date.fromisoformat(receipt.resolved_di))
+            origin = self._manifest_planner.resolve_one(name, date.fromisoformat(receipt.resolved_di))
             if origin.status != Status.FRESH or origin.source_snapshots() != receipt.source_snapshots:
                 raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "source_snapshots"})
             expected = self._output_binding(origin)
@@ -267,6 +294,19 @@ class Engine:
                 if model.model_id != receipt.model_ref:
                     raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "committed_model": receipt.model_ref,
                                                             "resolved_model": model.model_id})
+        self._checked_receipts.add(cache_key)
+
+    def _settled(self, plan: DayPlan) -> DayPlan | None:
+        """Stop prefix walk at a verified committed FALLBACK or UNAVAILABLE predecessor receipt."""
+        receipt = self.store.receipt(plan.alpha, plan.requested_di.isoformat(), self.catalog.snapshot)
+        if receipt is None:
+            return None
+        self._check_receipt(plan.alpha, plan.requested_di, receipt)
+        expected_reason = plan.fallback_reason.value if plan.fallback_reason else None
+        if receipt.status in (Status.FALLBACK, Status.UNAVAILABLE) and receipt.fallback_reason == expected_reason:
+            origin = date.fromisoformat(receipt.resolved_di) if receipt.resolved_di else None
+            return replace(plan, status=receipt.status, resolved_di=origin, fallback_depth=receipt.fallback_depth)
+        raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "plan": plan.status.value})
 
     def _quarantined(self, plan: DayPlan, evidence: dict) -> DayPlan:
         self._evidence[(plan.alpha, plan.requested_di)] = evidence
@@ -343,8 +383,30 @@ class Engine:
         if not groups:
             return
         with self.watch.section("prepare"):
-            plans = [self._manifest_planner.resolve(a.name, di) for a in groups]
+            plans = [self._manifest_planner.resolve_one(a.name, di) for a in groups]
             self.data_access().share_day_axis(di, plans, metas=[a.operator.context for a in groups])
+
+    def prepare_block(self, days: Sequence[date], names: Sequence[str] | None = None) -> int:
+        """Batch-preload raw partitions for all ctx L1 groups over a block of days via Polars scan_parquet."""
+        wanted = set(names) if names is not None else None
+        groups = [a for a in self.dag.alphas.values()
+                  if a.level == "L1" and a.operator.context is not None and (wanted is None or a.name in wanted)]
+        if not groups or not days:
+            return 0
+        with self.watch.section("prepare"):
+            plans = [self._manifest_planner.resolve_one(a.name, di) for di in days for a in groups]
+            return self.data_access().preload_plans(plans, tolerant=True)
+
+    def release_day(self, di: date) -> None:
+        """Drop per-day cached frames and shared day axis once the use_day completes."""
+        for k in [k for k in self._day_frames if k[1] == di]:
+            del self._day_frames[k]
+        if self.access is not None:
+            self.access.release_day(di)
+
+    def release_block(self) -> None:
+        """Drop in-block cached frames after the block commits."""
+        self._block_frames.clear()
 
     def materialize(self, name: str, day: date) -> pl.DataFrame | None:
         """FRESH output of (name, day): committed copy or the cached computation; None if not FRESH."""
@@ -352,8 +414,63 @@ class Engine:
             return None
         if (name, day) in self._frames:
             return self._frames[(name, day)]
+        if (name, day) in self._day_frames:
+            return self._day_frames[(name, day)]
+        if (name, day) in self._block_frames:
+            return self._block_frames[(name, day)]
         receipt = self.store.receipt(name, day.isoformat(), self.catalog.snapshot)
-        return self.store.read(receipt)
+        frame = self.store.read(receipt)
+        self._day_frames[(name, day)] = frame
+        return frame
+
+    def _prepare_output(self, name: str, di: date, *, keep_block_frame: bool = False) -> tuple[Receipt, pl.DataFrame | None]:
+        """Decide, compute or carry one output group at DI and return (draft_receipt, frame)."""
+        alpha = self.dag[name]
+        plan = self.planner.resolve(name, di)
+        if plan.status == Status.FALLBACK:
+            target = self.planner.resolve(alpha.name, plan.resolved_di)
+            frame = self.materialize(alpha.name, plan.resolved_di)
+            if frame is None:
+                raise Refusal(Reason.FALLBACK_TARGET_NOT_FRESH, {"plan": plan.alpha, "target": str(plan.resolved_di)})
+            frame = frame.with_columns(pl.lit(plan.requested_di.isoformat()).alias("use_day"))
+            draft = draft_receipt(plan, alpha, status=Status.FALLBACK, source_plan=target, release_gate=self.release_gate,
+                                  diagnostics={"binding": self._output_binding(target)})
+            draft = replace(draft, model_ref=self.model_ref(alpha.name, plan.resolved_di))
+            return draft, frame
+        if plan.status == Status.FRESH:
+            frame = self._frames.pop((name, di), None)
+            frame = self.compute(plan) if frame is None else frame
+            self._day_frames[(name, di)] = frame
+            if keep_block_frame:
+                self._block_frames[(name, di)] = frame
+            draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate,
+                                  diagnostics={"binding": self._output_binding(plan)})
+            draft = replace(draft, model_ref=self._model_refs.get((name, di)))
+            return draft, frame
+        if plan.status == Status.QUARANTINED:
+            diag = {**self._evidence.get((name, di), {}), "binding": self._bindings[name]}
+            draft = draft_receipt(plan, alpha, status=Status.QUARANTINED, source_plan=plan,
+                                  release_gate=self.release_gate, diagnostics=diag)
+            return draft, None
+        diag = {**self._predecessor_note(name, di), "binding": self._bindings[name]}
+        draft = draft_receipt(plan, alpha, status=Status.UNAVAILABLE, source_plan=None, release_gate=self.release_gate,
+                              diagnostics=diag)
+        return draft, None
+
+    def stage_group(self, name: str, di: date, *, fast: bool = True,
+                    keep_block_frame: bool = False) -> tuple[Receipt | None, StagedOutput | None]:
+        """Return (existing_receipt, None) if already committed, else (None, staged_output) ready for commit_batch."""
+        done = self.store.receipt(name, di.isoformat(), self.catalog.snapshot)
+        if done is not None:
+            self._check_receipt(name, di, done)
+            return done, None
+        draft, frame = self._prepare_output(name, di, keep_block_frame=keep_block_frame)
+        if draft.status in (Status.FRESH, Status.FALLBACK) and frame is None:
+            raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "missing"})
+        if draft.status not in (Status.FRESH, Status.FALLBACK) and frame is not None:
+            raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "not allowed for status"})
+        staged = self.store.stage_fast(draft, frame) if fast else self.store.stage(draft, frame)
+        return None, staged
 
     def carry(self, plan: DayPlan) -> Receipt:
         """Whole-group fallback: copy the resolved day's FRESH rows under the requested use_day."""
@@ -375,34 +492,17 @@ class Engine:
 
     def run(self, name: str, di: date) -> Receipt:
         """Decide, execute and commit one output group at DI (idempotent; exact binding and dependencies only)."""
-        alpha = self.dag[name]
         done = self.store.receipt(name, di.isoformat(), self.catalog.snapshot)
         if done is not None:
             self._check_receipt(name, di, done)
             return done
-        plan = self.planner.resolve(name, di)
-        if plan.status == Status.FALLBACK:
-            return self.carry(plan)
-        if plan.status == Status.FRESH:
-            frame = self._frames.pop((name, di), None)
-            frame = self.compute(plan) if frame is None else frame
-            draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate,
-                                  diagnostics={"binding": self._output_binding(plan)})
-            draft = replace(draft, model_ref=self._model_refs.get((name, di)))
-            t0 = time.perf_counter()
-            receipt = validate_and_commit(frame, draft, self.store)
+        draft, frame = self._prepare_output(name, di)
+        t0 = time.perf_counter()
+        receipt = validate_and_commit(frame, draft, self.store)
+        if draft.status == Status.FRESH:
             self.stage_ms.append({"alpha": name, "day": di.isoformat(), "stage": "commit",
                                   "commit_ms": (time.perf_counter() - t0) * 1e3})
-            return receipt
-        if plan.status == Status.QUARANTINED:
-            diag = {**self._evidence.get((name, di), {}), "binding": self._bindings[name]}
-            draft = draft_receipt(plan, alpha, status=Status.QUARANTINED, source_plan=plan,
-                                  release_gate=self.release_gate, diagnostics=diag)
-            return validate_and_commit(None, draft, self.store)
-        diag = {**self._predecessor_note(name, di), "binding": self._bindings[name]}
-        draft = draft_receipt(plan, alpha, status=Status.UNAVAILABLE, source_plan=None, release_gate=self.release_gate,
-                              diagnostics=diag)
-        return validate_and_commit(None, draft, self.store)
+        return receipt
 
     def _predecessor_note(self, name: str, di: date) -> dict:
         """Why no carry was possible: the previous day's effective status."""
@@ -418,6 +518,23 @@ class Engine:
 
 
 def run_use_day(engine: Engine, di: date) -> dict[str, Receipt]:
-    """All output groups of one use_day in topological order L1 -> L2 -> L3 (one shared scan per DI first)."""
+    """All output groups of one use_day in topological order L1 -> L2 -> L3 (one shared scan + atomic commit_batch)."""
     engine.prepare_day(di)
-    return {name: engine.run(name, di) for name in engine.dag.order}
+    out: dict[str, Receipt] = {}
+    staged_names: list[str] = []
+    staged_items: list[StagedOutput] = []
+    try:
+        for name in engine.dag.order:
+            existing, staged = engine.stage_group(name, di, fast=True)
+            if existing is not None:
+                out[name] = existing
+            elif staged is not None:
+                staged_names.append(name)
+                staged_items.append(staged)
+        if staged_items:
+            committed = engine.store.commit_batch(staged_items, fsync_files=False)
+            for name, rec in zip(staged_names, committed):
+                out[name] = rec
+    finally:
+        engine.release_day(di)
+    return out

@@ -74,3 +74,10 @@ Edits here never change the business contract, acceptance thresholds or referenc
   immutable receipt compatibility, empty and unsafe fits, range fallback, ID alignment and timestamp decoding.
   The migration comparison now distinguishes new binding metadata from the original receipt schema.
   The reference implementations and acceptance thresholds are unchanged.
+
+## 2026-12-19 — LTQE-11 (Storage, Ring Retention & Block Preloading Performance)
+- Updated `quant_engine/README.md`, `quant_engine/access/README.md` and `quant_engine/ridge/README.md` for
+  O(1) incremental `receipts.jsonl` indexing (tail-only crash recovery, disposable `.receipts.idx` offset cache,
+  `commit_batch`), bounded `Planner` predecessor lookup and `Ring` / day-axis retention, and Polars
+  `scan_parquet` calendar-month / configurable block preloading with day-by-day PIT stepping.
+  Reason: LTQE-7 Major #2 & #3 and GitHub issue #1; no business contract, acceptance threshold or reference changed.

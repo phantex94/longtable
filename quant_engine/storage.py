@@ -9,13 +9,16 @@ import fcntl
 import itertools
 import json
 import os
+import threading
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Sequence
 
 import numpy as np
 import polars as pl
+import pyarrow.parquet as pq
 
 from .catalog import Catalog
 from .profiling import Stopwatch
@@ -23,6 +26,19 @@ from .records import PartitionRef, Reason, Receipt, Refusal, Status
 from .temporal import known_ns, to_ns
 
 _STAGE_SEQUENCE = itertools.count()
+_TAIL_CHUNK = 4096
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _thread_lock_for(root: Path) -> threading.Lock:
+    key = root.resolve()
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _THREAD_LOCKS[key] = lock
+        return lock
 
 
 def read_partition(catalog: Catalog, ref: PartitionRef, columns: tuple[str, ...],
@@ -99,6 +115,65 @@ def _receipt_from_json(raw: dict) -> Receipt:
     return Receipt(**{**raw, "status": Status(raw["status"])})
 
 
+def _receipt_to_dict(rec: Receipt) -> dict:
+    """Shallow dict for JSON serialization without recursive dataclasses.asdict deep-copy."""
+    d = dict(rec.__dict__)
+    d["status"] = rec.status.value
+    return d
+
+
+def _extract_str(line: bytes, marker: bytes, start: int, end: int) -> tuple[str, int] | None:
+    i = line.find(marker, start, end)
+    if i < 0:
+        return None
+    vstart = i + len(marker)
+    vend = line.find(b'"', vstart, end)
+    if vend < 0:
+        return None
+    raw = line[vstart:vend]
+    if b"\\" in raw:
+        return None
+    return raw.decode("utf8"), vend + 1
+
+
+def _extract_key_kind(line: bytes) -> tuple[str, str]:
+    """Fast (kind, key) extraction from a receipts.jsonl line; falls back to json.loads on any non-standard layout."""
+    if line.startswith(b'{"output_group": "'):
+        diag_pos = line.find(b', "diagnostics":')
+        if diag_pos > 0:
+            og = _extract_str(line, b'"output_group": "', 0, diag_pos)
+            if og is not None:
+                ud = _extract_str(line, b', "use_day": "', og[1], diag_pos)
+                if ud is not None:
+                    seq_pos = line.find(b', "commit_seq": ', ud[1], diag_pos)
+                    if seq_pos > 0:
+                        sn = _extract_str(line, b', "snapshot": "', seq_pos, diag_pos)
+                        if sn is not None:
+                            kd = _extract_str(line, b', "kind": "', sn[1], diag_pos)
+                            if kd is not None:
+                                return kd[0], f"{kd[0]}:{og[0]}:{ud[0]}:{sn[0]}"
+    raw = json.loads(line)
+    kind = raw.get("kind", "alpha")
+    return kind, f"{kind}:{raw['output_group']}:{raw['use_day']}:{raw['snapshot']}"
+
+
+def _check_unique_keys(draft: Receipt, frame: pl.DataFrame) -> None:
+    key = [c for c in ("instrument_id", "segment_pos") if c in frame.columns]
+    if not key or frame.height <= 1:
+        return
+    if key == ["instrument_id"] and frame["instrument_id"].dtype.is_integer():
+        ids = frame["instrument_id"].to_numpy()
+        if (ids[1:] > ids[:-1]).all():
+            return
+    if frame.select(key).is_duplicated().any():
+        raise Refusal(Reason.INVALID_INPUT, {"output": draft.key, "duplicate_keys": True})
+
+
+def _same_receipt(a: Receipt, b: Receipt) -> bool:
+    return (all(getattr(a, f) == getattr(b, f) for f in PROVENANCE_FIELDS)
+            and a.diagnostics == json.loads(json.dumps(b.diagnostics, default=str)))
+
+
 class OutputStore:
     """Committed outputs and artifacts of one store root; receipts.jsonl is the visibility log."""
 
@@ -108,48 +183,159 @@ class OutputStore:
         (self.root / "_staging").mkdir(exist_ok=True)
         self.log = self.root / "receipts.jsonl"
         self.log.touch()
+        self._idx_path = self.root / ".receipts.idx"
         self.crash_at = crash_at  # None | "after_stage" | "after_publish"
-        self._parsed: list[Receipt] = []
+        self._entries: list[tuple[int, int, str, str]] = []   # (offset, length, kind, key)
+        self._latest_idx: dict[str, int] = {}
+        self._parsed: dict[int, Receipt] = {}
         self._parsed_bytes = 0
+        self._idx_synced_bytes = 0
         self._latest: dict[str, Receipt] = {}
+        self._stat_sig: tuple[int, int, int] | None = None
+        self._created_dirs: set[Path] = set()
+        self.commit_count = 0
         self.watch = Stopwatch()  # the Engine shares its own
 
     @contextmanager
     def _lock(self):
-        with open(self.root / ".writer.lock", "w") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+        with _thread_lock_for(self.root):
+            with open(self.root / ".writer.lock", "a") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+
+    def _reset_index(self) -> None:
+        self._entries.clear()
+        self._latest_idx.clear()
+        self._parsed.clear()
+        self._latest.clear()
+        self._parsed_bytes = 0
+        self._idx_synced_bytes = 0
+        self._stat_sig = None
+
+    def _try_load_idx(self, log_handle, log_size: int) -> bool:
+        """Load disposable byte-offset index if verified against receipts.jsonl boundaries."""
+        if not self._idx_path.is_file():
+            return False
+        try:
+            raw = self._idx_path.read_bytes()
+        except OSError:
+            return False
+        cut = raw.rfind(b"\n")
+        if cut < 0:
+            return False
+        entries: list[tuple[int, int, str, str]] = []
+        latest: dict[str, int] = {}
+        try:
+            for line in raw[:cut].decode("utf8").splitlines():
+                if not line:
+                    continue
+                off_s, len_s, kind, key = line.split("\t")
+                idx = len(entries)
+                entries.append((int(off_s), int(len_s), kind, key))
+                latest[key] = idx
+        except (ValueError, UnicodeDecodeError):
+            return False
+        if not entries:
+            return False
+        last_off, last_len, last_kind, last_key = entries[-1]
+        if last_off + last_len > log_size:
+            return False
+        # Verify first and last entry directly against receipts.jsonl (no hashes, pure content check).
+        for off, length, kind, key in (entries[0], entries[-1]):
+            log_handle.seek(off)
+            chunk = log_handle.read(length)
+            if len(chunk) != length or not chunk.endswith(b"\n"):
+                return False
             try:
-                yield
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+                if _extract_key_kind(chunk) != (kind, key):
+                    return False
+            except (ValueError, KeyError):
+                return False
+        self._entries = entries
+        self._latest_idx = latest
+        self._parsed_bytes = last_off + last_len
+        self._idx_synced_bytes = self._parsed_bytes
+        return True
+
+    def _materialize(self, idx: int, handle=None) -> Receipt:
+        hit = self._parsed.get(idx)
+        if hit is not None:
+            return hit
+        off, length, _, key = self._entries[idx]
+        if handle is None:
+            with self.log.open("rb") as h:
+                h.seek(off)
+                raw = h.read(length)
+        else:
+            handle.seek(off)
+            raw = handle.read(length)
+        rec = _receipt_from_json(json.loads(raw))
+        self._parsed[idx] = rec
+        if self._latest_idx.get(key) == idx:
+            self._latest[key] = rec
+        return rec
 
     def receipts(self, kind: str | None = None) -> list[Receipt]:
         """Committed receipts; a torn last line (writer died mid-append) is invisible."""
         self._refresh()
-        return [r for r in self._parsed if kind is None or r.kind == kind]
+        wanted = [i for i, (_, _, k, _) in enumerate(self._entries) if kind is None or k == kind]
+        if any(i not in self._parsed for i in wanted):
+            with self.log.open("rb") as handle:
+                return [self._materialize(i, handle) for i in wanted]
+        return [self._parsed[i] for i in wanted]
 
     def _refresh(self) -> None:
-        """Parse only the complete lines appended since the last call."""
+        """Index only the complete lines appended since the last call."""
         with self.watch.section("receipt_index"):
             self._refresh_tail()
 
     def _refresh_tail(self) -> None:
+        st = os.stat(self.log)
+        sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+        if sig == self._stat_sig:
+            return
+        if self._stat_sig is not None and (st.st_ino != self._stat_sig[0] or st.st_size < self._parsed_bytes):
+            self._reset_index()
+        if st.st_size > self._parsed_bytes:
+            with self.log.open("rb") as handle:
+                if self._parsed_bytes == 0 and st.st_size > 0:
+                    self._try_load_idx(handle, st.st_size)
+                if st.st_size > self._parsed_bytes:
+                    base = self._parsed_bytes
+                    handle.seek(base)
+                    tail = handle.read()
+                    complete_len = tail.rfind(b"\n") + 1
+                    pos = 0
+                    for line in tail[:complete_len].splitlines(keepends=True):
+                        if line.strip():
+                            kind, key = _extract_key_kind(line)
+                            idx = len(self._entries)
+                            self._entries.append((base + pos, len(line), kind, key))
+                            self._latest_idx[key] = idx
+                            self._latest.pop(key, None)
+                        pos += len(line)
+                    self._parsed_bytes = base + complete_len
+        self._stat_sig = sig
+
+    def _receipt_loaded(self, key: str) -> Receipt | None:
+        idx = self._latest_idx.get(key)
+        return None if idx is None else self._materialize(idx)
+
+    def preload_keys(self, keys: Sequence[str]) -> None:
+        """Materialize multiple already-indexed receipt keys through a single file handle."""
+        todo = [self._latest_idx[k] for k in keys if k in self._latest_idx and self._latest_idx[k] not in self._parsed]
+        if not todo:
+            return
         with self.log.open("rb") as handle:
-            if handle.seek(0, os.SEEK_END) < self._parsed_bytes:   # log replaced: parse from scratch
-                self._parsed, self._parsed_bytes, self._latest = [], 0, {}
-            handle.seek(self._parsed_bytes)
-            tail = handle.read()
-        complete = tail[: tail.rfind(b"\n") + 1]
-        for text in complete.decode("utf8").splitlines():
-            if text.strip():
-                receipt = _receipt_from_json(json.loads(text))
-                self._parsed.append(receipt)
-                self._latest[receipt.key] = receipt
-        self._parsed_bytes += len(complete)
+            for idx in todo:
+                self._materialize(idx, handle)
 
     def receipt(self, group: str, use_day: str, snapshot: str, kind: str = "alpha") -> Receipt | None:
         self._refresh()
-        return self._latest.get(f"{kind}:{group}:{use_day}:{snapshot}")
+        return self._receipt_loaded(f"{kind}:{group}:{use_day}:{snapshot}")
 
     def read(self, receipt: Receipt) -> pl.DataFrame:
         if receipt.path is None:
@@ -157,77 +343,216 @@ class OutputStore:
         with self.watch.section("output_read"):
             return pl.read_parquet(self.root / receipt.path)
 
-    def stage(self, draft: Receipt, frame: pl.DataFrame | None) -> StagedOutput:
-        """Write the frame to staging and verify it reads back with unique keys."""
+    def _stage(self, draft: Receipt, frame: pl.DataFrame | None, *, verify_full: bool) -> StagedOutput:
         if frame is None:
             return StagedOutput(replace(draft, row_count=0, path=None), None, None)
-        key = [c for c in ("instrument_id", "segment_pos") if c in frame.columns]   # segmented: one row per value
-        if key and frame.select(key).is_duplicated().any():
-            raise Refusal(Reason.INVALID_INPUT, {"output": draft.key, "duplicate_keys": True})
+        _check_unique_keys(draft, frame)
         name = f"{draft.kind}-{draft.output_group}-{draft.use_day}-pid{os.getpid()}-n{next(_STAGE_SEQUENCE)}.parquet"
         path = self.root / "_staging" / name.replace("/", "_")
         with self.watch.section("write"):
-            frame.write_parquet(path)
+            frame.write_parquet(path, compression="snappy", statistics=False)
         with self.watch.section("verify"):
-            back = pl.read_parquet(path)
-            if not frames_identical(back, frame):
-                raise Refusal(Reason.CORRUPT_PARTITION, {"staging": str(path)})
+            if verify_full:
+                back = pl.read_parquet(path)
+                if not frames_identical(back, frame):
+                    raise Refusal(Reason.CORRUPT_PARTITION, {"staging": str(path)})
+            else:
+                try:
+                    with open(path, "rb") as handle:
+                        meta = pq.read_metadata(handle)
+                    ok = meta.num_rows == frame.height and meta.schema.to_arrow_schema().names == frame.columns
+                except Exception:
+                    ok = False
+                if not ok:
+                    raise Refusal(Reason.CORRUPT_PARTITION, {"staging": str(path)})
         if self.crash_at == "after_stage":
             raise InjectedCrash("after_stage")
         return StagedOutput(replace(draft, row_count=frame.height), frame, path)
 
-    def commit(self, staged: StagedOutput) -> Receipt:
-        """Single-writer publish; an equal retry is a no-op, a different one is refused."""
-        with self.watch.section("commit"):
-            return self._commit(staged)
+    def stage(self, draft: Receipt, frame: pl.DataFrame | None) -> StagedOutput:
+        """Write the frame to staging and verify unique keys plus Parquet footer, schema and row count."""
+        return self._stage(draft, frame, verify_full=False)
 
-    def _commit(self, staged: StagedOutput) -> Receipt:
-        draft = staged.receipt
+    def stage_fast(self, draft: Receipt, frame: pl.DataFrame | None) -> StagedOutput:
+        """Stage with Parquet footer/schema/row-count integrity check (respects test subclasses of stage)."""
+        if type(self).stage is not OutputStore.stage:
+            return self.stage(draft, frame)
+        return self._stage(draft, frame, verify_full=False)
+
+    def commit(self, staged: StagedOutput, *, fsync_files: bool = False) -> Receipt:
+        """Single-writer publish; an equal retry is a no-op, a different one is refused."""
+        return self.commit_batch((staged,), fsync_files=fsync_files)[0]
+
+    def commit_batch(self, staged_list: Sequence[StagedOutput], *, fsync_files: bool = False) -> list[Receipt]:
+        """Single-lock atomic batch publish with incremental O(1) receipts.jsonl append and one log fsync."""
+        if not staged_list:
+            return []
+        with self.watch.section("commit"):
+            return self._commit_batch(staged_list, fsync_files=fsync_files)
+
+    def _cleanup_staging(self, items: Sequence[StagedOutput]) -> None:
+        for s in items:
+            if s.staging_path is not None:
+                s.staging_path.unlink(missing_ok=True)
+
+    def _commit_batch(self, staged_list: Sequence[StagedOutput], *, fsync_files: bool) -> list[Receipt]:
         with self._lock():
-            existing = self.receipt(draft.output_group, draft.use_day, draft.snapshot, draft.kind)
-            if existing is not None:
-                same = (all(getattr(existing, f) == getattr(draft, f) for f in PROVENANCE_FIELDS)
-                        and existing.diagnostics == json.loads(json.dumps(draft.diagnostics, default=str)))
-                if same and staged.frame is not None:
-                    same = frames_identical(self.read(existing), staged.frame)
-                if staged.staging_path is not None:
-                    staged.staging_path.unlink(missing_ok=True)
-                if not same:
-                    raise Refusal(Reason.CONTENT_CONFLICT, {"key": draft.key})
-                return existing
+            self._refresh()
+            results: list[Receipt | None] = [None] * len(staged_list)
+            new_indices: list[int] = []
+            pending_by_key: dict[str, tuple[int, StagedOutput]] = {}
+            dup_of_new: list[tuple[int, int]] = []
+            to_unlink: list[StagedOutput] = []
+
+            for i, staged in enumerate(staged_list):
+                draft = staged.receipt
+                existing = self._receipt_loaded(draft.key)
+                if existing is not None:
+                    same = _same_receipt(existing, draft)
+                    if same and staged.frame is not None:
+                        same = frames_identical(self.read(existing), staged.frame)
+                    if not same:
+                        self._cleanup_staging(staged_list)
+                        raise Refusal(Reason.CONTENT_CONFLICT, {"key": draft.key})
+                    to_unlink.append(staged)
+                    results[i] = existing
+                elif draft.key in pending_by_key:
+                    first_pos, first_staged = pending_by_key[draft.key]
+                    same = _same_receipt(first_staged.receipt, draft)
+                    if same and staged.frame is not None and first_staged.frame is not None:
+                        same = frames_identical(first_staged.frame, staged.frame)
+                    elif (staged.frame is None) != (first_staged.frame is None):
+                        same = False
+                    if not same:
+                        self._cleanup_staging(staged_list)
+                        raise Refusal(Reason.CONTENT_CONFLICT, {"key": draft.key})
+                    to_unlink.append(staged)
+                    dup_of_new.append((i, first_pos))
+                else:
+                    pending_by_key[draft.key] = (i, staged)
+                    new_indices.append(i)
+
+            self._cleanup_staging(to_unlink)
+            if not new_indices:
+                self.commit_count += len(results)
+                return results  # type: ignore[return-value]
+
             self._drop_torn_tail()
-            seq = len(self.log.read_text().splitlines()) + 1
-            path = None
-            if staged.staging_path is not None:
-                folder = Path(draft.kind) / draft.output_group / f"use_day={draft.use_day}"
-                rel = folder / f"commit{seq:06d}.parquet"
-                attempt = 1
-                while (self.root / rel).exists():  # orphan of a crashed publish: never overwrite it
-                    attempt += 1
-                    rel = folder / f"commit{seq:06d}-attempt{attempt}.parquet"
-                (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            seq = len(self._entries) + 1
+            published: list[tuple[int, Receipt]] = []
+            dirs_to_sync: list[Path] = []
+            dirs_seen: set[Path] = set()
+
+            for i in new_indices:
+                staged = staged_list[i]
+                draft = staged.receipt
+                path = None
+                if staged.staging_path is not None:
+                    folder = Path(draft.kind) / draft.output_group / f"use_day={draft.use_day}"
+                    rel = folder / f"commit{seq:06d}.parquet"
+                    attempt = 1
+                    while (self.root / rel).exists():  # orphan of a crashed publish: never overwrite it
+                        attempt += 1
+                        rel = folder / f"commit{seq:06d}-attempt{attempt}.parquet"
+                    parent = (self.root / rel).parent
+                    if parent not in self._created_dirs:
+                        os.makedirs(parent, exist_ok=True)
+                        self._created_dirs.add(parent)
+                    if fsync_files:
+                        with self.watch.section("fsync"):
+                            _fsync_file(staged.staging_path)
+                    os.replace(staged.staging_path, self.root / rel)
+                    if fsync_files and parent not in dirs_seen:
+                        dirs_seen.add(parent)
+                        dirs_to_sync.append(parent)
+                    path = rel.as_posix()
+                published.append((i, replace(draft, path=path, commit_seq=seq)))
+                seq += 1
+
+            if dirs_to_sync:
                 with self.watch.section("fsync"):
-                    _fsync_file(staged.staging_path)
-                os.replace(staged.staging_path, self.root / rel)
-                with self.watch.section("fsync"):
-                    _fsync_dir((self.root / rel).parent)
-                path = rel.as_posix()
+                    for parent in dirs_to_sync:
+                        _fsync_dir(parent)
+
             if self.crash_at == "after_publish":
                 raise InjectedCrash("after_publish")
-            receipt = replace(draft, path=path, commit_seq=seq)
-            with self.log.open("a", encoding="utf8") as handle:
-                handle.write(json.dumps(asdict(receipt), ensure_ascii=False, default=str) + "\n")
+
+            encoded_lines = [
+                (json.dumps(_receipt_to_dict(rec), ensure_ascii=False, default=str) + "\n").encode("utf8")
+                for _, rec in published
+            ]
+            payload = b"".join(encoded_lines)
+            with self.log.open("ab") as handle:
+                base_off = handle.seek(0, os.SEEK_END)
+                handle.write(payload)
                 handle.flush()
                 with self.watch.section("fsync"):
                     os.fsync(handle.fileno())
-            return receipt
+                st = os.fstat(handle.fileno())
+
+            pos = base_off
+            idx_chunk: list[str] = []
+            for (slot, rec), raw_line in zip(published, encoded_lines):
+                idx = len(self._entries)
+                length = len(raw_line)
+                self._entries.append((pos, length, rec.kind, rec.key))
+                self._latest_idx[rec.key] = idx
+                self._parsed[idx] = rec
+                self._latest[rec.key] = rec
+                idx_chunk.append(f"{pos}\t{length}\t{rec.kind}\t{rec.key}\n")
+                results[slot] = rec
+                pos += length
+
+            self._parsed_bytes = pos
+            self._stat_sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+            self._update_idx(base_off, idx_chunk)
+
+            for slot, first_pos in dup_of_new:
+                results[slot] = results[first_pos]
+
+            self.commit_count += len(results)
+            return results  # type: ignore[return-value]
+
+    def _update_idx(self, base_off: int, new_lines: list[str]) -> None:
+        """Keep the disposable .receipts.idx cache in sync under the writer lock."""
+        try:
+            if base_off == 0:
+                self._idx_path.write_text("".join(new_lines), encoding="utf8")
+                self._idx_synced_bytes = self._parsed_bytes
+            elif self._idx_path.is_file() and self._idx_synced_bytes == base_off:
+                with self._idx_path.open("a", encoding="utf8") as handle:
+                    handle.write("".join(new_lines))
+                self._idx_synced_bytes = self._parsed_bytes
+            elif len(self._entries) >= 32:
+                tmp = self.root / f".receipts.idx.pid{os.getpid()}"
+                tmp.write_text("".join(f"{o}\t{l}\t{k}\t{key}\n" for o, l, k, key in self._entries), encoding="utf8")
+                os.replace(tmp, self._idx_path)
+                self._idx_synced_bytes = self._parsed_bytes
+        except OSError:
+            pass
 
     def _drop_torn_tail(self) -> None:
-        """Under the writer lock: cut a partial last line so the next append starts clean."""
-        data = self.log.read_bytes()
-        if data and not data.endswith(b"\n"):
-            with self.log.open("r+b") as handle:
-                handle.truncate(data.rfind(b"\n") + 1)
+        """Under the writer lock: cut a partial last line in O(1) tail bytes so the next append starts clean."""
+        with self.log.open("r+b") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            if size == 0:
+                return
+            handle.seek(size - 1)
+            if handle.read(1) == b"\n":
+                return
+            pos = size
+            while pos > 0:
+                step = min(_TAIL_CHUNK, pos)
+                pos -= step
+                handle.seek(pos)
+                buf = handle.read(step)
+                nl = buf.rfind(b"\n")
+                if nl != -1:
+                    handle.truncate(pos + nl + 1)
+                    self._stat_sig = None
+                    return
+            handle.truncate(0)
+            self._stat_sig = None
 
     def put_artifact(self, kind: str, group: str, day: str, frame: pl.DataFrame, *,
                      snapshot: str, diagnostics: dict | None = None) -> Receipt:
@@ -240,6 +565,20 @@ class OutputStore:
                         operator_version="", model_ref=None, path=None, row_count=0, commit_seq=0,
                         snapshot=snapshot, release_gate=[], kind=kind, diagnostics=diagnostics or {})
         return self.commit(self.stage(draft, frame))
+
+    def put_artifacts_batch(self, items: Sequence[tuple[str, str, str, pl.DataFrame, str, dict | None]]) -> list[Receipt]:
+        """Batch-commit non-LongTable artifacts: (kind, group, day, frame, snapshot, diagnostics)."""
+        staged = []
+        for kind, group, day, frame, snapshot, diagnostics in items:
+            if kind == "alpha":
+                raise Refusal(Reason.INVALID_INPUT, {"artifact_kind": kind})
+            draft = Receipt(output_group=group, use_day=day, requested_di=day, resolved_di=day,
+                            origin_data_day=None, status=Status.FRESH, fallback_depth=0, fallback_reason=None,
+                            source_file_days={}, source_snapshots=[], cutoff="", parents=[],
+                            operator_version="", model_ref=None, path=None, row_count=0, commit_seq=0,
+                            snapshot=snapshot, release_gate=[], kind=kind, diagnostics=diagnostics or {})
+            staged.append(self.stage_fast(draft, frame))
+        return self.commit_batch(staged, fsync_files=False)
 
     def visible_files(self) -> set[str]:
         return {r.path for r in self.receipts() if r.path}

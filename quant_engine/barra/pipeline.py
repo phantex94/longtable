@@ -21,6 +21,7 @@ import numpy as np
 from ..access import FamilyRegistry
 from ..api import Calendar, Catalog, Dag, Engine, OutputStore, Reason, Refusal, Status, frames_identical
 from ..owned import mark
+from ..runtime import partition_blocks
 from .basis import Policy
 from .config import ROOT, BarraConfig, Variant
 from .evaluate import ERROR_FIELDS, evaluate_day
@@ -237,6 +238,7 @@ ROUTE_COLUMNS = ("column", "group", "route", "n_valid", "rank", "cert_weighted",
 def commit_routes(store: OutputStore, runner: BarraRunner, receipts: dict, snapshot: str) -> None:
     """Per-column route / rank / certificate of each computed day, committed next to its receipt (idempotent)."""
     import polars as pl
+    items = []
     for day, rec in receipts.items():
         rep = runner.reports.get(day)
         if rep is None or rec.status not in (Status.FRESH, Status.QUARANTINED):
@@ -245,9 +247,11 @@ def commit_routes(store: OutputStore, runner: BarraRunner, receipts: dict, snaps
                              schema={"column": pl.Int64, "group": pl.Int64, "route": pl.String, "n_valid": pl.Int64,
                                      "rank": pl.Int64, "cert_weighted": pl.Float64, "cert_raw": pl.Float64,
                                      "note": pl.String})
-        store.put_artifact(ROUTE_ARTIFACT, GROUP, day, frame, snapshot=snapshot,
-                           diagnostics={"basis_identity": rep.basis_identity, "basis_route": rep.basis_route,
-                                        "basis_rank": rep.basis_rank, "path": rep.path})
+        items.append((ROUTE_ARTIFACT, GROUP, day, frame, snapshot,
+                      {"basis_identity": rep.basis_identity, "basis_route": rep.basis_route,
+                       "basis_rank": rep.basis_rank, "path": rep.path}))
+    if items:
+        store.put_artifacts_batch(items)
 
 
 def _bytes_read(catalog: Catalog) -> tuple[int, int]:
@@ -273,12 +277,39 @@ def _stage_sums(eng: Engine, runner: BarraRunner) -> dict:
 
 
 def run_days(fixture_root: Path, store: Path, days: list[date], *, path: str, policy: Policy, shape: dict,
-             keep_arrays: bool = False, cache: FactorCache | None = None) -> RunResult:
-    """Run one path over `days` (in the given order) into `store` through the core Engine."""
+             keep_arrays: bool = False, cache: FactorCache | None = None,
+             block_days: int | None = None) -> RunResult:
+    """Run one path over `days` (in the given order) into `store` with block preload and commit_batch."""
     runner = BarraRunner(path=path, policy=policy, cache=cache, keep_arrays=keep_arrays)
     eng = engine_for(fixture_root, store, runner, shape)
     t0 = time.perf_counter()
-    receipts = {d.isoformat(): eng.run(GROUP, d) for d in days}
+    receipts: dict[str, object] = {}
+    for blk in partition_blocks(days, block_days):
+        if len(blk) > 1:
+            eng.prepare_block(blk, (GROUP,))
+        staged_days: list[str] = []
+        staged_items = []
+        try:
+            for d in blk:
+                d_iso = d.isoformat()
+                try:
+                    existing, staged = eng.stage_group(GROUP, d, fast=True, keep_block_frame=True)
+                    if existing is not None:
+                        receipts[d_iso] = existing
+                    elif staged is not None:
+                        staged_days.append(d_iso)
+                        staged_items.append(staged)
+                finally:
+                    eng.release_day(d)
+            if staged_items:
+                tc = time.perf_counter()
+                committed = eng.store.commit_batch(staged_items, fsync_files=False)
+                eng.stage_ms.append({"alpha": GROUP, "day": staged_days[-1], "stage": "commit",
+                                     "commit_ms": (time.perf_counter() - tc) * 1e3})
+                for d_iso, rec in zip(staged_days, committed):
+                    receipts[d_iso] = rec
+        finally:
+            eng.release_block()
     elapsed = (time.perf_counter() - t0) * 1e3
     commit_routes(eng.store, runner, receipts, eng.catalog.snapshot)
     reads, nbytes = _bytes_read(eng.catalog)

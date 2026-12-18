@@ -102,3 +102,26 @@ def read_projected(path: Path, columns: tuple[str, ...], *, snapshot_id: str, pu
     stats.add(snapshot_id, purpose, tuple(columns), nbytes, size, len(columns) * len(groups),
               pf.metadata.num_row_groups - len(groups), table.num_rows)
     return frame
+
+
+def scan_block_parquet(
+    paths: list[Path],
+    columns: tuple[str, ...],
+    *,
+    key_filter: tuple[str, frozenset] | None = None,
+) -> dict[str, pl.DataFrame]:
+    """Batch-read partitions of one Data Family via Polars scan_parquet with column projection and predicate pushdown."""
+    unique_paths = list(dict.fromkeys(str(p) for p in paths))
+    if not unique_paths:
+        return {}
+    lf = pl.scan_parquet(unique_paths, include_file_paths="__qe_path")
+    if key_filter is not None:
+        lf = lf.filter(pl.col(key_filter[0]).is_in(sorted(key_filter[1])))
+    lf = lf.select("__qe_path", *columns)
+    combined = lf.collect()
+    schema = {c: combined.schema[c] for c in columns}
+    empty = pl.DataFrame(schema=schema)
+    if combined.height == 0:
+        return {p: empty for p in unique_paths}
+    parts = combined.partition_by("__qe_path", as_dict=True, maintain_order=True, include_key=False)
+    return {p: parts.get((p,), empty) for p in unique_paths}

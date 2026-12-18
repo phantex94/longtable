@@ -4,7 +4,9 @@ Dates move only along declared sessions, never by natural-day arithmetic.
 """
 from __future__ import annotations
 
+import functools
 import json
+import re
 from bisect import bisect_left
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -16,18 +18,55 @@ from .records import Reason, Refusal
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%.f%#z"
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_INT64_MIN = -(1 << 63)
+_INT64_MAX = (1 << 63) - 1
+_SUB_NS_RE = re.compile(r"\.[0-9]{10}")
+_FRAC_RE = re.compile(r"\.([0-9]+)")
 
 
 def to_ns(moment: datetime) -> int:
     return (moment - EPOCH) // timedelta(microseconds=1) * 1000
 
 
+@functools.lru_cache(maxsize=4096)
+def _parse_single_iso_ns(text: str) -> int:
+    """Parse one offset-aware ISO-8601 string to int64 UTC nanoseconds without truncating or overflowing."""
+    if "T" not in text:
+        raise ValueError("expected ISO-8601 T separator")
+    if _SUB_NS_RE.search(text):
+        raise ValueError("precision exceeds nanoseconds")
+    m = _FRAC_RE.search(text)
+    extra_ns = 0
+    clean = text
+    if m is not None:
+        frac = m.group(1)
+        padded = frac.ljust(9, "0")
+        extra_ns = int(padded[6:9])
+        clean = text[:m.start(1)] + padded[:6] + text[m.end(1):]
+    dt = datetime.fromisoformat(clean)
+    if dt.tzinfo is None:
+        raise ValueError("naive timestamp")
+    ns = (dt - EPOCH) // timedelta(microseconds=1) * 1000 + extra_ns
+    if ns < _INT64_MIN or ns > _INT64_MAX:
+        raise ValueError("int64 nanosecond overflow")
+    return ns
+
+
 def known_ns(series: pl.Series, source: str) -> np.ndarray:
     """Decode offset-aware row timestamps without truncating late rows onto the cutoff."""
     if series.null_count():
         raise Refusal(Reason.INVALID_INPUT, {"source": source, "null_known_at": int(series.null_count())})
+    if series.len() == 0:
+        if series.dtype == pl.String or (isinstance(series.dtype, pl.Datetime) and series.dtype.time_zone is not None):
+            return np.zeros(0, dtype=np.int64)
+        raise Refusal(Reason.INVALID_INPUT, {"source": source, "known_at_dtype": str(series.dtype),
+                                             "rule": "tz-aware time or ISO-8601 text with offset"})
     try:
         if series.dtype == pl.String:
+            first = series[0]
+            if series.len() == 1 or (series == first).all():
+                val = _parse_single_iso_ns(first)
+                return np.full(series.len(), val, dtype=np.int64)
             if series.str.contains(r"\.[0-9]{10}").any():
                 raise Refusal(Reason.INVALID_INPUT, {"source": source, "known_at_precision": "exceeds nanoseconds"})
             s = series.str.to_datetime(TIME_FORMAT, time_unit="ns", time_zone="UTC")

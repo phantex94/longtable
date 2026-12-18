@@ -10,7 +10,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path
 
-import polars as pl
+import pyarrow.parquet as pq
 
 from .profiling import Stopwatch
 from .records import PartitionRef, Reason, Refusal, SourceSpec
@@ -63,16 +63,21 @@ def select_version(refs: tuple[PartitionRef, ...], cutoff: datetime) -> tuple[Pa
 class Catalog:
     """One frozen input snapshot: data root + manifest + registry."""
 
-    def __init__(self, root: Path, registry: DatasetRegistry, *, snapshot: str | None = None):
+    def __init__(self, root: Path, registry: DatasetRegistry, *, snapshot: str | None = None,
+                 _lines: dict[tuple[str, date], list[PartitionRef]] | None = None,
+                 _integrity: dict[str, bool] | None = None):
         self.root = Path(root)
         self.registry = registry
         self.snapshot = snapshot or self.root.name
-        self._lines: dict[tuple[str, date], list[PartitionRef]] = defaultdict(list)
-        for text in (self.root / "partitions.jsonl").read_text().splitlines():
-            if text.strip():
-                ref = _ref(json.loads(text))
-                self._lines[(ref.dataset, ref.file_day)].append(ref)
-        self._integrity: dict[str, bool] = {}
+        if _lines is not None:
+            self._lines = _lines
+        else:
+            self._lines: dict[tuple[str, date], list[PartitionRef]] = defaultdict(list)
+            for text in (self.root / "partitions.jsonl").read_text().splitlines():
+                if text.strip():
+                    ref = _ref(json.loads(text))
+                    self._lines[(ref.dataset, ref.file_day)].append(ref)
+        self._integrity: dict[str, bool] = _integrity if _integrity is not None else {}
         self.read_log: list[tuple[str, str]] = []  # (snapshot_id, purpose) per physical open
         self.watch = Stopwatch()  # shared with the Engine's planner and store
 
@@ -92,7 +97,8 @@ class Catalog:
                 ok = ref.path is not None and self.path(ref).is_file()
                 if ok:
                     try:
-                        rows = pl.scan_parquet(self.path(ref)).select(pl.len()).collect().item()
+                        with open(self.path(ref), "rb") as handle:
+                            rows = pq.read_metadata(handle).num_rows
                         ok = rows == ref.row_count
                     except Exception:  # unreadable footer is a corrupt partition, not a crash
                         ok = False
