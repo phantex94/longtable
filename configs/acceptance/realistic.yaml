@@ -1,0 +1,18 @@
+# Acceptance, large scale: B suite + evidence on Barra 300 days x N=3000 x p=60 x 400 alphas, R suite + timings on
+# Ridge 2520 days x N=3000 x K=100 (warm-up 512, gap 6, quarterly refit, expanding + rolling 512), the Ridge K sweep
+# (K = 50/100/200) and the daily-update benchmark. Reference-heavy oracle checks sample days / fits as each YAML
+# states. T items run on tiny fixtures (configs/acceptance/tiny.yaml); the combined chain at this scale is not run.
+case: acceptance
+profile: realistic
+results: results
+core: false
+barra: configs/barra/realistic.yaml
+ridge: configs/ridge/realistic.yaml
+ridge_timings: true
+chain: null
+benchmark: configs/benchmark/realistic.yaml
+access: false                           # the access case runs at tiny only
+access_timings: false
+access_base_rev: null
+sweep: configs/sweep/realistic.yaml       # Ridge K sweep -> results/ridge_sweep/realistic
+multivalue: configs/multivalue/realistic.yaml      # TC04 M-01..M-07 (multi-value analyst EPS) -> results/multivalue/realistic

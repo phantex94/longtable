@@ -34,7 +34,7 @@ def barra_fx(tmp_path_factory):
 
 def data_days(fx):
     sessions = json.loads((fx / "calendar.json").read_text())["sessions"]
-    return {d.isoformat(): sessions[sessions.index(d.isoformat()) - 1] for d in use_days(fx)}
+    return {d.isoformat(): sessions[sessions.index(d.isoformat()) - 1] for d in bh.ref_days(fx)}
 
 
 def assert_published_within_budget(res, *, raw_too=True):
@@ -53,7 +53,7 @@ def test_b01_complete_mask_all_paths(barra_fx, tmp_path):
     fx = barra_fx("cov100", coverage=1.0)
     outs = {}
     for path in ("B0", "B1", "B2", "B3"):
-        res = bh.run(fx, tmp_path / path, path=path, keep_arrays=path != "B0")
+        res = bh.run(fx, tmp_path / path, path=path, keep_arrays=path != "B0", days=bh.ref_days(fx))
         assert {r.status for r in res.receipts.values()} == {Status.FRESH}
         if path != "B0":
             assert_published_within_budget(res)
@@ -69,18 +69,18 @@ def test_b01_complete_mask_all_paths(barra_fx, tmp_path):
 def test_b02_one_factor_per_mask_group(barra_fx, tmp_path):
     fx = barra_fx("base")
     for path in ("B2", "B3"):
-        res = bh.run(fx, tmp_path / path, path=path)
+        res = bh.run(fx, tmp_path / path, path=path, days=bh.ref_days(fx))
         for rep in res.reports.values():
             assert rep.counts["columns"] == SHAPE["m"]
             assert rep.counts["factorizations"] == rep.counts["mask_groups"] == SHAPE["mask_groups"]
-    b1 = bh.run(fx, tmp_path / "B1", path="B1")
+    b1 = bh.run(fx, tmp_path / "B1", path="B1", days=bh.ref_days(fx))
     assert all(rep.counts["factorizations"] == SHAPE["m"] for rep in b1.reports.values())
 
 
 @pytest.mark.acceptance("B03")
 def test_b03_independent_masks_keep_own_sample_sets(barra_fx, tmp_path):
     fx = barra_fx("independent", mask_case="independent")
-    res = bh.run(fx, tmp_path / "B3", keep_arrays=True)
+    res = bh.run(fx, tmp_path / "B3", keep_arrays=True, days=bh.ref_days(fx))
     assert_published_within_budget(res)
     for day, data_day in data_days(fx).items():
         ids, vals = bh.committed_values(res, day)
@@ -94,8 +94,8 @@ def test_b03_independent_masks_keep_own_sample_sets(barra_fx, tmp_path):
 @pytest.mark.acceptance("B04")
 def test_b04_dense_95_complement_vs_direct(barra_fx, tmp_path):
     fx = barra_fx("cov095", coverage=0.95)
-    b3 = bh.run(fx, tmp_path / "B3", path="B3", keep_arrays=True)
-    b2 = bh.run(fx, tmp_path / "B2", path="B2", keep_arrays=True)
+    b3 = bh.run(fx, tmp_path / "B3", path="B3", keep_arrays=True, days=bh.ref_days(fx))
+    b2 = bh.run(fx, tmp_path / "B2", path="B2", keep_arrays=True, days=bh.ref_days(fx))
     rows = assert_published_within_budget(b3)
     assert any(r["route"] == "COMPLEMENT" for r in rows)
     par = compare_stores(b3.store, b2.store, across_paths=True)
@@ -105,24 +105,27 @@ def test_b04_dense_95_complement_vs_direct(barra_fx, tmp_path):
 @pytest.mark.acceptance("B05")
 def test_b05_sparse_10_compact(barra_fx, tmp_path):
     fx = barra_fx("cov010", coverage=0.1)
-    res = bh.run(fx, tmp_path / "B3", keep_arrays=True)
+    res = bh.run(fx, tmp_path / "B3", keep_arrays=True, days=bh.ref_days(fx))
     rows = assert_published_within_budget(res)
     assert not any(r["route"] == "COMPLEMENT" for r in rows)         # sparse groups never take the dense route
 
 
 @pytest.mark.acceptance("B06")
 def test_b06_leverage_rank_deficient_near_threshold(barra_fx, tmp_path):
-    lev = bh.run(barra_fx("lev", mask_case="high_leverage_missing"), tmp_path / "lev", keep_arrays=True)
+    lev = bh.run(barra_fx("lev", mask_case="high_leverage_missing"), tmp_path / "lev", keep_arrays=True,
+                 days=bh.ref_days(barra_fx("lev", mask_case="high_leverage_missing")))
     rows = [r for rep in lev.reports.values() for r in evaluate_day(rep)]
     assert rows and not any(r["route"] in ("DIRECT", "COMPLEMENT") for r in rows)   # Gram refused
     assert all(r["route"] in ("SVD", "HIGH_PRECISION", "QUARANTINE") for r in rows)
     assert all(r["rank_agreement"] == "true" for r in rows if r["route"] != "QUARANTINE")
     assert_published_within_budget(lev)
-    rd = bh.run(barra_fx("rankdef", mask_case="rank_deficient"), tmp_path / "rd", keep_arrays=True)
+    rd = bh.run(barra_fx("rankdef", mask_case="rank_deficient"), tmp_path / "rd", keep_arrays=True,
+                days=bh.ref_days(barra_fx("rankdef", mask_case="rank_deficient")))
     assert {rep.basis_rank for rep in rd.reports.values()} == {SHAPE["p"] - 1}
     rows = assert_published_within_budget(rd)
     assert all(r["rank_agreement"] == "true" for r in rows)
-    near = bh.run(barra_fx("near", mask_case="near_threshold"), tmp_path / "near", keep_arrays=True)
+    near = bh.run(barra_fx("near", mask_case="near_threshold"), tmp_path / "near", keep_arrays=True,
+                  days=bh.ref_days(barra_fx("near", mask_case="near_threshold")))
     a_size = SHAPE["n"] * SHAPE["p"]
     if a_size <= POLICY.mp_max_size and SHAPE["p"] <= POLICY.mp_max_cols:
         assert {rep.basis_route for rep in near.reports.values()} == {"HIGH_PRECISION"}
@@ -136,7 +139,8 @@ def test_b06_leverage_rank_deficient_near_threshold(barra_fx, tmp_path):
 
 @pytest.mark.acceptance("B07")
 def test_b07_empty_and_exact_zero(barra_fx, tmp_path):
-    empty = bh.run(barra_fx("empty", mask_case="empty"), tmp_path / "empty", keep_arrays=True)
+    empty = bh.run(barra_fx("empty", mask_case="empty"), tmp_path / "empty", keep_arrays=True,
+                   days=bh.ref_days(barra_fx("empty", mask_case="empty")))
     groups = SHAPE["mask_groups"]
     for day, rep in empty.reports.items():
         routes = [c["route"] for c in rep.columns]
@@ -144,7 +148,7 @@ def test_b07_empty_and_exact_zero(barra_fx, tmp_path):
         ids, vals = bh.committed_values(empty, day)
         assert np.isnan(vals[:, 0]).all() and ids.size == rep.alpha_rows
     fx = barra_fx("zero", mask_case="exact_zero")
-    zero = bh.run(fx, tmp_path / "zero", keep_arrays=True)
+    zero = bh.run(fx, tmp_path / "zero", keep_arrays=True, days=bh.ref_days(fx))
     for day, data_day in data_days(fx).items():
         rep = zero.reports[day]
         assert rep.basis_route == "EXACT_ZERO"
@@ -159,7 +163,7 @@ def test_b07_empty_and_exact_zero(barra_fx, tmp_path):
 @pytest.mark.acceptance("B08")
 def test_b08_join_duplicates_and_extra_rows(barra_fx, tmp_path):
     fx = barra_fx("invalid", scenario="invalid")
-    res = bh.run(fx, tmp_path / "inv", keep_arrays=True)
+    res = bh.run(fx, tmp_path / "inv", keep_arrays=True, days=bh.ref_days(fx))
     days = list(res.receipts)
     st = [res.receipts[d].status for d in days]
     assert st[1] == st[2] == st[3] == Status.QUARANTINED                # negative weight, duplicate key, inf

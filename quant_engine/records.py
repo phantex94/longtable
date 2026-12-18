@@ -57,6 +57,7 @@ DATA_GAP_REASONS = frozenset({
 FULL_SNAPSHOT = "full_snapshot"
 SPARSE_EVENT = "sparse_event"
 TRAINING_ONLY = "sample_day_training_only"
+MULTI_VALUE = "multi_value"   # 0..N records per (day, instrument); planned like a daily window (LTQE-5)
 
 
 @dataclass(frozen=True)

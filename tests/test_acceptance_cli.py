@@ -3,7 +3,8 @@ from quant_engine import acceptance
 
 
 def test_unsupported_profile_is_refused():
-    assert acceptance.main(["--profile", "dev"]) == 2
+    assert acceptance.main(["--case", "core", "--profile", "dev"]) == 2
+    assert acceptance.main(["--profile", "no_such_profile"]) == 2
 
 
 def test_missing_outcomes_stay_not_run():

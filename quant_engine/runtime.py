@@ -152,7 +152,10 @@ class Engine:
                  max_fallback_depth: int | None = None, access=None):
         self.catalog, self.calendar, self.dag, self.store = catalog, calendar, dag, store
         self.access = access  # quant_engine.access.DataAccess; built on first ctx operator if None
-        self.planner = Planner(catalog, calendar, dag, max_fallback_depth=max_fallback_depth, verify=self._verify)
+        self.watch = catalog.watch       # one exclusive-time ledger for catalog, planner, store and data access
+        store.watch = self.watch
+        self.planner = Planner(catalog, calendar, dag, max_fallback_depth=max_fallback_depth, verify=self._verify,
+                               watch=self.watch)
         self.release_gate = [GATE_DEPTH_UNSET] if max_fallback_depth is None else []
         self.kernel_runs: list[tuple[str, str]] = []  # (alpha, day) per kernel execution
         self.stage_ms: list[dict] = []  # per kernel run / commit: wall ms of load, kernel, commit
@@ -199,19 +202,25 @@ class Engine:
                 raise Refusal(Reason.PARENT_DEGRADED, {"parent": p, "day": plan.requested_di.isoformat()})
             parents[p] = frame
         t0 = time.perf_counter()
-        if alpha.operator.context is not None:
-            block = self.data_access().context(plan, alpha, parents)
-        else:
-            block = load_aligned_day(plan, alpha, self.catalog, parents)
+        with self.watch.section("align"):
+            if alpha.operator.context is not None:
+                block = self.data_access().context(plan, alpha, parents)
+            else:
+                block = load_aligned_day(plan, alpha, self.catalog, parents)
         t1 = time.perf_counter()
-        result = run_operator(block, alpha.operator, dict(alpha.params))
+        with self.watch.section("kernel"):
+            result = run_operator(block, alpha.operator, dict(alpha.params))
         marks = result.diagnostics.pop("marks", None)   # ctx.emit: fill / absence marks committed with the values
         t2 = time.perf_counter()
         self.kernel_runs.append((alpha.name, plan.requested_di.isoformat()))
         self._model_refs[(alpha.name, plan.requested_di)] = result.diagnostics.get("model_ref")
         self.stage_ms.append({"alpha": alpha.name, "day": plan.requested_di.isoformat(), "stage": "compute",
                               "load_ms": (t1 - t0) * 1e3, "kernel_ms": (t2 - t1) * 1e3})
-        return output_frame(plan.requested_di, result.ids, result.values, alpha.outputs, marks)
+        segments = result.diagnostics.pop("segments", None)   # ctx.emit_segments: multi-value rows (LTQE-5)
+        with self.watch.section("frame"):
+            if segments is not None:
+                return segments.to_frame(plan.requested_di)
+            return output_frame(plan.requested_di, result.ids, result.values, alpha.outputs, marks)
 
     def data_access(self):
         """Shared read path of this engine (one run / shard / worker): rings live and die with it."""
@@ -226,9 +235,10 @@ class Engine:
         if not groups:
             return
         if getattr(self, "_manifest_planner", None) is None:
-            self._manifest_planner = Planner(self.catalog, self.calendar, self.dag)
-        plans = [self._manifest_planner.resolve(a.name, di) for a in groups]
-        self.data_access().share_day_axis(di, plans, metas=[a.operator.context for a in groups])
+            self._manifest_planner = Planner(self.catalog, self.calendar, self.dag, watch=self.watch)
+        with self.watch.section("prepare"):
+            plans = [self._manifest_planner.resolve(a.name, di) for a in groups]
+            self.data_access().share_day_axis(di, plans, metas=[a.operator.context for a in groups])
 
     def materialize(self, name: str, day: date) -> pl.DataFrame | None:
         """FRESH output of (name, day): committed copy or the cached computation; None if not FRESH."""

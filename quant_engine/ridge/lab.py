@@ -16,7 +16,7 @@ import polars as pl
 
 from ..access import Alpha, AlphaContext, AlphaMeta, FamilyInput, FrameInput, ReadDecl, load_registry
 from ..api import (Calendar, Catalog, Dag, Engine, Operator, OutputStore, Reason, Refusal, SourceNeed,
-                   Status, resolve_training_day, run_use_day)
+                   Status, resolve_training_day)
 from .kernel import Contribution, WindowState, canonical_reduce, daily_gram, gram_close, predict, solve_ridge
 from .series import RidgeConfig, Schedule, SeriesSpec
 
@@ -158,6 +158,8 @@ class RidgeLab:
     snapshot: str | None = None
     stop_before_pin: bool = False
     timings: list[dict] = field(default_factory=list)
+    book: object = None          # quant_engine.book.Book: Barra L1 groups on the same Engine (combined chain)
+    read_mode: str = "shared_rings"   # how the L1 groups of a day share reads (quant_engine.book.READ_MODES)
 
     def __post_init__(self):
         self.fixture, self.out = Path(self.fixture), Path(self.out)
@@ -167,6 +169,7 @@ class RidgeLab:
             self.use_days = self.calendar.sessions[1: self.cfg.days + 1]
         self.schedule = Schedule(self.calendar, self.cfg, self.use_days)
         self.ridge_store = OutputStore(self.out / "ridge")
+        self._contributions: dict = {}      # (store, receipt key, commit_seq) -> Contribution, read once
         self._check_spec()
 
     def _check_spec(self) -> None:
@@ -180,7 +183,7 @@ class RidgeLab:
                                                     "rule": "use a new output root for another sample policy"})
 
     # ------------------------------------------------------------ engine and DAG
-    def dag(self, book: ModelBook | None = None) -> Dag:
+    def dag(self, book: ModelBook | None = None, barra: tuple[AlphaSpec, ...] = ()) -> Dag:
         cfg, src = self.cfg, self.cfg.inputs
         pv = L1Passthrough(_meta(L1_PV, "L1", cfg.pv_features, (ReadDecl(src.pv, cfg.pv_features),)))
         alt = L1Passthrough(_meta(L1_ALT, "L1", cfg.alt_features, (ReadDecl(src.alt, cfg.alt_features),)))
@@ -191,20 +194,34 @@ class RidgeLab:
         l3_reads = tuple(ReadDecl(a.name, ("pred",), kind="alpha") for a in l2)
         l3 = (L3Mean(_meta(L3, "L3", ("final",), l3_reads)).spec(params=(("parents", tuple(a.name for a in l2)),)),) \
             if l2 else ()
-        return Dag((*l1, *l2, *l3))
+        return Dag((*barra, *l1, *l2, *l3))
 
     def spec(self) -> tuple:
         """Picklable constructor arguments (Dask workers rebuild the lab from them)."""
-        return (self.fixture, self.out, self.cfg, self.series, self.use_days, self.snapshot, self.stop_before_pin)
+        return (self.fixture, self.out, self.cfg, self.series, self.use_days, self.snapshot, self.stop_before_pin,
+                [], self.book, self.read_mode)
 
     def engine(self) -> Engine:
         catalog = Catalog(self.fixture, self.registry, snapshot=self.snapshot)
         book = ModelBook(self.out / "ridge", self.schedule, catalog.snapshot)
-        eng = Engine(catalog, self.calendar, self.dag(book), OutputStore(self.out / "alpha"))
+        barra = ()
+        if self.book is not None:
+            from ..barra.operator import BarraRunner
+            from ..book import book_specs
+            eng_runner = BarraRunner(path=self.book.path, policy=self.book.policy)
+            barra = book_specs(self.book, self.registry, eng_runner)
+        eng = Engine(catalog, self.calendar, self.dag(book, barra), OutputStore(self.out / "alpha"))
         eng.book = book
         return eng
 
     # ------------------------------------------------------------ daily contributions
+    def contribution(self, store: OutputStore, receipt) -> Contribution:
+        """Committed J_t of one receipt, read once per lab (artifacts are immutable; keyed by store and commit)."""
+        key = (str(store.root), receipt.key, receipt.commit_seq)
+        if key not in self._contributions:
+            self._contributions[key] = _contribution_from(store.read(receipt), self.cfg.k)
+        return self._contributions[key]
+
     def day_input(self, eng: Engine, t: date, cutoff, *, compute: bool, store: OutputStore | None = None
                   ) -> DayInput:
         """Readiness of sample day t at a fit cutoff; with compute, its J_t (cache hit or fresh prepare)."""
@@ -226,7 +243,7 @@ class RidgeLab:
                 raise Refusal(Reason.INVALID_INPUT, {"cached_spec": hit.diagnostics.get("spec_detail"),
                                                      "requested_spec": self.cfg.spec_detail})
             eng.cache_hits = getattr(eng, "cache_hits", 0) + 1
-            out.contribution = _contribution_from(store.read(hit), self.cfg.k)
+            out.contribution = self.contribution(store, hit)
             return out
         try:
             out.contribution = self._prepare(eng, need, feature_day)
@@ -341,7 +358,7 @@ class RidgeLab:
             members = {}
             for key in keys:
                 hit = self.ridge_store.receipt(self.cfg.spec_id, key, snap, STATS)
-                members[key] = _contribution_from(self.ridge_store.read(hit), self.cfg.k)
+                members[key] = self.contribution(self.ridge_store, hit)
             k = self.cfg.k
             state = WindowState(k, ckpt.diagnostics["spec"], members,
                                 np.asarray(frame["j_flat"][0].to_list()).reshape(k + 2, k + 2))
@@ -364,7 +381,7 @@ class RidgeLab:
         items = []
         for key in sorted(keys):
             hit = self.ridge_store.receipt(self.cfg.spec_id, key, snap, STATS)
-            items.append(_contribution_from(self.ridge_store.read(hit), self.cfg.k))
+            items.append(self.contribution(self.ridge_store, hit))
         items.sort(key=lambda c: (c.day, c.key))
         if any(c.day[:7] != month for c in items):
             raise Refusal(Reason.INVALID_INPUT, {"pack_month": month})
@@ -424,11 +441,16 @@ def io_counts(eng: Engine) -> dict:
     return {"opens": opens, "logical_bytes": size}
 
 
+def l1_groups(eng: Engine) -> tuple[str, ...]:
+    """Every L1 output group of the DAG (ridge pv/alt and, in the combined chain, the Barra groups)."""
+    return tuple(n for n in eng.dag.order if eng.dag[n].level == "L1")
+
+
 def run_l1(lab: RidgeLab, days) -> dict:
+    from ..book import run_groups
     eng = lab.engine()
     for d in days:
-        for name in (L1_PV, L1_ALT):
-            eng.run(name, d)
+        run_groups(eng, l1_groups(eng), d, read_mode=lab.read_mode)
     return io_counts(eng)
 
 
@@ -463,13 +485,18 @@ def run_full(lab: RidgeLab, days=None) -> dict:
 
 def run_incremental(lab: RidgeLab, days=None) -> None:
     """Day by day: L1, fit decision, L2/L3 for the same use_day."""
+    from ..book import run_groups
     eng = lab.engine()
     for d in tuple(days or lab.use_days):
-        for name in (L1_PV, L1_ALT):
-            eng.run(name, d)
+        run_groups(eng, l1_groups(eng), d, read_mode=lab.read_mode)
         for s in lab.series:
             lab.fit_day(eng, s, d)
-        run_use_day(eng, d)
+        run_upper(eng, d)
+
+
+def run_upper(eng: Engine, d: date) -> dict:
+    """L2 / L3 groups of one use_day after its L1 lane ran (no second day scan); receipts of every group."""
+    return {name: eng.run(name, d) for name in eng.dag.order}   # committed L1 receipts are returned as-is
 
 
 def _blocks(days, size, seed):
@@ -492,15 +519,28 @@ def run_sharded(lab: RidgeLab, days=None, *, workers: int = 4, shard_days: int =
     blocks = _blocks(days, shard_days, seed)
     opts = {"scheduler": scheduler, "num_workers": workers}
     spec = lab.spec()
+    lane_ms, t0 = {}, time.perf_counter()
+
+    def lap(name):
+        nonlocal t0
+        now = time.perf_counter()
+        lane_ms[name] = (now - t0) * 1e3
+        t0 = now
     dask.compute(*[dask.delayed(_task)("l1", spec, b) for b in blocks], **opts)
+    lap("l1")
     jobs = lab.fit_plan(lab.engine(), days)
     shuffled = list(jobs)
     random.Random(seed + 1).shuffle(shuffled)
     chunks = [shuffled[i::workers] for i in range(workers)]
+    lap("plan")
     dask.compute(*[dask.delayed(_task)("prepare", spec, c) for c in chunks if c], **opts)
+    lap("prepare")
     run_fits(lab, days)
+    lap("fit")
     dask.compute(*[dask.delayed(_task)("infer", spec, b) for b in blocks], **opts)
-    return {"blocks": [[d.isoformat() for d in b] for b in blocks], "prepared": len(jobs), **opts}
+    lap("infer")
+    return {"blocks": [[d.isoformat() for d in b] for b in blocks], "prepared": len(jobs), "lane_ms": lane_ms,
+            **opts}
 
 
 def lab_from_config(cfg) -> RidgeLab:

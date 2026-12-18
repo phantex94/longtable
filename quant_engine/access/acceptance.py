@@ -38,7 +38,7 @@ def _json(path: Path) -> dict | None:
     return json.loads(path.read_text()) if path.is_file() else None
 
 
-def evidence_rows(out: Path, grid_exit: int | None) -> list[dict]:
+def evidence_rows(out: Path, grid_exit: int | None, grid_dir: Path | None = None) -> list[dict]:
     """Rows judged from evidence files, not from pytest status: A10 modes, A12 before/after, A13 grid."""
     rows = []
     a10 = _json(out / "a10_run_modes.json")
@@ -60,7 +60,7 @@ def evidence_rows(out: Path, grid_exit: int | None) -> list[dict]:
                      "numeric": par["max_abs_diff"] <= par.get("atol", 0.0), "bitwise": par["all_bitwise_equal"],
                      "notes": f"{par['stores']} stores, base {par['base_rev'][:12]} -> {par['after_rev'][:12]}"
                               + (f"; uncommitted code {par['after_code_uncommitted']}" if par.get("after_code_uncommitted") else "")})
-    grid = _json(out / "scale_grid_summary.json")
+    grid = _json((grid_dir or out) / "scale_grid_summary.json")     # the grid config's out_dir
     if grid is None:
         rows.append({"test_id": "A13", "variant": "scale_grid", "status": "NOT_RUN", "notes": "no scale_grid_summary.json"})
     else:
@@ -73,10 +73,11 @@ def evidence_rows(out: Path, grid_exit: int | None) -> list[dict]:
     return rows
 
 
-def correctness_rows(outcomes: list[dict], out: Path, grid_exit: int | None = None) -> list[dict]:
+def correctness_rows(outcomes: list[dict], out: Path, grid_exit: int | None = None,
+                     grid_dir: Path | None = None) -> list[dict]:
     with (ROOT / "acceptance" / "correctness_template.csv").open() as handle:
         fields = next(csv.reader(handle))
-    judged = evidence_rows(out, grid_exit)
+    judged = evidence_rows(out, grid_exit, grid_dir)
     rows = []
     for item in _matrix():
         found = [o for o in outcomes if o["test_id"] == item["id"]] + \
@@ -134,7 +135,8 @@ def main(profile: str, out: Path | None = None, *, timings: bool = True, grid: P
     else:
         stop_reason = "timings not requested (--no-timings): scale grid not rerun"
     outcomes = json.loads(outcomes_path.read_text()) if outcomes_path.exists() else []
-    rows = correctness_rows(outcomes, out, grid_exit)
+    from .bench import load_config as load_grid
+    rows = correctness_rows(outcomes, out, grid_exit, load_grid(grid or GRID_CONFIG).out_dir if timings else None)
     with (out / "correctness.csv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()

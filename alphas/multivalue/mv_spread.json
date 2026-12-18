@@ -1,0 +1,13 @@
+{
+  "name": "mv_spread",
+  "version": "1",
+  "level": "L3",
+  "description": "TC04 L3: mean minus median spread on L2 mv_agg outputs.",
+  "outputs": ["mv_spread"],
+  "reads": [
+    {"alpha": "mv_agg", "fields": ["mean", "median"], "lookback": 1}
+  ],
+  "anchor": null,
+  "sample_policy": "observed",
+  "params": {}
+}

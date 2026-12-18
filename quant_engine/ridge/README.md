@@ -3,8 +3,8 @@
 Pure Python (NumPy, SciPy, Polars, Dask, pyarrow); no compiled extensions. Every run parameter comes from
 one YAML file under `configs/ridge/`, loaded and validated by `load_config`: `fixture`, `out`, `inputs`
 (Data Family folder `config/families` and the pv/alt/label/weight families), `profile` (mirrors `config/lab.json`, checked by a
-test), `series` (window mode + λ), `run` (mode, workers, shard_days, scheduler, seed) and `bench`. The user-facing CLI is owned by
-LTQE-4; this package exposes plain functions that take the config object.
+test), `series` (window mode + λ), `run` (mode, workers, shard_days, scheduler, seed) and `bench`. Users run it through
+the one CLI (`python -m quant_engine ridge fit|infer|run -c configs/ridge/tiny.yaml`); the functions below take the config object.
 
 ```python
 from quant_engine.ridge import load_config, run_pipeline

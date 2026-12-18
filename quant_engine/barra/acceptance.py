@@ -5,6 +5,7 @@ Writes correctness.csv, run_manifest.json and test_log.txt next to the pipeline 
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 import json
 import os
 import subprocess
@@ -15,7 +16,7 @@ from pathlib import Path
 from .config import ROOT, ConfigError, load_config
 from .pipeline import environment, run_barra
 
-SUPPORTED_PROFILES = ("tiny", "dev")
+SUPPORTED_PROFILES = ("tiny", "dev", "realistic")
 TEST_FILES = ("tests/test_barra_kernel.py", "tests/test_barra_engine.py")
 SCOPE_NOTE = ("Bitwise equality is measured on this machine's backend for B3 sequential vs B4 Dask / incremental / "
               "restart only; it is not a strict production approval (O2). Certificates use a sqrt(n) rounding "
@@ -70,7 +71,8 @@ def correctness_rows(outcomes: list[dict], summary: dict, errors: list[dict], pr
     return rows
 
 
-def main_barra(profile: str, config_path: Path | None) -> int:
+def main_barra(profile: str, config_path: Path | None, out: Path | None = None) -> int:
+    """B suite at the config's scale, then its evidence run; with `out`, every file goes under `out`."""
     if profile not in SUPPORTED_PROFILES:
         print(json.dumps({"refusal": "profile_not_supported", "profile": profile, "supported": SUPPORTED_PROFILES}),
               file=sys.stderr)
@@ -83,6 +85,9 @@ def main_barra(profile: str, config_path: Path | None) -> int:
     if config.profile != profile:
         print(json.dumps({"refusal": "profile_mismatch", "cli": profile, "config": config.profile}), file=sys.stderr)
         return 2
+    if out is not None:     # --out: tables, manifests, fixtures and stores all under out
+        out = Path(out).resolve()
+        config = replace(config, out_dir=out, work_dir=out / "work")
     out = config.out_dir
     scratch = out / "scratch"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -90,7 +95,9 @@ def main_barra(profile: str, config_path: Path | None) -> int:
     started = datetime.now(timezone.utc)
     command = [sys.executable, "-m", "pytest", *TEST_FILES, "-v", "-p", "no:cacheprovider"]
     env = {**os.environ, "QE_BARRA_PROFILE": profile, "QE_EVIDENCE_DIR": str(out),
-           "QE_ACCEPTANCE_OUT": str(outcomes_path)}
+           "QE_ACCEPTANCE_OUT": str(outcomes_path), "QE_BARRA_REF_EVERY": str(config.reference_every)}
+    if config.days:
+        env["QE_BARRA_DAYS"] = str(config.days)
     done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
     log = (done.stdout + done.stderr).replace(sys.executable, "<python>").replace(str(ROOT), "<repo>")
     (out / "test_log.txt").write_text(log)
@@ -116,7 +123,8 @@ def main_barra(profile: str, config_path: Path | None) -> int:
         environment={**environment(), "worker_threads": config.dask.threads_per_worker}, seed=config.seed,
         scenario=[v.name for v in config.variants], profile=profile, config_ref=[str(config.source),
                                                                                  "config/lab.json"],
-        input_snapshot_ref=f"mock/generate.py barra {profile} (rebuilt under {config.work_dir})",
+        input_snapshot_ref=f"mock/generate.py barra {profile}, {config.shape['days']} days (rebuilt under "
+                           f"{config.work_dir.relative_to(ROOT) if config.work_dir.is_relative_to(ROOT) else 'the --out folder'})",
         commands=[f"python -m quant_engine.acceptance --profile {profile} --case barra",
                   " ".join(command[1:])],
         correctness_csv=f"{rel}/correctness.csv", timings_csv=f"{rel}/timings.csv",
@@ -124,6 +132,9 @@ def main_barra(profile: str, config_path: Path | None) -> int:
         numeric_tolerance="PASS" if summary["numeric_tolerance_pass"] else "FAIL",
         bitwise_strict="NOT_APPROVED (measured bitwise_equal=%s on B4/incremental/restart; O2)" %
                        all(v["bitwise_equal"] for v in modes.values()),
+        reference_days=("every use day" if not config.reference_every else
+                        f"B suite reference checks (B01-B08): first 10 use days + every {config.reference_every}-th "
+                        f"of {config.shape['days']}; B09-B12 and the evidence tables use every day"),
         all_failures_and_quarantines=[r for r in rows if r["actual_status"] != "PASS"] +
         [{"route_totals": summary["route_totals"]}],
         stop_reason=None if all_pass else "B rows failed; see test_log.txt",
@@ -132,3 +143,4 @@ def main_barra(profile: str, config_path: Path | None) -> int:
     print(json.dumps({"all_barra_pass": all_pass, "rows": {f"{r['test_id']}:{r['variant']}": r["actual_status"]
                                                            for r in rows}}, indent=2))
     return 0 if all_pass else 1
+

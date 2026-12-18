@@ -47,6 +47,6 @@ def test_missing_file_and_bad_yaml(tmp_path):
 
 
 def test_barra_acceptance_refuses_unsupported_profile_and_mismatch(tmp_path):
-    assert acceptance.main(["--profile", "realistic", "--case", "barra"]) == 2
+    assert acceptance.main(["--profile", "full_scale", "--case", "barra"]) == 2
     assert acceptance.main(["--profile", "dev", "--case", "barra",
                             "--config", str(ROOT / "configs" / "barra" / "tiny.yaml")]) == 2

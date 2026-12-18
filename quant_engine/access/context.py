@@ -14,8 +14,9 @@ from typing import Any, Mapping
 import numpy as np
 import polars as pl
 
-from ..records import SPARSE_EVENT, DayPlan, PartitionRef, Reason, Refusal, SourceNeed
+from ..records import MULTI_VALUE, SPARSE_EVENT, DayPlan, PartitionRef, Reason, Refusal, SourceNeed
 from .family import DataFamily, FamilyRegistry
+from ..segmented import SEGMENT_POS, is_segmented
 from .ring import Ring
 from .scan import ScanStats, read_projected
 from .series import AlignedSeries, Axis, align
@@ -42,6 +43,7 @@ class PartitionKeys:
     econ: np.ndarray         # int64 day numbers of di_index (economic time)
     known: np.ndarray        # int64 ns UTC of known_at per row
     extra: np.ndarray        # int64 [rows, k] dense ranks of the extra key columns (tie-breaker first)
+    record: dict | None = None   # multi_value: raw int64 record columns (key, revision, sequence, event ns)
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,14 @@ class DataAccess:
         self._axes: list[Axis] = []
         self._day_axis: dict[date, Axis] = {}
 
+    def _projected(self, *args, **kwargs) -> pl.DataFrame:
+        """Physical projected read, timed as the engine's `read` stage (when the catalog carries a ledger)."""
+        watch = getattr(self.catalog, "watch", None)
+        if watch is None:
+            return read_projected(*args, **kwargs)
+        with watch.section("read"):
+            return read_projected(*args, **kwargs)
+
     # ------------------------------------------------------------------ raw partitions
     def _filter(self, family: DataFamily, ref: PartitionRef) -> tuple[str, tuple[str, frozenset] | None]:
         """Universe pushdown on the raw ii column (tickers listed on the file day for symbol-master families)."""
@@ -142,7 +152,7 @@ class DataAccess:
                 raise Refusal(Reason.INVALID_INPUT, {"family": family.name, "undeclared_fields": unknown})
         cols = tuple(dict.fromkeys(_key_columns(family) + missing))
         t0 = time.perf_counter()
-        frame = read_projected(self.catalog.path(ref), cols, snapshot_id=ref.snapshot_id, purpose=purpose,
+        frame = self._projected(self.catalog.path(ref), cols, snapshot_id=ref.snapshot_id, purpose=purpose,
                                stats=self.scan, key_filter=key_filter)
         self.catalog.read_log.append((ref.snapshot_id, purpose))
         self.stats.ms["scan"] += (time.perf_counter() - t0) * 1e3
@@ -164,7 +174,8 @@ class DataAccess:
         else:
             ids = self._master().resolve(ii.cast(pl.String).to_list(), ref.file_day)
         return PartitionKeys(np.ascontiguousarray(ids, dtype=np.int64), _days(frame[family.di_index], family.name),
-                             _known_ns(frame[family.known_at], family.name), _extra_ranks(family, frame))
+                             _known_ns(frame[family.known_at], family.name), _extra_ranks(family, frame),
+                             _record_columns(family, frame) if family.grain == MULTI_VALUE else None)
 
     def keys(self, family: DataFamily, ref: PartitionRef, purpose: str = "read") -> PartitionKeys:
         token, _ = self._filter(family, ref)
@@ -190,7 +201,7 @@ class DataAccess:
     def _read_uncached(self, family, ref, columns, purpose) -> pl.DataFrame:
         token, key_filter = self._filter(family, ref)
         t0 = time.perf_counter()
-        frame = read_projected(self.catalog.path(ref), tuple(dict.fromkeys(_key_columns(family) + tuple(columns))),
+        frame = self._projected(self.catalog.path(ref), tuple(dict.fromkeys(_key_columns(family) + tuple(columns))),
                                snapshot_id=ref.snapshot_id, purpose=purpose, stats=self.scan, key_filter=key_filter)
         self.catalog.read_log.append((ref.snapshot_id, purpose))
         self.stats.ms["scan"] += (time.perf_counter() - t0) * 1e3
@@ -379,6 +390,8 @@ class AlphaContext:
         if not isinstance(lookback, int) or lookback < 1:
             raise Refusal(Reason.INVALID_INPUT, {"read": name, "lookback": lookback, "rule": "integer >= 1"})
         if family_name in self._frames:
+            if is_segmented(self._frames[family_name].frame):
+                raise Refusal(Reason.INVALID_INPUT, {"read": name, "rule": "multi-value output: use ctx.read_multi"})
             if lookback != 1:
                 raise Refusal(Reason.INVALID_INPUT, {"read": name, "rule": "upstream alphas: same use_day only"})
             return self._read_frame(self._frames[family_name], fields)
@@ -386,11 +399,27 @@ class AlphaContext:
             raise Refusal(Reason.INVALID_INPUT, {"read": name, "rule": "family not declared by this alpha",
                                                  "declared": sorted(self._inputs) + sorted(self._frames)})
         inp = self._pick(family_name, fields, lookback)
+        if inp.family.grain == MULTI_VALUE:
+            raise Refusal(Reason.INVALID_INPUT, {"read": name, "rule": "multi_value family: use ctx.read_multi"})
         t0 = time.perf_counter()
         out = self._read_sparse(inp, fields, lookback) if inp.family.grain == SPARSE_EVENT else \
             self._read_daily(inp, fields, lookback)
         self.access.stats.ms["gather"] += (time.perf_counter() - t0) * 1e3
         return out
+
+    def read_multi(self, name: str, fields: tuple[str, ...] | list[str] | None = None, *, view: str = "asof",
+                   staleness_days: int | None = None):
+        """Multi-value read (LTQE-5): every legal record of a multi_value family or segmented upstream output."""
+        from .multivalue import read_multi
+        return read_multi(self, name, fields, view=view, staleness_days=staleness_days)
+
+    def emit_segments(self, series) -> None:
+        """Emit a multi-value series as LongTable rows (one per value); outputs = its fields."""
+        declared = tuple(getattr(self.meta, "outputs", ()) or series.fields)
+        if tuple(series.fields) != declared or not np.array_equal(series.block.ids, self.axis.ids):
+            raise Refusal(Reason.INVALID_INPUT, {"emit_segments": list(series.fields), "declared": list(declared)})
+        ids = series.block.ids[series.block.counts() > 0]
+        self._rows = (ids, np.zeros((ids.size, 0)), {"segments": series.block})
 
     def _split(self, name: str, fields) -> tuple[str, tuple[str, ...]]:
         if fields is not None:
@@ -606,8 +635,22 @@ def _column(series: pl.Series, source: str, name: str) -> Column:
 
 
 def _key_columns(family: DataFamily) -> tuple[str, ...]:
-    """Columns decoded for every partition: di, ii, known_at and every extra declared key column."""
-    return tuple(dict.fromkeys((family.di_index, family.ii_index, family.known_at, *family.key[2:])))
+    """Columns decoded for every partition: di, ii, known_at, extra key columns (+ multi-value record times)."""
+    record = (family.event_time, family.sequence) if family.grain == MULTI_VALUE else ()
+    return tuple(dict.fromkeys((family.di_index, family.ii_index, family.known_at, *family.key[2:], *record)))
+
+
+def _record_columns(family: DataFamily, frame: pl.DataFrame) -> dict:
+    """Raw int64 record columns of a multi_value partition (exact values, comparable across file days)."""
+    out = {}
+    for name, col in [(k, k) for k in family.record_key] + [("revision", family.revision), ("sequence", family.sequence)]:
+        s = frame[col]
+        if s.null_count() or not s.dtype.is_integer():
+            raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "record_column": col, "dtype": str(s.dtype),
+                                                 "nulls": int(s.null_count()), "rule": "non-null integers"})
+        out[name] = s.cast(pl.Int64).to_numpy()
+    out["event_ns"] = _known_ns(frame[family.event_time], family.name)
+    return out
 
 
 def _extra_ranks(family: DataFamily, frame: pl.DataFrame) -> np.ndarray:
@@ -628,6 +671,10 @@ def _check_finite(values: np.ndarray, source: str) -> None:
 
 
 def _frame_ids(frame: pl.DataFrame, source: str) -> np.ndarray:
+    if is_segmented(frame):                   # multi-value output: unique on (instrument_id, segment_pos)
+        if frame.select("instrument_id", SEGMENT_POS).is_duplicated().any():
+            raise Refusal(Reason.INVALID_INPUT, {"source": source, "duplicate_segment_rows": True})
+        return np.unique(frame["instrument_id"].to_numpy().astype(np.int64))
     ids = frame["instrument_id"].to_numpy().astype(np.int64)
     srt = np.sort(ids)
     if srt.size and (np.diff(srt) == 0).any():
@@ -667,7 +714,7 @@ def _legal_rows(family: DataFamily, ref: PartitionRef, keys: PartitionKeys, visi
         dup = np.unique(ids[1:][same_full]).tolist()[:10]
         raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "duplicate_full_key": dup} if family.event_key
                       else {"source": family.name, "duplicate_ids": dup})
-    if family.event_key:                      # legal events of one (di, ii): the highest extra key wins
+    if family.event_key and family.grain != MULTI_VALUE:   # one event per (di, ii): the highest extra key wins
         keep = np.ones(rows.size, dtype=bool)
         keep[:-1] = ~same_key
         rows, ids, econ = rows[keep], ids[keep], econ[keep]

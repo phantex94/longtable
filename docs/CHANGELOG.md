@@ -42,3 +42,18 @@ Edits here never change the business contract, acceptance thresholds or referenc
 - quant_engine/access/README.md: per-field structural absence masks. Reason: third review (2026-12-18).
 - quant_engine/access/README.md: per-cell absence in arithmetic and `series.field(name)`. Reason: fourth review
   (2026-12-18); no contract, threshold or reference change.
+
+## 2026-12-18 — LTQE-4 (S4 combined chain, CLI, benchmarks)
+- docs/LT-001 §技术选型 and the kernel notes: "Numba/Rust/C++" → pure Python (NumPy/SciPy + BLAS; Numba only when
+  measured to help). Reason: frank's pure-Python rule (AGENTS.md 实现约束). Architecture and contracts unchanged.
+- docs/LT-TC01 本地交付: the planned `lab/` tree and `generate_mock.py` / `benchmark_barra.py` commands (never built)
+  replaced by the implemented modules and CLI commands. Reason: docs must state the delivered state.
+- docs/LT-TC02 §10: `benchmark_ridge.py` → `quant_engine/ridge/bench.py`; example commands now use the CLI
+  (`ridge fit|infer|run`, `pipeline`). Reason: the CLI exists.
+- AGENTS.md 实现约束: the CLI line names the delivered entry point instead of the owning task. README.md: new
+  section 引擎 CLI. IMPLEMENTATION_PLAN.md §5: implementation note. quant_engine/README.md, barra/ridge READMEs:
+  CLI, S4 modules, stage ledger, read cache, acceptance flow. No contract, threshold or reference change.
+- quant_engine/README.md: `sweep` command, `--out` scope, large-profile B / R suites (sampled oracle checks).
+  configs/barra/realistic.yaml gets `days: 300` (frank's brief) and `reference_every`; configs/ridge/realistic.yaml
+  `reference_sample`. Reason: frank's acceptance check of 2026-12-18 (K sweep, B / R items at large scale, `--out`).
+  No contract, threshold or reference change.

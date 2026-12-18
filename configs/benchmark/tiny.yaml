@@ -1,0 +1,25 @@
+# Daily-update latency benchmark, tiny: smoke-sized layouts on the barra tiny shape (n=12, p=3).
+# Every timed run is one row of <out_dir>/daily_latency.csv; nothing is estimated.
+case: benchmark
+profile: tiny
+work_dir: data/benchmark/tiny          # fixtures, base stores, repetition copies (gitignored, deleted)
+out_dir: results/s4/tiny
+barra_profile: tiny                    # n, p, mask_groups, coverage from config/lab.json
+path: B3
+policy_from: configs/barra/tiny.yaml   # numerical policy of the Barra kernel
+layouts:                               # raw-alpha datasets x alphas each (= output groups x outputs); first = headline
+  - {datasets: 8, alphas_per_dataset: 3}
+  - {datasets: 24, alphas_per_dataset: 1}
+history_days: [1, 4]                   # committed use days before the timed day (headline layout)
+warmup_runs: 1
+repetitions: 5
+read_modes: [shared_day, shared_rings, independent]   # paired; independent = per-group reads + key joins (baseline)
+threads: 1                             # BLAS threads per process (pinned before work starts)
+fresh_process: true                    # also time the `daily` command in a new interpreter
+dask:
+  workers: [1, 4]
+  daily_tasks: [per_group, per_worker]
+backfill:
+  days: 6
+  shard_days: [1, 3]
+  repetitions: 2

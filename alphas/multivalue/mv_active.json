@@ -1,0 +1,13 @@
+{
+  "name": "mv_active",
+  "version": "1",
+  "level": "L1",
+  "description": "TC04 L1: as-of active set of analyst/eps committed raw as a segmented block.",
+  "outputs": ["eps", "price_target"],
+  "reads": [
+    {"family": "analyst/eps", "fields": ["eps", "price_target"], "lookback": 6}
+  ],
+  "anchor": null,
+  "sample_policy": "observed",
+  "params": {"staleness_days": 7, "view": "asof"}
+}

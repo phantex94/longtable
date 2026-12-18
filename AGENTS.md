@@ -27,7 +27,7 @@
 
 ## 实现约束（frank，2026-12-17）
 - 纯 Python：NumPy / SciPy / Polars / Dask / pyarrow（配置用 PyYAML）；不引入 Rust、C/C++ 或 Cython 扩展；Numba 仅用于经实测有收益的热循环。
-- 每个用户操作走同一个 CLI（`quant_engine/cli.py`，LTQE-4 负责），所有参数来自 YAML（`configs/<case>/*.yaml`，加载时校验并给出明确错误）；管线以接受单个配置对象的普通函数暴露，不写死参数。
+- 每个用户操作走同一个 CLI（`python -m quant_engine <command> -c <yaml>`，见 quant_engine/README.md），所有参数来自 YAML（`configs/<case>/*.yaml`，加载时校验并给出明确错误，YAML 原文写入每次运行记录）；管线以接受单个配置对象的普通函数暴露，不写死参数。
 - 文档与代码同一提交更新；设计文档改动保留业务契约，原因记入 docs/CHANGELOG.md，不改阈值或 reference。
 
 ## 完成条件

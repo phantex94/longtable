@@ -1,7 +1,7 @@
 # Compute graph of the LongTable Quant Engine; updated by every Add/Rewire task.
 graph: 1
 repo: "LongTable_Quant_Engine_DevKit"
-updated_by: "LTQE-6-data-access-engine.yaml"
+updated_by: "LTQE-5-tc04-multivalue.yaml"
 nodes:
   - { id: calendar, stage: data, axis: ts, inputs: [calendar_json], outputs: [trading_calendar], code: "quant_engine/temporal.py:Calendar" }
   - { id: family_registry, stage: data, axis: cs, inputs: [family_json], outputs: [families], code: "quant_engine/access/family.py:FamilyRegistry", note: "one JSON per Data Family; datasets.json kept for the seed generator" }
@@ -27,7 +27,19 @@ nodes:
   - { id: ridge_infer, stage: factor, axis: cs, group_by: use_day, inputs: [l1_features, model_pin], outputs: [l2_alpha], code: "quant_engine/ridge/lab.py:L2Infer", note: "no label/weight/Gram reads; MODEL_NOT_READY -> fallback" }
   - { id: ridge_l3, stage: factor, axis: cs, group_by: use_day, inputs: [l2_alpha], outputs: [l3_alpha], code: "quant_engine/ridge/lab.py:L3Mean" }
   - { id: training_inputs, stage: model, axis: cs, group_by: sample_data_day, inputs: [trading_calendar, partition_refs, day_plan], outputs: [training_need], code: "quant_engine/planner.py:resolve_training_day" }
+  - { id: stage_ledger, stage: ops, axis: cs, group_by: use_day, inputs: [day_plan, pit_frames, operator_result, committed_outputs], outputs: [stage_ms], code: "quant_engine/profiling.py:Stopwatch", note: "exclusive ms per stage, shared by catalog, planner, store" }
+  - { id: alpha_book, stage: factor, axis: cs, group_by: use_day, inputs: [day_plan], outputs: [committed_outputs], code: "quant_engine/book.py:daily_update", note: "many Barra L1 groups, one Engine, shared basis; update_dask / backfill" }
+  - { id: combined_chain, stage: factor, axis: ts, group_by: use_day, inputs: [day_plan], outputs: [committed_outputs], code: "quant_engine/chain.py:run", note: "Barra book + Ridge L1->L2->L3 on one fixture, planner, store; daily / backfill" }
+  - { id: daily_benchmark, stage: ops, axis: ts, group_by: date_block, inputs: [committed_outputs, stage_ms], outputs: [timings], code: "quant_engine/benchmark.py:run_benchmark" }
+  - { id: deliverables, stage: ops, axis: ts, group_by: date_block, inputs: [timings], outputs: [report], code: "quant_engine/report.py:write_deliverables" }
+  - { id: segmented_read, stage: data, axis: cs, group_by: use_day, inputs: [layouts, parent_outputs], outputs: [segmented_block], code: "quant_engine/access/multivalue.py:read_multi", note: "multi_value family window -> as-of active set (latest revision, staleness) as values + offsets; or a segmented upstream output" }
+  - { id: mv_aggregate, stage: factor, axis: cs, group_by: use_day, inputs: [segmented_block], outputs: [aligned_series], code: "quant_engine/segmented.py:aggregate", note: "count / mean / median / dispersion / latest / custom chosen per alpha" }
 edges:
+  - { from: shared_scan, to: segmented_read, carries: layouts }
+  - { from: commit, to: segmented_read, carries: parent_outputs }
+  - { from: segmented_read, to: mv_aggregate, carries: segmented_block }
+  - { from: segmented_read, to: operator_run, carries: segmented_block }
+  - { from: mv_aggregate, to: operator_run, carries: aligned_series }
   - { from: family_registry, to: source_manifest, carries: families }
   - { from: day_plan, to: shared_scan, carries: day_plan }
   - { from: symbol_master, to: shared_scan, carries: instrument_ids }
@@ -61,6 +73,11 @@ edges:
   - { from: ridge_pin, to: ridge_infer, carries: model_pin }
   - { from: ridge_l1, to: ridge_infer, carries: l1_features }
   - { from: ridge_infer, to: ridge_l3, carries: l2_alpha }
+  - { from: day_plan, to: alpha_book, carries: day_plan }
+  - { from: day_plan, to: combined_chain, carries: day_plan }
+  - { from: commit, to: stage_ledger, carries: committed_outputs }
+  - { from: stage_ledger, to: daily_benchmark, carries: stage_ms }
+  - { from: daily_benchmark, to: deliverables, carries: timings }
 clis:
   - command: "python -m quant_engine.acceptance --profile tiny"
     path: [calendar, day_plan, pit_read, gather_map, aligned_block, operator_run, commit]
@@ -70,3 +87,9 @@ clis:
     path: [calendar, family_registry, day_plan, shared_scan, alignment_map, ctx_align, ridge_l1, training_inputs, ridge_daily_stats, ridge_fit, ridge_pin, ridge_infer, ridge_l3, commit]
   - command: "python -m quant_engine.acceptance --profile tiny --case access"
     path: [calendar, family_registry, symbol_master, day_plan, shared_scan, alignment_map, ctx_align, operator_run, commit]
+  - command: "python -m quant_engine pipeline|daily|backfill -c configs/pipeline/<profile>.yaml"
+    path: [calendar, day_plan, family_registry, shared_scan, alignment_map, ctx_align, barra_basis, barra_residualize, ridge_l1, training_inputs, ridge_daily_stats, ridge_fit, ridge_pin, ridge_infer, ridge_l3, commit, combined_chain]
+  - command: "python -m quant_engine benchmark -c configs/benchmark/<profile>.yaml"
+    path: [calendar, day_plan, family_registry, shared_scan, alignment_map, ctx_align, barra_basis, barra_residualize, operator_run, commit, alpha_book, stage_ledger, daily_benchmark]
+  - command: "python -m quant_engine acceptance -c configs/acceptance/<profile>.yaml"
+    path: [combined_chain, daily_benchmark, deliverables]

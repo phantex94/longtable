@@ -1,9 +1,60 @@
-# quant_engine — temporal / PIT / fallback / IO core (S0 + S1)
+# quant_engine — LongTable engine: core, Barra, Ridge, combined chain, one CLI
 
-The shared core that Barra (LTQE-2), Ridge (LTQE-3) and the Dask/benchmark stage
-build on. Import only from `quant_engine.api`; that interface is frozen. Pure Python (NumPy, SciPy, Polars, Dask,
-pyarrow; Numba only where measured to help); no compiled extensions. Run parameters of the cases come from
-YAML (`configs/<case>/*.yaml`); the Ridge case lives in `quant_engine/ridge/` (see its README).
+Temporal / PIT / fallback / IO core (S0 + S1), Barra (S2, `barra/`), Ridge (S3, `ridge/`) and the combined
+chain, Dask date shards, benchmarks and acceptance (S4). Pure Python (NumPy, SciPy, Polars, Dask, pyarrow,
+PyYAML; Numba only where measured to help, none used); no compiled extensions. Import the core only from
+`quant_engine.api`.
+
+## CLI: one entry point, every parameter from YAML
+
+```bash
+python -m quant_engine <command> [<action>] -c <yaml> [--date D | --start D --end D] [--dry-run]
+```
+
+| Command | Config (`case:`) | Does |
+|---|---|---|
+| `mock -c configs/mock/tiny.yaml` | `mock` | run `mock/generate.py` for every listed fixture (complete ones kept) |
+| `barra residualize -c configs/barra/tiny.yaml` | `barra` + `run:` block | one variant / path over every use_day into `run.store` |
+| `barra dump -c configs/barra/tiny.yaml` | `barra` + `run:` | committed residuals (+ every receipt) as Parquet at `run.dump` |
+| `barra evaluate -c configs/barra/tiny.yaml` | `barra` | error / route tables, B0..B4 timings, parity (`out_dir`) |
+| `ridge fit -c configs/ridge/tiny.yaml` | `ridge` | L1 + daily J_t + fit attempts / candidates / pins |
+| `ridge infer -c configs/ridge/tiny.yaml` | `ridge` | L2 infer + L3 (reads pins and coefficients only) |
+| `ridge run -c configs/ridge/tiny.yaml` | `ridge` | whole ridge pipeline in `run.mode` |
+| `pipeline -c configs/pipeline/tiny.yaml` | `pipeline` | combined chain: Barra book + Ridge L1 → L2 → L3, one Engine, `run.mode` |
+| `daily -c configs/pipeline/tiny.yaml --date 2020-01-10` | `pipeline` | single-day incremental update, single process, stage ledger |
+| `backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09` | `pipeline` | date range in Dask date shards (`run.workers`, `run.shard_days`) |
+| `benchmark -c configs/benchmark/tiny.yaml` | `benchmark` | daily-update latency per stage, single vs Dask, backfill scaling |
+| `sweep -c configs/sweep/tiny.yaml` | `sweep` | Ridge K sweep (K from lab.json `k_sweep`): single process vs Dask threads / processes per K, lanes L1 / plan / J_t prepare / fits / infer, BLAS + Polars pinned per process (`quant_engine/ridge/sweep.py`) |
+| `access grid -c configs/access/grid_smoke.yaml` | access bench YAML | LT-003 A13 scale grid (`quant_engine/access/bench.py`) |
+| `multivalue prepare\|run\|latency -c configs/multivalue/tiny.yaml` | `multivalue` | TC04 analyst EPS: mock fixture, every use_day of the four groups in `run.mode`, M-07 single-day latency per stage → `results/multivalue/<profile>/daily_latency.csv` |
+| `multivalue daily -c configs/multivalue/tiny.yaml --date 2021-01-04` | `multivalue` | one incremental use_day of the TC04 groups on the existing store, stage ledger |
+| `acceptance -c configs/acceptance/tiny.yaml` | `acceptance` | every test_matrix item + `results/` deliverables (also `python -m quant_engine.acceptance --profile tiny`) |
+
+YAML files are validated on load (unknown, missing or mistyped fields name the file and the dotted field; exit 2).
+Every run prints a JSON summary and writes a run record (argv, YAML text, summary) under the config's work
+folder (`<work_dir>/runs/`, `data/runs/`). `--dry-run` validates only. Profiles: `configs/*/{tiny,dev}.yaml`
+(+ `realistic` where run). `tests/test_docs_cli.py` checks every command shown in the docs and config comments.
+
+## S4 modules
+
+| Module | Role |
+|---|---|
+| `cli.py`, `__main__.py`, `config.py` | the CLI, YAML loaders of mock / pipeline / benchmark / acceptance configs and shared validation helpers |
+| `profiling.py` | `Stopwatch`: exclusive wall ms per section; one per Engine, shared by catalog, planner and store (`plan`, `preflight`, `read`, `align`, `kernel`, `frame`, `write`, `verify`, `commit`, `fsync`, `receipt_index`, `output_read`) |
+| `scale.py` | scale fixture: one exposure/weight basis + many raw-alpha datasets from `mock/generate.py`'s own arrays, seed and manifest format; derived registry `datasets.json` in the fixture |
+| `book.py` | alpha book: one Barra L1 output group per raw-alpha dataset on one Engine (shared basis cache); `daily_update`, `update_dask` (per-group or per-worker tasks), `backfill` (date shards) |
+| `chain.py` | combined chain fixture (Barra + Ridge parts merged into one catalog root) and `run` / `daily` / `backfill` of one `PipelineConfig`; Ridge's `RidgeLab(book=...)` adds the Barra groups to its DAG |
+| `benchmark.py` | measured daily-update latency (history lengths, group layouts, global day request on/off, fresh process, Dask) and backfill scaling; parity of every mode |
+| `evidence.py` | combined-chain checks: same planner (T-08), full / incremental / sharded parity (T-12), fault statuses vs manifest (T-03), ridge outputs unchanged by Barra |
+| `report.py` | merges every profile's evidence into `results/{correctness.csv, timings.csv, run_manifest.json, REPORT.md}` |
+
+The alpha book and the chain read through the LT-003 access layer (`quant_engine/access/`): each partition is
+opened once per engine (rings) and, with `read_mode: shared_day` (default), `Engine.prepare_day` runs one fused scan
+and one axis for every L1 group of the day before the groups run. `shared_rings` skips the day-level scan;
+`independent` gives every group a fresh access layer (its own reads and key joins); on a layout with one alpha per
+group (e.g. 1000x1) that is the per-alpha baseline. The same `read_mode` drives the L1 lanes of the combined chain
+(`pipeline`, `daily`, `backfill`). The benchmark runs all three on every layout (outputs must be bitwise equal; the
+mode changes speed only); Dask and fresh-process runs use `shared_day`.
 
 ## Flow for one output group and one use_day (DI)
 
@@ -30,7 +81,7 @@ receipts = run_use_day(engine, di)                         # all groups, L1 -> L
 | `resolve_training_day` | label/weight of a `sample_data_day` as known at a fit cutoff; `feature_plans` (every required L1 at use_day next_td(t), from `Engine.planner`, required) — any non-FRESH → `EXCLUDED`; absent label keeps its reason (`label_not_mature` only if not yet available) |
 | `load_aligned_day`, `gather_map`, `gather` | dense float64 block `[W, N, C]` per source on one sorted id axis (`AlphaSpec.anchor`: one source, or a tuple → union of their ids); `-1` = absent → NaN |
 | `run_operator` | kernel slot: `Operator(name, version, fn(block, params) -> (ids, values[N, outputs][, provenance]))`; `provenance["model_ref"]` becomes the receipt's `model_ref` (a fallback keeps the carried day's model) |
-| `Engine.run`, `validate_and_commit`, `OutputStore` | stage → verify → single-writer commit; receipts.jsonl is the only visibility; `Engine.stage_ms` records load / kernel / commit wall ms per day |
+| `Engine.run`, `validate_and_commit`, `OutputStore` | stage → verify → single-writer commit; receipts.jsonl is the only visibility; `Engine.stage_ms` records load / kernel / commit wall ms per day and `Engine.watch` the exclusive stage ledger |
 | `OutputStore.put_artifact` | commit non-LongTable artifacts (daily stats, candidate models, pins) by readable key; `receipts()` parses only the lines appended since the last call and `receipt()` is a key lookup |
 | `frames_identical` | exact content comparison (float bits, one canonical NaN) for bitwise parity |
 
@@ -69,6 +120,16 @@ measured bytes, Raw / Layout / Map / Block rings, `ctx.read` / `ctx.align` / `ct
 JSON metadata (`alphas/`). Barra and Ridge read through it; `load_aligned_day` remains for the core probe
 operators of the T tests. `python -m quant_engine.acceptance --case access --profile tiny`.
 
+## Multi-value (LTQE-5, TC04)
+`quant_engine/segmented.py` is the core Segmented Array (LT-001 §6.1): `SegmentedBlock` = axis ids, `offsets [N+1]`,
+`values [M, C]` and record columns (key, revision, sequence, event / known time, file day) in canonical order;
+`aggregate()` gives count / mean / median / dispersion / latest / a custom function per instrument. A Data Family
+with `grain: multi_value` keeps 0..N records per (publication day, instrument), is planned like a daily window
+(every session partition required, an empty one is legal) and is read with `ctx.read_multi` (as-of view: latest
+revision per record, dropped after `staleness_days`) — see `quant_engine/access/README.md` and
+`quant_engine/multivalue/README.md`. `ctx.emit_segments` commits one row per value (unique on
+`(instrument_id, segment_pos)`); a downstream `ctx.read_multi("<alpha>.<field>")` rebuilds the same block.
+
 ## Ridge (LTQE-3)
 `quant_engine/ridge/` — see its README: L1 passthrough, daily J_t, expanding/rolling fits with candidate + pin,
 L2 infer and L3 mean, YAML-driven pipeline functions (`configs/ridge/*.yaml`),
@@ -79,8 +140,15 @@ L2 infer and L3 mean, YAML-driven pipeline functions (`configs/ridge/*.yaml`),
 pipeline functions (`configs/barra/*.yaml`), `python -m quant_engine.acceptance --profile tiny|dev --case barra`.
 
 ## Acceptance
-`python -m quant_engine.acceptance --profile tiny` runs `pytest tests checks` and writes `results/core/`
-(`correctness.csv`, `run_manifest.json`, `test_log.txt`, `parity.json`, `source_plan_sample.json`,
-`fallback_receipt_sample.json`). Exit 0 = all core rows PASS, 1 = a failure, 2 = refused (unsupported profile).
-`--case ridge --profile tiny|dev` runs the Ridge case instead (`quant_engine/ridge/README.md`) and writes
-`results/ridge/<profile>/`.
+`python -m quant_engine acceptance -c configs/acceptance/<profile>.yaml` (same as
+`python -m quant_engine.acceptance --profile <profile>`) runs, as the config lists: the core T items
+(`pytest tests checks` on tiny fixtures → `results/core/`), the Access case (A01..A13, LT003-S5 → `results/access/`;
+A12 reruns the before/after parity against `access_base_rev`), the Barra case (→ `results/barra/<profile>/`), the Ridge
+case (→ `results/ridge/<profile>/`), the combined-chain evidence and the benchmark (→ `results/s4/<profile>/`), then
+merges every profile found on disk into `results/correctness.csv`, `timings.csv`, `run_manifest.json` and
+`REPORT.md`. Exit 0 = every mandatory row PASS, 1 = a failure, 2 = refused (unknown profile, invalid config, or
+called from inside an acceptance test run). One case only: `--case core|barra|ridge|access --profile tiny|dev|realistic [--out <dir>]` (`--out`: every file of
+the case, fixtures and stores included, goes under `<dir>`). At `realistic` the B suite runs on Barra 300 days
+(`configs/barra/realistic.yaml` `days`, oracle checks on the days `reference_every` names) and the R suite on Ridge
+2520 days (`configs/ridge/realistic.yaml` `reference_sample`); engine runs, statuses and fallbacks use every day.
+Fixtures with another day count or K come from `scale.generate_profile` (mock/generate.py's own day writers).

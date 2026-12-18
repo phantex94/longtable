@@ -9,9 +9,9 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..records import FULL_SNAPSHOT, SPARSE_EVENT, TRAINING_ONLY, Reason, Refusal, SourceSpec
+from ..records import FULL_SNAPSHOT, MULTI_VALUE, SPARSE_EVENT, TRAINING_ONLY, Reason, Refusal, SourceSpec
 
-GRAINS = (FULL_SNAPSHOT, SPARSE_EVENT, TRAINING_ONLY)
+GRAINS = (FULL_SNAPSHOT, SPARSE_EVENT, TRAINING_ONLY, MULTI_VALUE)
 MAPPINGS = ("symbol_master", "identity")
 UNKNOWN_POLICIES = ("refuse",)
 VERSION_POLICIES = ("latest_visible_revision",)
@@ -19,8 +19,9 @@ DEFAULTS = {
     "grain": FULL_SNAPSHOT, "calendar": "default", "expected_update": "each_session", "known_at": "available_time",
     "version_policy": "latest_visible_revision", "instrument_mapping": "symbol_master", "unknown_instrument": "refuse",
     "tie_breaker": None, "key": None, "asof_tolerance_sessions": None, "fields": None, "availability": None,
-    "description": None,
+    "description": None, "record_key": None, "revision": None, "event_time": None, "sequence": None,
 }
+MULTI_MEMBERS = ("record_key", "revision", "event_time", "sequence")
 
 
 class FamilyError(ValueError):
@@ -47,6 +48,10 @@ class DataFamily:
     fields: dict[str, str] | None = None
     availability: str | None = None
     description: str | None = None
+    record_key: tuple[str, ...] = ()       # multi_value: logical record beyond the instrument
+    revision: str | None = None            # multi_value: record revision column (higher = newer)
+    event_time: str | None = None          # multi_value: economic time of the record (tz-aware)
+    sequence: str | None = None            # multi_value: publication order column
     source: str = field(default="", compare=False)
 
     @property
@@ -93,12 +98,26 @@ def parse_family(name: str, raw: dict, src: str = "<memory>") -> DataFamily:
     fields = vals["fields"]
     _check(fields is None or (isinstance(fields, dict) and all(isinstance(v, str) for v in fields.values())),
            src, "fields", "must be null or an object {column: dtype}")
+    multi = vals["grain"] == MULTI_VALUE
+    if multi:
+        rk = vals["record_key"]
+        _check(isinstance(rk, list) and rk and all(isinstance(c, str) for c in rk), src, "record_key",
+               "is required for multi_value: list of the record's key columns beyond ii_index")
+        for member in ("revision", "event_time", "sequence"):
+            _check(isinstance(vals[member], str) and vals[member], src, member, "is required for multi_value")
+        _check(key == (raw["di_index"], raw["ii_index"], *rk, vals["revision"]), src, "key",
+               "must be [di_index, ii_index, *record_key, revision] for multi_value")
+    else:
+        for member in MULTI_MEMBERS:
+            _check(vals[member] is None, src, member, "applies to grain multi_value only")
     return DataFamily(name=name, di_index=raw["di_index"], ii_index=raw["ii_index"], di_shift_back_days=shift,
                       grain=vals["grain"], calendar=vals["calendar"], expected_update=vals["expected_update"],
                       known_at=vals["known_at"], version_policy=vals["version_policy"],
                       instrument_mapping=vals["instrument_mapping"], unknown_instrument=vals["unknown_instrument"],
                       tie_breaker=tie, key=key, asof_tolerance_sessions=tol, fields=fields,
-                      availability=vals["availability"], description=vals["description"], source=src)
+                      availability=vals["availability"], description=vals["description"],
+                      record_key=tuple(vals["record_key"] or ()), revision=vals["revision"],
+                      event_time=vals["event_time"], sequence=vals["sequence"], source=src)
 
 
 class FamilyRegistry:

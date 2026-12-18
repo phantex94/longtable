@@ -1,0 +1,27 @@
+task: "LTQE-5-tc04-multivalue"
+status: building
+confirmed: { by: "frank", on: "2026-12-17", via: "coordinator" }
+sources: [docs/LT-001_Architecture.md §3 §6.1, docs/LT-002_Temporal_Contract.md, AGENTS.md, config/lab.json, quant_engine/README.md]
+greenfield:
+  outcome: "Multi-value datasets (0..N values per instrument per day) carried raw as a Segmented Array through PIT/alignment; aggregation chosen per alpha downstream."
+  view: "as-of active set: latest revision per (instrument, analyst_id, fiscal_period) available by DI cutoff, dropped after a staleness window"
+  record_key: "(instrument_id, analyst_id, fiscal_period, revision_id) with event_time, available_time"
+objections:
+  - { id: O1, resolution: answer, text: "Staleness window declared per alpha; default 90 calendar days, provisional, recorded in results/DECISIONS.md." }
+  - { id: O2, resolution: answer, text: "Core duplicate-key refusal applies to the full record key for multi-value sets; a true duplicate is still refused." }
+  - { id: O3, resolution: answer, text: "0 active forecasts = legal empty (FRESH, count 0); missing partition = whole-output fallback as usual." }
+  - { id: O4, resolution: non_goal, text: "Real analyst data, analyst/broker identity changes, Rust or other compiled extensions (Numba allowed)." }
+  - { id: O5, resolution: answer, text: "alpha_offset, DI, di_shift_back_days and fallback boundaries must be tested on the multi-value source (frank)." }
+decisions: []
+roadmap:
+  task_shape: "graph sub-path delivery"
+  phases:
+    - { id: P1, deliverable: "mock analyst-EPS generator + segmented multi-value block + PIT/as-of view", acceptance: "no information loss vs raw reference; revision and staleness tests", status: done }
+    - { id: P2, deliverable: "temporal boundary + fallback + parity tests", acceptance: "Done when items 2, 4, 5", status: done }
+    - { id: P3, deliverable: "downstream aggregators + latency", acceptance: "Done when items 6, 7; --case multivalue in CLI", status: todo }
+graph_slice:
+  nodes:
+    - { id: segmented_read, mode: add }
+    - { id: mv_aggregate, mode: add }
+    - { id: shared_scan, mode: polish, note: "multi_value keys carry raw record columns; layouts keep every row" }
+    - { id: commit, mode: polish, note: "segmented output frames unique on (instrument_id, segment_pos)" }

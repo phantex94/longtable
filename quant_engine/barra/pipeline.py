@@ -65,6 +65,11 @@ def use_days(fixture: Path) -> list[date]:
 
 def fixture(config: BarraConfig, variant: Variant) -> Path:
     """Generated (or reused, when complete) mock fixture of one variant under work_dir."""
+    if config.days:     # lab.json shape with another day count: the generator's own day writers
+        from ..scale import generate_profile
+        out = config.work_dir / "fixtures" / f"{config.profile}-{config.days}d-{variant.name}"
+        return generate_profile("barra", config.shape, out, scenario=variant.scenario, mask_case=variant.mask_case,
+                                coverage=variant.coverage)
     out = config.work_dir / "fixtures" / f"{config.profile}-{variant.name}"
     manifest = out / "run_manifest.json"
     if manifest.is_file() and json.loads(manifest.read_text()).get("status") == "complete":
@@ -465,3 +470,45 @@ def run_barra(config: BarraConfig) -> dict:
         "parity": parity}
     (out / "bench_manifest.json").write_text(json.dumps(summary, indent=2, default=str))
     return summary
+
+
+def residualize(config: BarraConfig) -> dict:
+    """CLI `barra residualize`: run.path over every use_day of run.variant into run.store (resumable)."""
+    if config.run is None:
+        raise ValueError(f"{config.source}: 'run' block required for barra residualize/dump")
+    variant = next(v for v in config.variants if v.name == config.run.variant)
+    fx = fixture(config, variant)
+    res = run_days(fx, config.run.store, use_days(fx), path=config.run.path, policy=config.policy, shape=config.shape)
+    counts: dict[str, int] = {}
+    for rec in res.receipts.values():
+        counts[rec.status.value] = counts.get(rec.status.value, 0) + 1
+    return {"command": "barra residualize", "variant": variant.name, "path": config.run.path,
+            "store": str(config.run.store), "use_days": len(res.receipts), "status_counts": counts,
+            "elapsed_ms": round(res.elapsed_ms, 3), "stage_ms": {k: round(v, 3) for k, v in res.stage_ms.items()},
+            "partition_reads": res.reads, "basis_builds": res.basis_builds}
+
+
+def dump(config: BarraConfig) -> dict:
+    """CLI `barra dump`: committed residuals of run.store as one Parquet (+ every receipt, any status)."""
+    import polars as pl
+    if config.run is None:
+        raise ValueError(f"{config.source}: 'run' block required for barra residualize/dump")
+    store = OutputStore(config.run.store)
+    receipts = sorted(store.receipts("alpha"), key=lambda r: r.use_day)
+    if not receipts:
+        raise ValueError(f"{config.run.store}: no committed receipts; run `barra residualize` first")
+    frames = [store.read(r).with_columns(pl.lit(r.status.value).alias("status"),
+                                         pl.lit(r.resolved_di).alias("resolved_di"),
+                                         pl.lit(r.fallback_depth).alias("fallback_depth"))
+              for r in receipts if r.path]
+    config.run.dump.parent.mkdir(parents=True, exist_ok=True)
+    values = pl.concat(frames) if frames else pl.DataFrame()
+    values.write_parquet(config.run.dump)
+    table = pl.DataFrame([{"use_day": r.use_day, "status": r.status.value, "resolved_di": r.resolved_di,
+                           "fallback_depth": r.fallback_depth, "fallback_reason": r.fallback_reason,
+                           "rows": r.row_count, "operator_version": r.operator_version,
+                           "source_snapshots": ";".join(r.source_snapshots)} for r in receipts])
+    receipts_path = config.run.dump.with_name(config.run.dump.stem + "_receipts.parquet")
+    table.write_parquet(receipts_path)
+    return {"command": "barra dump", "store": str(config.run.store), "dump": str(config.run.dump),
+            "receipts_file": str(receipts_path), "rows": values.height, "receipts": len(receipts)}

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import polars as pl
 
+from .profiling import Stopwatch
 from .records import PartitionRef, Reason, Refusal, SourceSpec
 from .temporal import parse_time
 
@@ -73,6 +74,7 @@ class Catalog:
                 self._lines[(ref.dataset, ref.file_day)].append(ref)
         self._integrity: dict[str, bool] = {}
         self.read_log: list[tuple[str, str]] = []  # (snapshot_id, purpose) per physical open
+        self.watch = Stopwatch()  # shared with the Engine's planner and store
 
     def entries(self, dataset: str, file_day: date) -> tuple[PartitionRef, ...]:
         return tuple(self._lines.get((dataset, file_day), ()))
@@ -86,15 +88,16 @@ class Catalog:
     def complete(self, ref: PartitionRef) -> bool:
         """Footer readable and row count equals the manifest; one check per partition."""
         if ref.snapshot_id not in self._integrity:
-            ok = ref.path is not None and self.path(ref).is_file()
-            if ok:
-                try:
-                    rows = pl.scan_parquet(self.path(ref)).select(pl.len()).collect().item()
-                    ok = rows == ref.row_count
-                except Exception:  # unreadable footer is a corrupt partition, not a crash
-                    ok = False
-            self.read_log.append((ref.snapshot_id, "integrity"))
-            self._integrity[ref.snapshot_id] = ok
+            with self.watch.section("preflight"):
+                ok = ref.path is not None and self.path(ref).is_file()
+                if ok:
+                    try:
+                        rows = pl.scan_parquet(self.path(ref)).select(pl.len()).collect().item()
+                        ok = rows == ref.row_count
+                    except Exception:  # unreadable footer is a corrupt partition, not a crash
+                        ok = False
+                self.read_log.append((ref.snapshot_id, "integrity"))
+                self._integrity[ref.snapshot_id] = ok
         return self._integrity[ref.snapshot_id]
 
     def resolve(self, dataset: str, file_day: date, cutoff: datetime) -> tuple[PartitionRef | None, Reason | None]:

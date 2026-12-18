@@ -1,0 +1,36 @@
+# TC04 multi-value case, realistic: analyst EPS forecasts carried raw as a segmented block (LTQE-5).
+# python -m quant_engine multivalue run -c configs/multivalue/realistic.yaml
+case: multivalue
+profile: realistic
+fixture: data/multivalue/realistic/fixture   # written by mock/tc04.py on first use (gitignored)
+work_dir: data/multivalue/realistic          # stores of runs and latency repetitions (gitignored)
+out_dir: results/multivalue/realistic        # evidence (local only, not committed)
+mock:
+  profile: realistic
+  seed: 261219
+  faults: []                          # kind@session_index, kind in missing|not_committed|late|corrupt|empty
+alpha:
+  fields: [eps, price_target]
+  lookback: 66                          # sessions of the declared window; must span staleness_days
+  staleness_days: 90                    # calendar days (default 90 is provisional, DECISIONS M1)
+  shift: null                          # null = family di_shift_back_days (0); boundary tests use 0/1/2
+  aggregates:                          # chosen per output, downstream of the raw multi-values
+    n: {how: count}
+    mean: {how: mean, field: eps}
+    median: {how: median, field: eps}
+    dispersion: {how: dispersion, field: eps}
+    latest: {how: latest, field: eps}
+    trimmed_fy1: {how: "custom:quant_engine.multivalue.alphas:trimmed_mean", field: eps, fiscal: fy1}
+    target_mean: {how: mean, field: price_target}
+run:
+  mode: full                           # full | incremental | sharded (Dask date blocks)
+  workers: 4
+  shard_days: 7
+  scheduler: processes
+latency:
+  history_days: 70                     # committed use days before the timed days
+  days: 5                             # timed single-day updates (last sessions of the fixture)
+  warmup_runs: 1
+  repetitions: 5
+  threads: 1                           # BLAS / Polars threads per process
+  fresh_process: true                  # also time the daily command in a new interpreter

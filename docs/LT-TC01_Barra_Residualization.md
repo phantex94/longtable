@@ -747,29 +747,25 @@ $$
 
 结果 CSV 字段：scenario, date, seed, n, r, m, coverage, unique_masks, route, workers, shard_days, cold_warm, parquet_reads, bytes_read, scan_ms, align_ms, basis_ms, gram_ms, rhs_ms, solve_ms, verify_ms, write_ms, elapsed_ms, peak_rss_mb, fallback_count, quarantine_count, relative_weighted_err, relative_raw_err, rank_agreement, parity_pass, snapshot_id。每个场景多次重复，记录 P50/P95；失败也计入，不能只报 fast path。
 
-本地交付建议：
+本地交付（已实现，LTQE-2 / LTQE-4）：
 
 ```txt
-lab/
-├── generate_mock.py
-├── reference_barra.py
-├── barra_basis.py
-├── align.py
-├── mask_solver.py
-├── pipeline.py
-├── tests/test_barra_parity.py
-├── tests/test_time_contract.py
-├── benchmark_barra.py
-└── results/{timings.csv, correctness.csv, run_manifest.json}
+quant_engine/barra/{basis,kernel,operator,evaluate,config,pipeline,acceptance}.py   # B0..B4
+quant_engine/{book,chain,benchmark}.py                # 多组 Alpha、组合链、日更延迟基准
+configs/barra/{tiny,dev,realistic}.yaml               # 全部运行参数（YAML，加载时校验）
+tests/test_barra_{kernel,engine,config}.py
+results/barra/<profile>/ 与 results/{timings.csv, correctness.csv, run_manifest.json, REPORT.md}
 ```
 
-执行入口建议（由设备上的 Agent 实现）：
+执行入口（同一 CLI，参数全部来自 YAML）：
 
 ```bash
-python generate_mock.py --profile tiny --seed 261217
-pytest -q tests/test_barra_parity.py tests/test_time_contract.py
-python benchmark_barra.py --profile dev --workers 1,4 --shard-days 20
-python benchmark_barra.py --profile realistic --workers 1,4,8 --shard-days 20,60
+python -m quant_engine mock -c configs/mock/tiny.yaml
+python -m quant_engine barra residualize -c configs/barra/tiny.yaml
+python -m quant_engine barra dump -c configs/barra/tiny.yaml
+python -m quant_engine barra evaluate -c configs/barra/dev.yaml       # 误差表、路线表、B0..B4 计时
+python -m quant_engine.acceptance --case barra --profile dev           # B01..B12
+python -m quant_engine benchmark -c configs/benchmark/dev.yaml         # 单日增量更新延迟与 Dask 扩展
 ```
 
 全部小样本 correctness 与异常测试通过后才扩大规模，再开启 Dask。禁止本案例使用真实数据或访问生产仓库。

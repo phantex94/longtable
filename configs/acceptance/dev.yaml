@@ -1,0 +1,14 @@
+# Acceptance, dev: core T items (tiny fixtures), Barra and Ridge at dev, combined chain and benchmark at dev.
+case: acceptance
+profile: dev
+results: results
+core: true
+barra: configs/barra/dev.yaml
+ridge: configs/ridge/dev.yaml
+ridge_timings: true
+chain: configs/pipeline/dev.yaml
+benchmark: configs/benchmark/dev.yaml
+access: false                           # the access case runs at tiny only
+access_timings: false
+access_base_rev: null
+multivalue: configs/multivalue/dev.yaml      # TC04 M-01..M-07 (multi-value analyst EPS) -> results/multivalue/dev

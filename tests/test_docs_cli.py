@@ -1,0 +1,97 @@
+"""Docs check: every command shown in the docs and config comments still exists and runs (tiny profile).
+
+Commands of the engine CLI are validated (--dry-run) and the cheap tiny ones executed for real
+(outputs go to the gitignored data/ folder; acceptance, benchmark and barra evaluate, which write
+results/, are validated only). Scripts that do not exist and removed names fail the check.
+"""
+from __future__ import annotations
+
+import importlib.util
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from quant_engine import acceptance, cli
+
+ROOT = Path(__file__).resolve().parents[1]
+SKIP_DIRS = {".venv", "data", "results", "references", ".git", "intent"}   # references/: read-only legacy contracts
+HISTORY = {"docs/CHANGELOG.md", "results/DECISIONS.md"}                     # history may name what was removed
+REMOVED = ("generate_mock.py", "benchmark_barra.py", "benchmark_ridge.py", "mock.generate_daily",
+           "quant_engine/cli.py, LTQE-4 负责", "LTQE-4 owns")
+COMMAND = re.compile(r"python3? (?:-m quant_engine(?:\.[\w.]+)?|[\w./-]+\.py)(?:[^`|#\n(]*)")
+PLACEHOLDERS = {"<profile>": "tiny", "tiny|dev": "tiny", "core|barra|ridge": "ridge", "residualize|dump": "residualize",
+                "fit|infer|run": "fit", "full|incremental|sharded": "full"}
+EXECUTE_ORDER = ("mock", "barra residualize", "barra dump", "ridge fit", "ridge infer", "ridge run", "pipeline",
+                 "backfill", "daily")
+
+
+def doc_files() -> list[Path]:
+    out = []
+    for path in sorted(ROOT.rglob("*")):
+        rel = path.relative_to(ROOT)
+        if path.suffix in (".md", ".yaml") and not (set(rel.parts) & SKIP_DIRS) and rel.as_posix() not in HISTORY:
+            out.append(path)
+    return out
+
+
+def commands() -> list[tuple[str, str]]:
+    found = []
+    for path in doc_files():
+        for line in path.read_text().splitlines():
+            for k, v in PLACEHOLDERS.items():
+                line = line.replace(k, v)
+            for match in COMMAND.finditer(line):
+                text = re.sub(r"\s*\[[^\]]*\]", "", match.group(0)).strip().rstrip(".,;:)")   # optional [..] parts
+                if "<" not in text and len(shlex.split(text)) > 2 - text.count(" -m "):   # bare mentions are prose
+                    found.append((path.relative_to(ROOT).as_posix(), text))
+    return sorted(set(found))
+
+
+def _kind(argv: list[str]) -> str:
+    return " ".join(argv[:2]) if argv[0] in cli.ACTIONS else argv[0]
+
+
+def test_docs_name_no_removed_commands():
+    hits = [f"{p.relative_to(ROOT)}: {name}" for p in doc_files() for name in REMOVED if name in p.read_text()]
+    assert not hits, hits
+
+
+def test_docs_show_engine_commands():
+    shown = {text for _, text in commands()}
+    assert any(t.startswith("python -m quant_engine acceptance -c configs/acceptance/") for t in shown)
+    assert any(t.startswith("python -m quant_engine daily -c") for t in shown)
+
+
+@pytest.mark.parametrize("where,text", commands(), ids=lambda x: x if isinstance(x, str) and len(x) < 60 else None)
+def test_documented_command_is_valid(where, text, capsys):
+    argv = shlex.split(text)[1:]
+    if argv[:2] == ["-m", "quant_engine"]:
+        args = argv[2:]
+        assert cli.main([*args, "--dry-run"]) == 0, f"{where}: {text}: {capsys.readouterr().err}"
+    elif argv[:2] == ["-m", "quant_engine.acceptance"]:
+        acceptance.build_parser().parse_args(argv[2:])
+    elif argv[0] == "-m":   # developer module of a case (e.g. quant_engine.access.parity): must exist
+        assert importlib.util.find_spec(argv[1]) is not None, f"{where}: module {argv[1]} does not exist"
+    elif argv[0] == "mock/generate.py":
+        args = [a for a in argv[1:] if a != "--dry-run"]
+        done = subprocess.run([sys.executable, "mock/generate.py", *args, "--dry-run"], cwd=ROOT, capture_output=True)
+        assert done.returncode == 0, f"{where}: {text}: {done.stderr.decode()[-500:]}"
+    else:
+        assert (ROOT / argv[0]).is_file(), f"{where}: script {argv[0]} does not exist"
+
+
+def test_documented_tiny_commands_run():
+    """Execute the cheap tiny engine commands the docs show, in dependency order."""
+    shown = {text for _, text in commands() if text.startswith("python -m quant_engine ") and "tiny" in text}
+    runs = sorted((shlex.split(t)[3:] for t in shown), key=lambda a: EXECUTE_ORDER.index(_kind(a))
+                  if _kind(a) in EXECUTE_ORDER else 99)
+    executed = []
+    for argv in runs:
+        if _kind(argv) in EXECUTE_ORDER:
+            assert cli.main(argv) == 0, argv
+            executed.append(_kind(argv))
+    assert {"pipeline", "daily", "barra residualize"} <= set(executed)

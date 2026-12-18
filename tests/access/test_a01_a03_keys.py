@@ -138,6 +138,9 @@ def test_a01_di_column_is_not_rewritten(tmp_path):
     assert err.value.evidence["unknown_instruments"] == 1
 
 
+NON_SEED_FAMILIES = {"analyst/eps"}   # added after the seed conversion (LTQE-5 TC04 multi-value)
+
+
 @pytest.mark.acceptance("A01", variant="registry_validation")
 def test_a01_family_json_validation_and_seed_conversion():
     with pytest.raises(FamilyError, match="'di_index' is required"):
@@ -150,7 +153,7 @@ def test_a01_family_json_validation_and_seed_conversion():
         parse_family("x/y", {"di_index": "d", "ii_index": "t", "di_shift_back_days": 0, "tie_breaker": "seq"}, "x/y.json")
     seed = json.loads((ROOT / "config" / "datasets.json").read_text())["datasets"]
     families = FamilyRegistry.load(ROOT / "config" / "families")
-    assert set(families.families) == set(seed)
+    assert set(families.families) == set(seed) | NON_SEED_FAMILIES
     for name, old in seed.items():
         fam = families[name]
         assert (fam.di_shift_back_days, fam.grain, fam.expected_update) == (

@@ -11,6 +11,7 @@ from datetime import date
 from typing import Callable
 
 from .catalog import Catalog
+from .profiling import Stopwatch
 from .records import (SPARSE_EVENT, AlphaSpec, DayPlan, Reason, Refusal, SourceNeed, SourceSpec, Status,
                       TrainingNeed)
 from .temporal import Calendar
@@ -46,8 +47,9 @@ class Planner:
     """
 
     def __init__(self, catalog: Catalog, calendar: Calendar, dag: Dag, *, max_fallback_depth: int | None = None,
-                 verify: Callable[[DayPlan], DayPlan] | None = None):
+                 verify: Callable[[DayPlan], DayPlan] | None = None, watch: Stopwatch | None = None):
         self.catalog, self.calendar, self.dag = catalog, calendar, dag
+        self.watch = watch or Stopwatch()
         self.max_fallback_depth = max_fallback_depth
         self.verify = verify
         self._memo: dict[tuple[str, date], DayPlan] = {}
@@ -80,7 +82,8 @@ class Planner:
     def resolve(self, name: str, di: date) -> DayPlan:
         key = (name, di)
         if key not in self._memo:
-            plan = self._resolve(name, di)
+            with self.watch.section("plan"):
+                plan = self._resolve(name, di)
             if self.verify is not None:
                 plan = replace(self.verify(plan) if plan.status == Status.FRESH else plan, effective=True)
             self._memo[key] = plan

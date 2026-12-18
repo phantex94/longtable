@@ -1,8 +1,7 @@
-"""Acceptance CLI: run the T items, write correctness rows, run manifest and test log.
+"""Acceptance: every test_matrix item at one profile, then the results/ deliverables.
 
-python -m quant_engine.acceptance --profile tiny [--out results/core]
-python -m quant_engine.acceptance --profile tiny|dev --case barra [--config configs/barra/<profile>.yaml]
-python -m quant_engine.acceptance --profile tiny|dev --case ridge [--out results/ridge/<profile>] [--no-timings]
+python -m quant_engine acceptance -c configs/acceptance/<profile>.yaml     (= python -m quant_engine.acceptance --profile <profile>)
+One case only: python -m quant_engine.acceptance --case core|barra|ridge|access --profile tiny|dev [...]
 python -m quant_engine.acceptance --profile tiny --case access [--out results/access] [--no-timings] [--config grid.yaml]
     [--base-rev <rev>]
 Exit codes: 0 all mandatory rows PASS, 1 a row failed, 2 refused request.
@@ -89,23 +88,42 @@ def _correctness(outcomes: list[dict], parity: dict, snapshot: str) -> list[dict
     return rows
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", required=True)
     parser.add_argument("--out", type=Path, default=None)
-    parser.add_argument("--case", choices=("core", "barra", "ridge", "access"), default="core")
+    parser.add_argument("--case", choices=("core", "barra", "ridge", "access"), default=None,
+                        help="one case only (default: every case of configs/acceptance/<profile>.yaml)")
     parser.add_argument("--config", type=Path, help="barra: YAML config (default configs/barra/<profile>.yaml); "
                                                      "access: scale grid YAML (default configs/access/grid.yaml)")
     parser.add_argument("--no-timings", action="store_true", help="ridge / access: skip the timed benchmark runs")
     parser.add_argument("--base-rev", help="access only: git revision for the Barra/Ridge before/after parity")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
+    if args.case is None:
+        if os.environ.get("QE_ACCEPTANCE_OUT"):   # inside an acceptance pytest run: never recurse
+            print(json.dumps({"refusal": "nested_acceptance"}), file=sys.stderr)
+            return 2
+        from .config import ConfigError, load
+        try:
+            cfg = load(ROOT / "configs" / "acceptance" / f"{args.profile}.yaml", "acceptance")
+        except ConfigError as exc:
+            print(json.dumps({"refusal": "invalid_config", "error": str(exc)}), file=sys.stderr)
+            return 2
+        summary = run_acceptance(cfg)
+        print(json.dumps(summary, indent=2, default=str))
+        return 0 if summary["all_pass"] else 1
     if args.case == "access":
         from .access.acceptance import main as access_main
         return access_main(args.profile, args.out, timings=not args.no_timings, grid=args.config,
                            base_rev=args.base_rev)
     if args.case == "barra":
         from .barra.acceptance import main_barra
-        return main_barra(args.profile, args.config)
+        return main_barra(args.profile, args.config, args.out)
     if args.case == "ridge":
         from .ridge.acceptance import main as ridge_main
         return ridge_main(args.profile, args.out, timings=not args.no_timings)
@@ -157,6 +175,58 @@ def main(argv: list[str] | None = None) -> int:
     summary = {r["test_id"] + ":" + r["variant"]: r["actual_status"] for r in rows}
     print(json.dumps({"all_core_pass": all_pass, "rows": summary}, indent=2))
     return 0 if all_pass and done.returncode == 0 else 1
+
+
+def run_acceptance(cfg) -> dict:
+    """Every case of one acceptance config, then results/ (correctness, timings, run manifest, REPORT.md)."""
+    from .report import write_deliverables
+    started = datetime.now(timezone.utc)
+    steps: list[dict] = []
+
+    def step(name, fn, *a):
+        t0 = datetime.now(timezone.utc)
+        code = fn(*a)
+        steps.append({"step": name, "exit_code": code, "started": t0.isoformat(),
+                      "finished": datetime.now(timezone.utc).isoformat()})
+    if cfg.core:
+        step("core T-01..T-14 (tiny fixtures)", main, ["--case", "core", "--profile", "tiny"])
+    if cfg.barra is not None:
+        from .barra.acceptance import main_barra
+        step(f"barra {cfg.profile}", main_barra, cfg.profile, cfg.barra)
+    if cfg.ridge is not None:
+        from .ridge.acceptance import main as ridge_main
+        step(f"ridge {cfg.profile}", lambda: ridge_main(cfg.profile, None, timings=cfg.ridge_timings))
+    if cfg.access:
+        from .access.acceptance import main as access_main
+        step(f"access {cfg.profile}", lambda: access_main(cfg.profile, None, timings=cfg.access_timings,
+                                                          grid=cfg.access_grid, base_rev=cfg.access_base_rev))
+    if cfg.multivalue is not None:
+        from .multivalue.acceptance import main as multivalue_main
+        step(f"multivalue {cfg.profile}", multivalue_main, cfg.multivalue)
+    s4 = cfg.results / "s4" / cfg.profile
+    if cfg.chain is not None:
+        from .config import load
+        from .evidence import chain_evidence
+        result = chain_evidence(load(cfg.chain, "pipeline"), s4)
+        steps.append({"step": f"chain {cfg.profile}", "exit_code": 0 if result["parity_semantic_pass"] else 1})
+    if cfg.sweep is not None:
+        from .config import load
+        from .ridge.sweep import run_sweep
+        result = run_sweep(load(cfg.sweep, "sweep"))
+        steps.append({"step": f"ridge K sweep {cfg.profile}", "exit_code": 0 if result["parity_all"] else 1})
+    if cfg.benchmark is not None:
+        from .benchmark import run_benchmark
+        from .config import load
+        result = run_benchmark(load(cfg.benchmark, "benchmark"))
+        steps.append({"step": f"benchmark {cfg.profile}", "exit_code": 0 if result["parity_ok"] else 1})
+    run = {"profile": cfg.profile, "config": cfg.source, "config_text": cfg.text, "started": started.isoformat(),
+           "finished": datetime.now(timezone.utc).isoformat(), "steps": steps,
+           "command": f"python -m quant_engine acceptance -c {cfg.source}"}
+    s4.mkdir(parents=True, exist_ok=True)
+    (s4 / "acceptance_run.json").write_text(json.dumps(run, indent=2))
+    merged = write_deliverables(cfg.results)
+    return {"profile": cfg.profile, "steps": steps, "all_pass": merged["all_mandatory_pass"] and
+            all(s["exit_code"] == 0 for s in steps), "deliverables": merged}
 
 
 if __name__ == "__main__":

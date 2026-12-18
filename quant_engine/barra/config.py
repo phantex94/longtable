@@ -11,6 +11,7 @@ from pathlib import Path
 import yaml
 
 from .basis import Policy
+from ..config import ConfigError, list_of as _list, path_of as _path, take as _take, typed as _typed
 from .kernel import PATHS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,10 +19,6 @@ ALL_PATHS = ("B0", *PATHS)
 MASK_CASES = ("shared", "independent", "high_leverage_missing", "empty", "exact_zero", "rank_deficient",
               "near_threshold")
 SCENARIOS = ("base", "timing", "invalid")
-
-
-class ConfigError(ValueError):
-    """Invalid Barra config; the message names the file and the dotted field."""
 
 
 @dataclass(frozen=True)
@@ -48,6 +45,15 @@ class DaskSpec:
 
 
 @dataclass(frozen=True)
+class RunSpec:
+    """CLI `barra residualize` / `barra dump`: one variant and path into one store, exported to one file."""
+    variant: str
+    path: str
+    store: Path
+    dump: Path
+
+
+@dataclass(frozen=True)
 class BarraConfig:
     source: str               # file it was loaded from
     profile: str              # tiny | dev | realistic | full_scale (config/lab.json barra.profiles)
@@ -59,54 +65,21 @@ class BarraConfig:
     timing: TimingSpec
     dask: DaskSpec
     policy: Policy
+    run: RunSpec | None = None
+    days: int | None = None            # overrides the lab.json profile's day count (large profile: 300)
+    reference_every: int = 0           # B suite reference checks: first 10 use days + every n-th (0 = all days)
 
     @property
     def shape(self) -> dict:
         """Profile parameters (days, n, p, m, mask_groups, coverage) from config/lab.json."""
-        return json.loads((ROOT / "config" / "lab.json").read_text())["barra"]["profiles"][self.profile]
-
-
-def _take(raw: dict, keys: tuple[str, ...], where: str, src: str) -> dict:
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{src}: '{where or '<root>'}' must be a mapping, got {type(raw).__name__}")
-    unknown = sorted(set(raw) - set(keys))
-    missing = [k for k in keys if k not in raw]
-    if unknown:
-        raise ConfigError(f"{src}: unknown field(s) {', '.join(f'{where}{k}' for k in unknown)}")
-    if missing:
-        raise ConfigError(f"{src}: missing field(s) {', '.join(f'{where}{k}' for k in missing)}")
-    return raw
-
-
-def _typed(value, kind, name: str, src: str, *, choices=None, low=None):
-    ok = isinstance(value, kind) and not (kind is int and isinstance(value, bool))
-    if kind is float and isinstance(value, int) and not isinstance(value, bool):
-        value, ok = float(value), True
-    if not ok:
-        raise ConfigError(f"{src}: '{name}' must be {kind.__name__}, got {value!r}")
-    if choices is not None and value not in choices:
-        raise ConfigError(f"{src}: '{name}' must be one of {list(choices)}, got {value!r}")
-    if low is not None and value < low:
-        raise ConfigError(f"{src}: '{name}' must be >= {low}, got {value!r}")
-    return value
-
-
-def _list(value, kind, name, src, **kw) -> tuple:
-    if not isinstance(value, list) or not value:
-        raise ConfigError(f"{src}: '{name}' must be a non-empty list, got {value!r}")
-    return tuple(_typed(v, kind, f"{name}[{i}]", src, **kw) for i, v in enumerate(value))
-
-
-def _path(value, name, src) -> Path:
-    text = _typed(value, str, name, src)
-    path = Path(text)
-    return path if path.is_absolute() else ROOT / path
+        shape = json.loads((ROOT / "config" / "lab.json").read_text())["barra"]["profiles"][self.profile]
+        return {**shape, "days": self.days} if self.days else shape
 
 
 def parse_config(raw: dict, src: str = "<dict>") -> BarraConfig:
     """Validate a mapping (already read from YAML) into a BarraConfig."""
     top = _take(raw, ("case", "profile", "seed", "work_dir", "out_dir", "evaluation", "timing", "dask", "policy"),
-                "", src)
+                "", src, optional=("run", "days", "reference_every"))
     _typed(top["case"], str, "case", src, choices=("barra",))
     profiles = json.loads((ROOT / "config" / "lab.json").read_text())["barra"]["profiles"]
     profile = _typed(top["profile"], str, "profile", src, choices=tuple(profiles))
@@ -142,7 +115,18 @@ def parse_config(raw: dict, src: str = "<dict>") -> BarraConfig:
         dask=DaskSpec(_list(dk["workers"], int, "dask.workers", src, low=1),
                       _list(dk["shard_days"], int, "dask.shard_days", src, low=1),
                       _typed(dk["threads_per_worker"], int, "dask.threads_per_worker", src, low=1)),
-        policy=policy)
+        policy=policy, run=_run(top.get("run"), names, src),
+        days=_typed(top["days"], int, "days", src, low=2) if top.get("days") is not None else None,
+        reference_every=_typed(top.get("reference_every", 0), int, "reference_every", src, low=0))
+
+
+def _run(raw, variants: list[str], src: str) -> RunSpec | None:
+    if raw is None:
+        return None
+    r = _take(raw, ("variant", "path", "store", "dump"), "run.", src)
+    return RunSpec(_typed(r["variant"], str, "run.variant", src, choices=tuple(variants)),
+                   _typed(r["path"], str, "run.path", src, choices=ALL_PATHS), _path(r["store"], "run.store", src),
+                   _path(r["dump"], "run.dump", src))
 
 
 def load_config(path: str | Path) -> BarraConfig:

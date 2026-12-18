@@ -47,10 +47,27 @@ lookback) is refused, so the planner always sees every input.
 | `key`, `tie_breaker` | `[di_index, ii_index]`, none | refusal only on the full declared key (every key column is read; exact order, no float cast); for a wider event key the row with the highest (tie_breaker, other extra key columns in declared order) wins per (di, ii) |
 | `known_at` | `available_time` | row-level knowledge time; rows known after the DI cutoff are dropped |
 | `asof_tolerance_sessions` | none | sparse only: a state older than this many sessions expires |
+| `record_key`, `revision`, `event_time`, `sequence` | none | `grain: multi_value` only (required there): the logical record beyond ii, its revision column (higher = newer), economic time and publication order; `key` must be `[di_index, ii_index, *record_key, revision]` |
 | `expected_update`, `calendar`, `version_policy`, `unknown_instrument`, `fields`, `availability`, `description` | see `family.py` | unknown members are refused |
 
 A daily row whose `di_index` value differs from its file day is refused (never moved); an unknown ticker
 is refused; inf is refused (quarantine); null/NaN is an observed-invalid cell, not an error.
+
+## Multi-value families (LTQE-5)
+
+`grain: multi_value` (e.g. `config/families/analyst/eps.json`): each session partition holds the records
+published that day, several per instrument; it is planned like a daily window of the declared `lookback`
+(missing / not committed / late latest partition → whole-output fallback; a hole further back →
+`history_window_incomplete`; a committed 0-row partition is a legal empty). `ctx.read` refuses it;
+`ctx.read_multi("family", fields, view="asof"|"history", staleness_days=None)` returns a `MultiSeries`
+(a `SegmentedBlock` on the context axis). `asof` keeps the highest revision per (instrument, record key)
+among rows known at the cutoff, then drops records whose event day (calendar timezone) is more than
+`staleness_days` (argument, else the alpha's `params.staleness_days`, else 90) before the latest file day; the
+lookback must span the staleness window. `history` keeps every visible revision. A repeated full record
+(instrument, record key, revision) is refused (quarantine). `series.where_key(col, v)` filters rows;
+`series.count() / mean() / median() / dispersion() / latest() / apply(fn)` give `AlignedSeries` (count covers
+the whole axis, 0 is an observation; the others cover instruments with records). `ctx.emit_segments(series)`
+commits the block itself; an L2 reads it back with `ctx.read_multi("<alpha>.<field>")`.
 
 ## Coverage, fill, sample (LT-003 §5)
 
@@ -91,13 +108,14 @@ refused there (duplicate key, corrupt content) is skipped, so only the groups re
 | Command | What it does |
 |---|---|
 | `python -m quant_engine.acceptance --case access --profile tiny [--no-timings] [--base-rev <rev>]` | A-test suite (TC03 A01..A13 + §5) → `results/access/` correctness, evidence, run manifest; A10 / A12 / A13 rows are judged from their evidence files (run modes, before/after parity, grid), never from pytest status alone; with timings the grid reruns, with `--base-rev` the parity reruns |
-| `python -m quant_engine.access.bench --config configs/access/grid.yaml` | A13 scale grid (routes independent / shared map / shared block / shared ring) → `results/access/scale_grid.csv` |
+| `python -m quant_engine access grid -c configs/access/grid.yaml` (= `python -m quant_engine.access.bench --config configs/access/grid.yaml`) | A13 scale grid (routes independent / shared map / shared block / shared ring) → `results/access/scale_grid.csv` |
 | `python -m quant_engine.access.parity --base-rev <rev> --work <scratch>` | Barra + Ridge cases with the code of `<rev>` and of this tree, both run fresh every time; every receipt and frame compared → `results/access/case_parity.json` (records both revisions and any uncommitted code); `passed` needs exact keys / masks and bitwise values or `--atol` (default 0) |
 | `python mock/tc03.py --example --out <dir>` | the LT-003 §5 hand-example fixture used by `alphas/example_union_sum` |
+| `python mock/tc04.py --out <dir> [--profile tiny\|dev\|realistic] [--shift k] [--fault kind@index]` | TC04 mock analyst EPS (multi_value family, symbol master, calendar across year end with holidays) |
 | `python mock/tc03.py --out <dir>` | TC03 mock Data Families (different names, lags, dtypes, universes, revisions, faults) |
 
 ## Files
 `family.py` registry · `symbols.py` symbol master · `scan.py` projected reads with measured bytes ·
-`ring.py` LRU byte-budget rings · `series.py` AlignedSeries + coverage/fill/sample · `context.py`
+`ring.py` LRU byte-budget rings · `multivalue.py` ctx.read_multi / MultiSeries · `series.py` AlignedSeries + coverage/fill/sample · `context.py`
 DataAccess, layouts, maps, `AlphaContext` · `alpha.py` base class + JSON metadata · `acceptance.py`,
 `parity.py`, `bench.py` commands above.

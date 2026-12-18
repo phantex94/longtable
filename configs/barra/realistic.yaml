@@ -1,0 +1,37 @@
+# Barra large profile: config/lab.json barra.profiles.realistic shape (N=3000, p=60, M=400, 20 masks, 95%)
+# with 300 days (frank's brief; lab.json lists 252). The B suite runs here too: engine runs, statuses and
+# fallbacks on every day; the reference-heavy checks (B01-B08) on the first 10 use days + every 30th.
+case: barra
+profile: realistic
+seed: 261217
+days: 300                           # overrides the profile's 252 days
+reference_every: 30                # B01-B08 oracle checks: first 10 use days + every 30th
+work_dir: data/barra/realistic        # generated fixtures + output stores; gitignored, rebuildable
+out_dir: results/barra/realistic
+evaluation:
+  paths: [B3]
+  variants:
+    - {name: base, scenario: base, mask_case: shared, coverage: null}
+    - {name: timing, scenario: timing, mask_case: shared, coverage: null}
+timing:
+  paths: [B2, B3]
+  warmup_runs: 1
+  repetitions: 3                    # < 5 (ACCEPTANCE §C minimum): machine time, recorded as such in REPORT.md
+dask:
+  workers: [1, 4, 8]
+  shard_days: [20, 60]
+  threads_per_worker: 1
+policy:
+  rcond: 1.0e-12
+  weighted_budget: 1.0e-8           # ACCEPTANCE §A, not to be relaxed
+  raw_budget: 1.0e-8
+  certificate_safety: 0.1
+  gram_ratio_floor: 1.0e-8
+  mp_max_size: 13000
+  mp_max_cols: 16
+  dense_coverage: 0.5
+run:                                # CLI: python -m quant_engine barra residualize|dump -c configs/barra/realistic.yaml
+  variant: base
+  path: B3
+  store: data/barra/realistic/stores/cli-base-B3
+  dump: data/barra/realistic/dump/base-B3.parquet

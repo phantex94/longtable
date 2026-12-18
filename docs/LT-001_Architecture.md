@@ -74,8 +74,8 @@ Parquet、Arrow、Polars 和 Dask 应尽可能作为成熟的基础设施复用�
 | Storage | Parquet | 持久化、列式压缩 |
 | Memory | Arrow-compatible buffers | 内存数据交换 |
 | Query Engine | Polars LazyFrame | 扫描、过滤、连接及通用表达式 |
-| Alignment Engine | Polars + NumPy/Rust | 跨数据源高效对齐 |
-| Numerical Kernel | Polars + Numba/Rust + BLAS | 专用金融时序运算 |
+| Alignment Engine | Polars + NumPy | 跨数据源高效对齐 |
+| Numerical Kernel | NumPy/SciPy + BLAS（Numba 仅用于经实测有收益的热循环） | 专用金融时序运算 |
 | Distributed Engine | Dask Distributed | 任务并发及资源管理 |
 | Metadata | SQLite / PostgreSQL | 数据集、依赖和版本管理 |
 | State Store | Parquet / Arrow IPC | 持久化算子状态及检查点 |
@@ -485,7 +485,7 @@ values[offsets[i]:offsets[i + 1]]
 - 不需要补齐缺失日期；
 - 不需要 Python 层逐只股票进行 DataFrame GroupBy；
 - 每只股票内部的计算依然是连续内存访问；
-- 可以使用 Numba、Rust 或 C++ 编写底层算子；
+- 底层算子用 NumPy/SciPy 批量实现，仅在实测有收益时用 Numba（本项目为纯 Python，不引入 Rust/C++/Cython 扩展）；
 - 可以按证券批量、多线程并行。
 
 对于同时涉及横截面计算与时序计算的任务，可以为同一个 Block 维护两组分组索引或 permutation：

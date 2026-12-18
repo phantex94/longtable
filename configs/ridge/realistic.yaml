@@ -1,0 +1,39 @@
+# Ridge pipeline, realistic profile (2520 days, N=3000, K=100; gap 6, warmup 512, calendar-quarter refit).
+case: ridge
+fixture: data/ridge_realistic_base           # output of: python mock/generate.py --case ridge --profile realistic --out <fixture>
+out: data/runs/ridge_realistic
+inputs:
+  registry: config/families           # Data Family JSON folder (LT-003)
+  pv: ridge/raw/pv                     # L1 features alpha_000..split-1, di_shift_back_days 0
+  alt: ridge/raw/alt                   # L1 features split..k-1, di_shift_back_days 1
+  label: ridge/label
+  weight: ridge/weight
+  sample_policy: observed               # LT-003 sample policy of J_t rows (include_filled needs feature_fill)
+  feature_fill: null                   # fill of absent / null L1 features on label rows; null keeps NaN
+profile:
+  name: realistic
+  days: 2520
+  k: 100
+  rolling_L: 512
+  warmup: 512
+  gap: 6
+  label_horizon: 5
+  lambda: 1.0
+  refit_rule: calendar_quarter_end
+series:
+  - {mode: expanding, lambda: 1.0}
+  - {mode: rolling, lambda: 1.0}
+run:
+  mode: sharded
+  workers: 4
+  shard_days: 20
+  scheduler: threads
+  seed: 0
+reference_sample: 3                        # R suite oracle checks: 3 fits per series (first, middle, last), 60 J_t days
+parallel: 8                                # R suite: shared base/timing runs once, then 8 pytest processes
+dask_workers: 2                            # R suite: Dask processes per new pipeline a test builds
+bench:                                     # the R suite runs first (acceptance), then these timed paths
+  warmup_runs: 0
+  repetitions: 1                           # one timed run per path: machine time (2520 days x 3000 x 100); K sweep: configs/sweep
+  workers: [8]                             # R4 Dask thread workers
+  paths: [R2_cold_pipeline, R3_warm_refit, R4_dask_sharded]

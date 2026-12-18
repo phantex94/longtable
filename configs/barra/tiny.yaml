@@ -37,3 +37,8 @@ policy:
   mp_max_size: 13000
   mp_max_cols: 16
   dense_coverage: 0.5
+run:                                # CLI: python -m quant_engine barra residualize|dump -c configs/barra/tiny.yaml
+  variant: base                     # one of evaluation.variants
+  path: B3
+  store: data/barra/tiny/stores/cli-base-B3
+  dump: data/barra/tiny/dump/base-B3.parquet

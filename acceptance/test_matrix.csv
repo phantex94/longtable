@@ -53,3 +53,10 @@ A11,Access,"missing/late/corrupt required partition, empty snapshot, sparse non-
 A12,Access,"Barra observed sample, Ridge sample policy, Barra/Ridge on ctx","TC01/TC02 oracles hold through ctx; outputs equal to before the migration",true,NOT_RUN
 A13,Access,"stage timings, I/O, map builds, scale grid","measured cold/warm timings; grid cells over budget carry STOP_REASON",true,NOT_RUN
 LT003-S5,Access,LT-003 §5 hand example A..E,"exact rows and values for union/intersection/left/right, keep NaN vs fill 0, anchor",true,NOT_RUN
+M-01,Multivalue,"as-of active set of every (DI, instrument) from the segmented L1 output","equals an independent reference built from the raw records; no information loss",true,NOT_RUN
+M-02,Multivalue,"alpha_offset=1 with shift 0/1/2, cutoff, late rows, holidays/year end, missing/not committed/late/corrupt, no predecessor, parent degraded, future perturbation, true duplicate","file days and visibility exact; whole-output fallback depth/recovery/unavailable with provenance; L2/L3 follow; past outputs unchanged; full-key duplicate quarantined",true,NOT_RUN
+M-03,Multivalue,"newer revision of (instrument, analyst, fiscal period); staleness window","newer revision replaces older in the as-of view; history keeps every revision; stale records dropped",true,NOT_RUN
+M-04,Multivalue,"0 active forecasts vs missing partition","legal empty is FRESH with count 0; missing partition is whole-output fallback",true,NOT_RUN
+M-05,Multivalue,"full, incremental, restart, shuffled, cache off, Dask date blocks","keys, offsets, values, masks and provenance equal; tolerance and bitwise reported separately",true,NOT_RUN
+M-06,Multivalue,"count, mean, median, dispersion, latest, custom; direct L1 and L2 on the segmented L1","equal a direct reference on the raw records",true,NOT_RUN
+M-07,Multivalue,"single-day incremental update at scale","measured latency with per-stage breakdown (LTQE-4 harness)",true,NOT_RUN

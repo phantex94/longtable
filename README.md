@@ -45,6 +45,23 @@ python mock/generate.py --case ridge --profile tiny --out data/ridge_tiny
 
 `--dry-run` 不需要 Polars、不写数据；正常生成需要 Polars。输出必须写进一个**尚不存在的或空的**目录，防止覆盖版本。小样本通过后 `--profile dev`，需要时 `--profile realistic`；`full_scale` 或大体量必须先记录可用磁盘/内存。Ridge mock 产生 Raw L1 上游输入、标签与权重，**不预先生产 L1/L2**；本地 Agent 必须通过真实时间 resolver 生成 L1，再进入 Ridge。Barra mock 对 Raw Alpha 使用相同日期契约。数据路径与字段详见 mock/README.md。
 
+## 引擎 CLI（已实现，quant_engine/）
+
+所有用户操作走同一个入口，参数全部来自 YAML（`configs/<case>/<profile>.yaml`，加载时校验；YAML 原文写入每次运行记录）。完整说明见 [quant_engine/README.md](quant_engine/README.md)，结果见 [results/REPORT.md](results/REPORT.md)。
+
+仓库只提交代码、配置、测试、文档与 mock/reference 生成器（公开仓库）。`results/` 只跟踪 Markdown 报告（REPORT.md、DECISIONS.md）；CSV/JSON/日志证据、夹具与存储由 `python -m quant_engine acceptance -c configs/acceptance/<profile>.yaml` 在本地重建，关键数字写入 REPORT.md。
+
+```bash
+python -m quant_engine mock -c configs/mock/tiny.yaml                      # mock/generate.py 夹具
+python -m quant_engine pipeline -c configs/pipeline/tiny.yaml              # Barra + Ridge L1→L2→L3 组合链
+python -m quant_engine daily -c configs/pipeline/tiny.yaml --date 2020-01-10   # 单日增量更新
+python -m quant_engine backfill -c configs/pipeline/tiny.yaml              # Dask 日期分片回填
+python -m quant_engine benchmark -c configs/benchmark/tiny.yaml            # 单日更新延迟与分阶段开销
+python -m quant_engine multivalue run -c configs/multivalue/tiny.yaml      # TC04 多值分析师 EPS（分段块）
+python -m quant_engine multivalue latency -c configs/multivalue/tiny.yaml  # TC04 单日增量延迟（分阶段）
+python -m quant_engine acceptance -c configs/acceptance/tiny.yaml          # 全部 40 项 + results/ 交付物
+```
+
 可选故障场景：
 ```bash
 python mock/generate.py --case barra --profile tiny --scenario timing --out data/barra_timing

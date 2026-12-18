@@ -1,0 +1,24 @@
+{
+  "name": "mv_direct",
+  "version": "1",
+  "level": "L1",
+  "description": "TC04 L1: downstream aggregates read directly from analyst/eps.",
+  "outputs": ["n", "mean", "median", "dispersion", "latest", "trimmed_fy1", "target_mean"],
+  "reads": [
+    {"family": "analyst/eps", "fields": ["eps", "price_target"], "lookback": 6}
+  ],
+  "anchor": {"symbol_master": true},
+  "sample_policy": "observed",
+  "params": {
+    "staleness_days": 7,
+    "aggregates": {
+      "n": {"how": "count"},
+      "mean": {"how": "mean", "field": "eps"},
+      "median": {"how": "median", "field": "eps"},
+      "dispersion": {"how": "dispersion", "field": "eps"},
+      "latest": {"how": "latest", "field": "eps"},
+      "trimmed_fy1": {"how": "custom:quant_engine.multivalue.alphas:trimmed_mean", "field": "eps", "fiscal": "fy1"},
+      "target_mean": {"how": "mean", "field": "price_target"}
+    }
+  }
+}

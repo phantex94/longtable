@@ -18,6 +18,7 @@ import numpy as np
 import polars as pl
 
 from .catalog import Catalog
+from .profiling import Stopwatch
 from .records import PartitionRef, Reason, Receipt, Refusal, Status
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
@@ -26,6 +27,12 @@ TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 def read_partition(catalog: Catalog, ref: PartitionRef, columns: tuple[str, ...],
                    cutoff: datetime, *, purpose: str = "read") -> tuple[pl.DataFrame, int]:
     """Projected read of one partition; rows known after cutoff are dropped and counted."""
+    with catalog.watch.section("read"):
+        return _read_partition(catalog, ref, columns, cutoff, purpose)
+
+
+def _read_partition(catalog: Catalog, ref: PartitionRef, columns: tuple[str, ...], cutoff: datetime,
+                    purpose: str) -> tuple[pl.DataFrame, int]:
     path = catalog.path(ref)
     schema = pl.read_parquet_schema(path)
     missing = [c for c in ("instrument_id", "available_time", *columns) if c not in schema]
@@ -106,6 +113,7 @@ class OutputStore:
         self._parsed: list[Receipt] = []
         self._parsed_bytes = 0
         self._latest: dict[str, Receipt] = {}
+        self.watch = Stopwatch()  # the Engine shares its own
 
     @contextmanager
     def _lock(self):
@@ -123,6 +131,10 @@ class OutputStore:
 
     def _refresh(self) -> None:
         """Parse only the complete lines appended since the last call."""
+        with self.watch.section("receipt_index"):
+            self._refresh_tail()
+
+    def _refresh_tail(self) -> None:
         with self.log.open("rb") as handle:
             if handle.seek(0, os.SEEK_END) < self._parsed_bytes:   # log replaced: parse from scratch
                 self._parsed, self._parsed_bytes, self._latest = [], 0, {}
@@ -143,26 +155,34 @@ class OutputStore:
     def read(self, receipt: Receipt) -> pl.DataFrame:
         if receipt.path is None:
             raise Refusal(Reason.NO_LEGAL_PREDECESSOR, {"receipt": receipt.key, "status": receipt.status})
-        return pl.read_parquet(self.root / receipt.path)
+        with self.watch.section("output_read"):
+            return pl.read_parquet(self.root / receipt.path)
 
     def stage(self, draft: Receipt, frame: pl.DataFrame | None) -> StagedOutput:
         """Write the frame to staging and verify it reads back with unique keys."""
         if frame is None:
             return StagedOutput(replace(draft, row_count=0, path=None), None, None)
-        if "instrument_id" in frame.columns and frame["instrument_id"].is_duplicated().any():
+        key = [c for c in ("instrument_id", "segment_pos") if c in frame.columns]   # segmented: one row per value
+        if key and frame.select(key).is_duplicated().any():
             raise Refusal(Reason.INVALID_INPUT, {"output": draft.key, "duplicate_keys": True})
         name = f"{draft.kind}-{draft.output_group}-{draft.use_day}-pid{os.getpid()}-n{next(self._names)}.parquet"
         path = self.root / "_staging" / name.replace("/", "_")
-        frame.write_parquet(path)
-        back = pl.read_parquet(path)
-        if not frames_identical(back, frame):
-            raise Refusal(Reason.CORRUPT_PARTITION, {"staging": str(path)})
+        with self.watch.section("write"):
+            frame.write_parquet(path)
+        with self.watch.section("verify"):
+            back = pl.read_parquet(path)
+            if not frames_identical(back, frame):
+                raise Refusal(Reason.CORRUPT_PARTITION, {"staging": str(path)})
         if self.crash_at == "after_stage":
             raise InjectedCrash("after_stage")
         return StagedOutput(replace(draft, row_count=frame.height), frame, path)
 
     def commit(self, staged: StagedOutput) -> Receipt:
         """Single-writer publish; an equal retry is a no-op, a different one is refused."""
+        with self.watch.section("commit"):
+            return self._commit(staged)
+
+    def _commit(self, staged: StagedOutput) -> Receipt:
         draft = staged.receipt
         with self._lock():
             existing = self.receipt(draft.output_group, draft.use_day, draft.snapshot, draft.kind)
@@ -186,9 +206,11 @@ class OutputStore:
                     attempt += 1
                     rel = folder / f"commit{seq:06d}-attempt{attempt}.parquet"
                 (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
-                _fsync_file(staged.staging_path)
+                with self.watch.section("fsync"):
+                    _fsync_file(staged.staging_path)
                 os.replace(staged.staging_path, self.root / rel)
-                _fsync_dir((self.root / rel).parent)
+                with self.watch.section("fsync"):
+                    _fsync_dir((self.root / rel).parent)
                 path = rel.as_posix()
             if self.crash_at == "after_publish":
                 raise InjectedCrash("after_publish")
@@ -196,7 +218,8 @@ class OutputStore:
             with self.log.open("a", encoding="utf8") as handle:
                 handle.write(json.dumps(asdict(receipt), ensure_ascii=False, default=str) + "\n")
                 handle.flush()
-                os.fsync(handle.fileno())
+                with self.watch.section("fsync"):
+                    os.fsync(handle.fileno())
             return receipt
 
     def _drop_torn_tail(self) -> None:

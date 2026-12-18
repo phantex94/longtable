@@ -1,0 +1,21 @@
+# Combined chain, dev: Barra alpha book (4 groups x 16 alphas, barra dev shape N=1000, p=30) + Ridge dev
+# (760 days, gap 6, warm-up 512, quarterly refit) on one fixture, Engine and store.
+case: pipeline
+profile: dev
+work_dir: data/pipeline/dev           # fixtures + store (gitignored, rebuildable)
+days: 760                             # use days; must equal the ridge profile days (configs/ridge/dev.yaml)
+scenario: base                        # base | timing
+read_mode: shared_day                 # shared_day | shared_rings | independent (how groups share reads; speed only)
+barra:
+  barra_profile: dev
+  datasets: 4
+  alphas_per_dataset: 16
+  path: B3
+  policy_from: configs/barra/dev.yaml
+ridge: configs/ridge/dev.yaml
+run:
+  mode: full                          # full | incremental | sharded
+  workers: 8
+  shard_days: 20
+  scheduler: threads
+  seed: 0

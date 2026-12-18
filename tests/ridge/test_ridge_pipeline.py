@@ -18,7 +18,7 @@ from quant_engine.ridge.lab import (ATTEMPT, CHECKPOINT, L1_ALT, L1_PV, L3, MODE
                                     run_infer, run_l1)
 
 from .. import fixtures as fx
-from .conftest import copy_fixture, make_lab
+from .conftest import SAMPLE, copy_fixture, full, make_lab, sample
 from .helpers import attempts, checkpoints, ckpt_j, ckpt_keys, index, model_beta, oracle_of, pins, rel_err, stats, used_days
 from .oracle import cutoff
 
@@ -42,7 +42,7 @@ def test_r02_daily_j_vs_independent_raw(full_run, ridge_evidence):
     for scenario in ("base", "timing"):
         lab = full_run(scenario)
         o = oracle_of(lab)
-        for r in stats(lab):
+        for r in sample(stats(lab), SAMPLE * 20):
             i = index(lab, r.use_day.split(":")[0])
             fit_at = datetime.fromisoformat(r.diagnostics["fit_cutoff"])
             ref_j, ref_n = o.gram(i, fit_at)
@@ -54,7 +54,7 @@ def test_r02_daily_j_vs_independent_raw(full_run, ridge_evidence):
                          "max_rel_err": rel})
         # every calendar slot of every window has the same state as the oracle decides independently
         for series in (EXP, ROLL):
-            for ck in checkpoints(lab, series):
+            for ck in sample(checkpoints(lab, series)):
                 fit_at = datetime.fromisoformat(ck.diagnostics["attempt_day"] + "T08:30:00+08:00")
                 used = set(used_days(lab, ck))
                 excluded = {e.split(":")[0] for e in ck.diagnostics["excluded"]}
@@ -68,6 +68,7 @@ def test_r02_daily_j_vs_independent_raw(full_run, ridge_evidence):
     assert first.calendar.sessions[0].isoformat() not in {r.use_day.split(":")[0] for r in stats(first)}
     assert rows
     ridge_evidence("r02_daily_j.json", {"tolerance": {"atol": GRAM_ATOL, "rtol": GRAM_RTOL}, "rows": rows,
+                                        "reference_sample": SAMPLE or "all",
                                         "max_abs_err": max(r["max_abs_err"] for r in rows),
                                         "max_rel_err": max(r["max_rel_err"] for r in rows)})
 
@@ -85,7 +86,7 @@ def test_r03_full_raw_ridge_vs_cached_three_lambdas(full_run, ridge_cfg, tmp_pat
     assert len(stats(lab)) == n_stats                                   # lambda never creates a new J
     rows = []
     for s in sweep:
-        for ck in checkpoints(lab, s.name):
+        for ck in sample(checkpoints(lab, s.name)):
             fit_at = cutoff(date.fromisoformat(ck.diagnostics["attempt_day"]))
             days = [index(lab, d) for d in used_days(lab, ck)]
             ref = o.ridge(days, fit_at, s.lam)
@@ -102,9 +103,9 @@ def test_r03_full_raw_ridge_vs_cached_three_lambdas(full_run, ridge_cfg, tmp_pat
     # predictions: L2 FRESH values vs oracle features x reference beta (provisional 1e-9, O1)
     pred_rows, ref_betas = [], {}
     for series in (EXP, ROLL):
-        for day, rec in _l2(base, series).items():
-            if rec.status != Status.FRESH or rec.row_count == 0:
-                continue
+        served = [(d, r) for d, r in _l2(base, series).items() if r.status == Status.FRESH and r.row_count > 0]
+        models = sample(sorted({r.model_ref for _, r in served}))
+        for day, rec in [x for m in models for x in sample([y for y in served if y[1].model_ref == m], 2)]:
             anchor = rec.model_ref.split(":")[1]
             if rec.model_ref not in ref_betas:
                 ck = next(c for c in checkpoints(base, series) if c.use_day == anchor)
@@ -125,6 +126,7 @@ def test_r03_full_raw_ridge_vs_cached_three_lambdas(full_run, ridge_cfg, tmp_pat
                                                           "infer_atol_rtol_provisional": 1e-9},
                                             "stats_before_after_sweep": [n_stats, len(stats(lab))],
                                             "fits": rows, "predictions": pred_rows,
+                                            "reference_sample": SAMPLE or "all",
                                             "max_beta_abs_err": max(r["beta_max_abs_err"] for r in rows),
                                             "max_pred_abs_err": max(r["max_abs_err"] for r in pred_rows)})
 
@@ -177,6 +179,7 @@ def test_r05_rolling_fifo_and_jump(full_run, ridge_cfg, tmp_path, ridge_evidence
     for r in rep:
         assert lab.calendar.index(date.fromisoformat(r["window"][1])) - lab.calendar.index(
             date.fromisoformat(r["window"][0])) == L - 1
+    for r in sample(rep):
         n_ref = sum(o.gram(index(lab, d), cutoff(date.fromisoformat(r["attempt_day"])))[1] for d in r["used_days"])
         assert r["n_used"] == n_ref
     # jump: skip the second rolling anchor; enter/leave by set difference, same beta bits as the full run
@@ -238,7 +241,7 @@ def test_r06_maturity_shift_and_future_perturbation(ridge_src, ridge_cfg, tmp_pa
     when = cutoff(a).replace(minute=31).isoformat()
     fx.edit_line(late, "ridge/label", e, available_time=when)
     lab = make_lab(ridge_cfg, late, tmp_path / "late_out")
-    run_full(lab)
+    full(lab)
     att = [x for x in attempts(lab, EXP) if x["anchor"] == a.isoformat()]
     nxt = lab.calendar.next_td(a, 1)
     assert att[0]["status"] == "BLOCKED" and f"{e.isoformat()}:label_not_mature" in att[0]["reasons"]
@@ -252,7 +255,7 @@ def test_r06_maturity_shift_and_future_perturbation(ridge_src, ridge_cfg, tmp_pa
     edge = copy_fixture(src, tmp_path / "edge")
     fx.edit_line(edge, "ridge/label", e, available_time=cutoff(a).isoformat())
     lab_edge = make_lab(ridge_cfg, edge, tmp_path / "edge_out")
-    run_full(lab_edge)
+    full(lab_edge)
     assert [x for x in attempts(lab_edge, EXP) if x["anchor"] == a.isoformat()][0]["status"] == "FIT"
     # (2) DI shift: features of sample t come from L1 at next_td(t): pv file t, alt file prev_td(t)
     st = next(r for r in stats(lab_edge) if r.diagnostics["n_used"] > 0)
@@ -271,7 +274,7 @@ def test_r06_maturity_shift_and_future_perturbation(ridge_src, ridge_cfg, tmp_pa
                        cutoff(a).replace(hour=9).isoformat(), revision="r9", sample_day=True)
     dirty = make_lab(ridge_cfg, dirty_root, tmp_path / "d_out")
     for x in (clean, dirty):
-        run_full(x)
+        full(x)
     sa, sb = _state_upto(clean, a), _state_upto(dirty, a)
     assert sa.keys() == sb.keys() and len(sa) > 0
     for k in sa:
@@ -295,7 +298,7 @@ def test_t10_model_pin_unchanged(ridge_src, ridge_cfg, tmp_path):
     assert _perturb_from(dirty_root, a) > 0
     dirty = make_lab(ridge_cfg, dirty_root, tmp_path / "d_out")
     for x in (clean, dirty):
-        run_full(x)
+        full(x)
     for kind in (MODEL, PIN, CHECKPOINT):
         ra = {r.key: r for r in clean.ridge_store.receipts(kind)}
         rb = {r.key: r for r in dirty.ridge_store.receipts(kind)}
@@ -418,7 +421,7 @@ def test_r09_candidate_vs_pin_and_as_served(full_run, ridge_cfg, tmp_path, ridge
     # as-served replay: a second run over the same store publishes nothing new and changes nothing
     before = [json.dumps(asdict(r), default=str) for r in _alpha(lab).receipts()]
     replay = make_lab(ridge_cfg, lab.fixture, lab.out)
-    run_full(replay)
+    full(replay)
     assert [json.dumps(asdict(r), default=str) for r in _alpha(lab).receipts()] == before
     # a candidate without a pin is never used: infer fails loudly instead of serving it
     cand = make_lab(ridge_cfg, full_run("base").fixture, tmp_path / "cand", stop_before_pin=True)
@@ -451,7 +454,7 @@ def test_r10_revision_feature_order_and_lambda(ridge_src, ridge_cfg, tmp_path, r
                                                "y": (old["y"] + 1.0).to_list()}, known, revision="r1",
                        sample_day=True)
     lab = make_lab(ridge_cfg, root, tmp_path / "out")
-    run_full(lab)
+    full(lab)
     keys = {r.use_day for r in stats(lab)}
     k_old, k_new = f"{t.isoformat()}:label=r0:weight=r0", f"{t.isoformat()}:label=r1:weight=r0"
     assert {k_old, k_new} <= keys                                       # old version kept, new one added
@@ -482,7 +485,7 @@ def test_t14_gram_enter_leave(ridge_src, ridge_cfg, tmp_path):
     _, e1 = probe.schedule.label_clock(a1)
     fx.edit_line(root, "ridge/label", e1, available_time=cutoff(a2).replace(hour=7).isoformat())
     lab = make_lab(ridge_cfg, root, tmp_path / "out")
-    run_full(lab)
+    full(lab)
     exp = attempts(lab, EXP)
     first = [x for x in exp if x["anchor"] == a1.isoformat()]
     assert all(x["status"] == "BLOCKED" for x in first)                # immature label never enters
@@ -498,7 +501,7 @@ def test_r14_read_counts_and_diagnostics(full_run, ridge_cfg, tmp_path, ridge_ev
     base = full_run("base")
     o = oracle_of(base)
     rows = []
-    for ck in checkpoints(base, EXP) + checkpoints(base, ROLL):
+    for ck in sample(checkpoints(base, EXP)) + sample(checkpoints(base, ROLL)):   # oracle re-reads: sampled at scale
         fit_at = cutoff(date.fromisoformat(ck.diagnostics["attempt_day"]))
         used = used_days(base, ck)
         parts = [o.day(index(base, d), fit_at) for d in used]

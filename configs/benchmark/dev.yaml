@@ -1,0 +1,27 @@
+# Daily-update latency benchmark, dev: ~1000 alphas over ~200 raw-alpha datasets at Barra dev density
+# (N=1000, p=30, 8 masks, 95% coverage; config/lab.json, seed unchanged). Every timed run is one row.
+case: benchmark
+profile: dev
+work_dir: data/benchmark/dev           # fixtures, base stores, repetition copies (gitignored, deleted)
+out_dir: results/s4/dev
+barra_profile: dev
+path: B3
+policy_from: configs/barra/dev.yaml
+layouts:                               # datasets x alphas each = output groups x outputs (1000 alphas); first = headline
+  - {datasets: 200, alphas_per_dataset: 5}
+  - {datasets: 1000, alphas_per_dataset: 1}
+  - {datasets: 50, alphas_per_dataset: 20}
+  - {datasets: 10, alphas_per_dataset: 100}
+history_days: [1, 20, 60]              # committed use days before the timed day (headline layout)
+warmup_runs: 1
+repetitions: 5
+read_modes: [shared_day, shared_rings, independent]   # paired; independent = per-group reads + key joins (baseline)
+threads: 1
+fresh_process: true                    # also time the `daily` command in a new interpreter
+dask:
+  workers: [1, 4, 8]
+  daily_tasks: [per_group, per_worker]
+backfill:
+  days: 20
+  shard_days: [1, 5, 20]
+  repetitions: 3

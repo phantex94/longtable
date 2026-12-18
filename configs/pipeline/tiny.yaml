@@ -1,0 +1,21 @@
+# Combined chain, tiny: Barra alpha book (2 groups x 3 alphas, barra tiny shape) + Ridge tiny L1 -> L2 -> L3
+# on one fixture, Engine and store. Commands: pipeline | daily --date | backfill [--start --end].
+case: pipeline
+profile: tiny
+work_dir: data/pipeline/tiny          # fixtures + store (gitignored, rebuildable)
+days: 16                              # use days; must equal the ridge profile days (configs/ridge/tiny.yaml)
+scenario: base                        # base | timing (mock faults on the alpha and ridge sources)
+read_mode: shared_day                 # shared_day | shared_rings | independent (how groups share reads; speed only)
+barra:
+  barra_profile: tiny                 # n, p, mask_groups, coverage from config/lab.json
+  datasets: 2                         # raw-alpha datasets = Barra L1 output groups
+  alphas_per_dataset: 3
+  path: B3
+  policy_from: configs/barra/tiny.yaml
+ridge: configs/ridge/tiny.yaml        # profile + series of the Ridge part
+run:
+  mode: full                          # full | incremental | sharded
+  workers: 4
+  shard_days: 3
+  scheduler: threads                  # sync | threads | processes (ridge lanes); the Barra-only book uses a process cluster
+  seed: 0

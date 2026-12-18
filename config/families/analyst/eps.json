@@ -1,0 +1,15 @@
+{
+  "di_index": "pub_date",
+  "ii_index": "instrument_id",
+  "di_shift_back_days": 0,
+  "grain": "multi_value",
+  "instrument_mapping": "identity",
+  "expected_update": "each_session",
+  "key": ["pub_date", "instrument_id", "analyst_id", "fiscal_period", "revision_id"],
+  "record_key": ["analyst_id", "fiscal_period"],
+  "revision": "revision_id",
+  "event_time": "event_time",
+  "sequence": "sequence_id",
+  "fields": {"eps": "float64", "price_target": "float64"},
+  "description": "TC04 mock analyst EPS forecasts: 0..N records per (publication day, instrument); one partition per session (empty = legal)"
+}

@@ -29,3 +29,7 @@ python mock/generate.py --case ridge --profile tiny --scenario timing --out data
 ## TC03 mock Data Families（LTQE-6）
 
 `python mock/tc03.py --out <dir> [--tickers 40 --days 30 --seed 261218]` 写出 `families/*.json`、`symbol_master.json`（ticker 字符串 → instrument_id，含一次改名 T007→N007、一次退市、一次新上市）、`calendar.json`、`partitions.jsonl` 与 Parquet。各 family 列名、dtype、lag 不同：`tc03/market`（Date 列 trade_date、ticker、乱序行、字段 null、一行晚于下一 cutoff 才可见）、`tc03/risk`（int yyyymmdd、lag 1、与 market 相关 coverage）、`tc03/flow`（文本日期，独立 coverage；缺失 / 损坏 / 晚到 / 合法空分区各一）、`tc03/fundamental`（sparse，report_date 经济时间、r1 晚到修订、后续文件重述旧报告期、as-of tolerance 12）、`tc03/events`（事件键 + seq tie-breaker）。只写合成数据，`mock/generate.py` 未改动。
+
+## TC04 mock analyst EPS（LTQE-5）
+
+`python mock/tc04.py --out <dir> [--profile tiny|dev|realistic] [--seed 261219] [--shift k] [--fault kind@index ...]` 写出 `families/analyst/eps.json`（multi_value，复制自 `config/families/analyst/eps.json`，`--shift` 覆盖 di_shift_back_days）、`symbol_master.json`、跨年末且含假日（2020-12-25、2021-01-01 等）的 `calendar.json`、`partitions.jsonl` 与每 session 一个发布日分区。每行一条预测：`pub_date, instrument_id, analyst_id, fiscal_period, revision_id, sequence_id, event_time, available_time, eps, price_target`；同一 (instrument, analyst, fiscal_period) 的修订递增，instrument 1000 每日发布数按 3、5、0 循环，每 13 个 session 有一个合法空分区，约 5% 行在下一 cutoff 之后才可见（准时文件内的迟到行），约 10% 前一 session 发出、今日送达，eps 约 5% 为 null。`--fault missing|not_committed|late|corrupt|empty@index` 在副本上制造分区故障（`mock.tc04.apply_fault`）。只写合成数据。

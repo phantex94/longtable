@@ -1,0 +1,23 @@
+{
+  "name": "mv_agg",
+  "version": "1",
+  "level": "L2",
+  "description": "TC04 L2: aggregates computed from the segmented L1 mv_active output.",
+  "outputs": ["n", "mean", "median", "dispersion", "latest", "trimmed_fy1", "target_mean"],
+  "reads": [
+    {"alpha": "mv_active", "fields": ["eps", "price_target"], "lookback": 1}
+  ],
+  "anchor": {"symbol_master": true},
+  "sample_policy": "observed",
+  "params": {
+    "aggregates": {
+      "n": {"how": "count"},
+      "mean": {"how": "mean", "field": "eps"},
+      "median": {"how": "median", "field": "eps"},
+      "dispersion": {"how": "dispersion", "field": "eps"},
+      "latest": {"how": "latest", "field": "eps"},
+      "trimmed_fy1": {"how": "custom:quant_engine.multivalue.alphas:trimmed_mean", "field": "eps", "fiscal": "fy1"},
+      "target_mean": {"how": "mean", "field": "price_target"}
+    }
+  }
+}

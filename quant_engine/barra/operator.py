@@ -62,8 +62,9 @@ class BarraRunner:
         self.reports: dict[str, DayReport] = {}
         self.basis_builds = 0
 
-    def alpha(self, *, p: int, m: int, name: str = "barra_residual") -> BarraAlpha:
-        return BarraAlpha(barra_meta(name, p, m), self)
+    def alpha(self, *, p: int, m: int, name: str = "barra_residual", alpha_dataset: str = ALPHA,
+              alpha_columns: tuple[str, ...] | None = None) -> BarraAlpha:
+        return BarraAlpha(barra_meta(name, p, m, alpha_dataset, alpha_columns), self)
 
     def basis(self, identity: str, ids, x, w) -> Basis:
         """Prepared basis of this identity; a cached one is reused only if its inputs are equal in content."""
@@ -109,12 +110,15 @@ class BarraRunner:
         return ids[in_alpha], full[in_alpha]
 
 
-def barra_meta(name: str, p: int, m: int) -> AlphaMeta:
-    """Alpha metadata of the Barra output group (built from the profile shape, same schema as alpha JSON)."""
+def barra_meta(name: str, p: int, m: int, alpha_dataset: str = ALPHA,
+               alpha_columns: tuple[str, ...] | None = None) -> AlphaMeta:
+    """Alpha metadata of the Barra output group (built from the profile shape, same schema as alpha JSON).
+
+    alpha_dataset / alpha_columns name another raw-alpha family (the S4 alpha book: one group per dataset)."""
     factors = tuple(f"x_{k:02d}" for k in range(p))
-    alphas = tuple(f"alpha_{j:03d}" for j in range(m))
+    alphas = alpha_columns or tuple(f"alpha_{j:03d}" for j in range(m))
     return AlphaMeta(name, OPERATOR_VERSION, "L1", alphas,
-                     (ReadDecl(EXPOSURE, factors), ReadDecl(WEIGHT, ("w",)), ReadDecl(ALPHA, alphas)),
+                     (ReadDecl(EXPOSURE, factors), ReadDecl(WEIGHT, ("w",)), ReadDecl(alpha_dataset, alphas)),
                      description="LT-TC01 residual of each raw alpha column on the weighted exposure basis")
 
 
@@ -162,6 +166,8 @@ def reference_path(x, w, y, policy: Policy) -> KernelResult:
 
 
 def barra_spec(registry: FamilyRegistry, runner: BarraRunner, *, p: int, m: int,
-               name: str = "barra_residual") -> AlphaSpec:
+               name: str = "barra_residual", alpha_dataset: str = ALPHA,
+               alpha_columns: tuple[str, ...] | None = None) -> AlphaSpec:
     """L1 output group: one residual column per raw alpha, all committed or fallen back together."""
-    return runner.alpha(p=p, m=m, name=name).spec(registry, (("path", runner.path),))
+    return runner.alpha(p=p, m=m, name=name, alpha_dataset=alpha_dataset, alpha_columns=alpha_columns).spec(
+        registry, (("path", runner.path),))

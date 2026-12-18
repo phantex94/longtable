@@ -52,6 +52,9 @@ class RidgePipelineConfig:
     run: RunOptions
     snapshot: str | None
     bench: BenchOptions | None = None
+    reference_sample: int = 0     # R suite oracle checks at large scale: n sampled fits / days (0 = all)
+    parallel: int = 1             # R suite: pytest processes (> 1: shared runs computed once, tests spread over them)
+    dask_workers: int = 0         # R suite: Dask processes for each new pipeline a test builds (0 = run_full)
 
 
 def _get(raw: dict, key: str, kind, where: str, *, default: Any = ..., check=None, hint: str = "") -> Any:
@@ -162,7 +165,8 @@ def parse_config(raw: Any, source: Path, base: Path | None = None) -> RidgePipel
     where = str(source)
     if not isinstance(raw, dict):
         raise ConfigError(f"{where}: top level must be a mapping")
-    _reject_unknown(raw, {"case", "fixture", "out", "snapshot", "inputs", "profile", "series", "run", "bench"}, where)
+    _reject_unknown(raw, {"case", "fixture", "out", "snapshot", "inputs", "profile", "series", "run", "bench",
+                          "reference_sample", "parallel", "dask_workers"}, where)
     _get(raw, "case", str, where, check=lambda v: v == "ridge", hint="must be 'ridge'")
     base = Path.cwd() if base is None else base
     fixture = base / _get(raw, "fixture", str, where)
@@ -174,7 +178,10 @@ def parse_config(raw: Any, source: Path, base: Path | None = None) -> RidgePipel
     return RidgePipelineConfig(source, fixture, out, _profile(raw["profile"], f"{where}:profile", inputs),
                                _series(raw["series"], f"{where}:series"), _run(raw["run"], f"{where}:run"),
                                _get(raw, "snapshot", str, where, default=None),
-                               _bench(raw["bench"], f"{where}:bench") if "bench" in raw else None)
+                               _bench(raw["bench"], f"{where}:bench") if "bench" in raw else None,
+                               _get(raw, "reference_sample", int, where, default=0, check=lambda v: v >= 0),
+                               _get(raw, "parallel", int, where, default=1, check=lambda v: v >= 1),
+                               _get(raw, "dask_workers", int, where, default=0, check=lambda v: v >= 0))
 
 
 def load_config(path: Path | str, base: Path | None = None) -> RidgePipelineConfig:

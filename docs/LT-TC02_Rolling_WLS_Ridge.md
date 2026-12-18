@@ -479,7 +479,7 @@ lab/
     test_window_fifo.py
     test_fit_infer.py
     test_full_incremental.py
-  benchmark_ridge.py
+  bench.py              # 实际: quant_engine/ridge/bench.py
   results/
     correctness.csv
     timings.csv
@@ -498,15 +498,17 @@ MVP 顺序：
 - [ ] 测量 cold/warm 与 Dask，扩大到 3000×100。
 - [ ] 生成完整诊断结果；实际定量结论及 SLA 后续填写，不把理论预期写成实测。
 
-示例命令（本地实现 LTQE-3；参数全部来自 `configs/ridge/<profile>.yaml`，用户 CLI 由 LTQE-4 接入）：
+示例命令（本地实现 LTQE-3，CLI LTQE-4；参数全部来自 `configs/ridge/<profile>.yaml`）：
 
 ```bash
-python mock/generate.py --case ridge --profile tiny --scenario base --out data/ridge_tiny_base
-python -c "from quant_engine.ridge import load_config, run_pipeline; print(run_pipeline(load_config('configs/ridge/tiny.yaml')))"
+python -m quant_engine ridge fit -c configs/ridge/tiny.yaml      # L1 + daily J_t + fits/pins (fixture generated if absent)
+python -m quant_engine ridge infer -c configs/ridge/tiny.yaml    # L2 + L3 only: no label / weight / Gram reads
+python -m quant_engine ridge run -c configs/ridge/tiny.yaml      # run.mode: full | incremental | sharded
+python -m quant_engine pipeline -c configs/pipeline/tiny.yaml    # Barra + Ridge L1 -> L2 -> L3 on one Engine
 python -m quant_engine.acceptance --case ridge --profile tiny    # R01..R14 + timings -> results/ridge/tiny/
 python -m quant_engine.acceptance --case ridge --profile dev
 ```
 
-上面的 lab/ 目录树是规划草案；实际模块为 `quant_engine/ridge/{kernel,series,lab,config,bench,acceptance}.py`，测试为 `tests/ridge/`（独立 oracle `tests/ridge/oracle.py` 只用 `reference/oracles.py` 与手算日期索引）。realistic 规模属于 S4（LTQE D 阶段）。
+上面的 lab/ 目录树是规划草案；实际模块为 `quant_engine/ridge/{kernel,series,lab,config,bench,acceptance}.py`，测试为 `tests/ridge/`（独立 oracle `tests/ridge/oracle.py` 只用 `reference/oracles.py` 与手算日期索引）。realistic 规模的实测与停留原因见 results/REPORT.md（S4）。
 
 参考旧笔记中已存在的 200 维、32 只股票、638 合成日 FIFO 演示通过（512 初始、每季度推进 63 日），并不构成本新 LongTable 系统的实测证明。该示例可复用做离线数学参考；本案必须实际接入 PIT 源版本、DI shift、fallback、L1→L2→L3 依赖、正规化状态、pin 与端到端 Parquet I/O。用户设备上的开发验收结果应另写回本数据库，严禁直接标记为已验收。

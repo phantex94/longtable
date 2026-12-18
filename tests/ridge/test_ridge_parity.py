@@ -13,12 +13,12 @@ from quant_engine.ridge import canonical_reduce, daily_gram
 from quant_engine.ridge.lab import ATTEMPT, PIN, STATS, _contribution_from, run_fits, run_full, run_incremental, run_sharded
 from quant_engine.storage import InjectedCrash
 
-from .conftest import PROFILE, make_lab
+from .conftest import PROFILE, make_lab, sample
 from .helpers import checkpoints, ckpt_j, ckpt_keys, used_days
 
 VOLATILE = ("commit_seq", "path")
-SCENARIOS = {"tiny": ("base", "timing", "invalid"), "dev": ("base", "timing")}[PROFILE]
-SHARD_DAYS = {"tiny": 3, "dev": 20}[PROFILE]
+SCENARIOS = {"tiny": ("base", "timing", "invalid"), "dev": ("base", "timing"), "realistic": ("base", "timing")}[PROFILE]
+SHARD_DAYS = {"tiny": 3, "dev": 20, "realistic": 60}[PROFILE]
 
 
 def _state(out) -> dict:
@@ -72,39 +72,41 @@ def _restart(lab_factory):
     run_incremental(second, second.use_days[half:])
 
 
+MODES = ("incremental", "restart", "dask_threads_w1", "dask_threads_w4", "dask_threads_w8", "dask_processes_w4")
+R11_NOTE = ("Fits always solve the canonical month-block reduction, so physical sharding cannot change the summation "
+            "order. bitwise_equal is measured on this machine and backend only; it is not a strict production "
+            "approval (O2).")
+
+
+def _run_mode(mode: str, factory) -> None:
+    if mode == "incremental":
+        run_incremental(factory())
+    elif mode == "restart":
+        _restart(factory)
+    else:
+        workers = int(mode.rsplit("_w", 1)[1])
+        seed = {"dask_threads_w1": 11, "dask_threads_w4": 12, "dask_threads_w8": 13, "dask_processes_w4": 14}[mode]
+        run_sharded(factory(), workers=workers, shard_days=SHARD_DAYS, seed=seed,
+                    scheduler="processes" if "processes" in mode else "threads")
+
+
 @pytest.mark.acceptance("R11")
-def test_r11_full_incremental_restart_shards(ridge_src, ridge_cfg, tmp_path, ridge_evidence):
-    report = {}
-    for scenario in SCENARIOS:
-        src = ridge_src(scenario)
-        factory = lambda out: (lambda: make_lab(ridge_cfg, src, out))
-        modes = {
-            "incremental": lambda out: run_incremental(factory(out)()),
-            "restart": lambda out: _restart(factory(out)),
-            "dask_threads_w1": lambda out: run_sharded(factory(out)(), workers=1, shard_days=SHARD_DAYS, seed=11),
-            "dask_threads_w4": lambda out: run_sharded(factory(out)(), workers=4, shard_days=SHARD_DAYS, seed=12),
-            "dask_threads_w8": lambda out: run_sharded(factory(out)(), workers=8, shard_days=SHARD_DAYS, seed=13),
-            "dask_processes_w4": lambda out: run_sharded(factory(out)(), workers=4, shard_days=SHARD_DAYS, seed=14,
-                                                         scheduler="processes"),
-        }
-        full_out = tmp_path / scenario / "full"
-        run_full(factory(full_out)())
-        full = _state(full_out)
-        assert any(k.startswith("ridge:ridge_model") for k in full) or scenario == "invalid"
-        for mode, runner in modes.items():
-            out = tmp_path / scenario / mode
-            runner(out)
-            res = _compare(full, _state(out))
-            report[f"{scenario}:{mode}"] = res
-            assert res["keys_equal"] and res["semantic_exact"] and res["masks_equal"], (scenario, mode)
-            assert res["numeric_tolerance_pass"], (scenario, mode)
-        statuses = sorted({v[0]["status"].value if hasattr(v[0]["status"], "value") else v[0]["status"]
-                           for k, v in full.items() if k.startswith("alpha:")})
-        report[f"{scenario}:statuses"] = statuses
-    report["note"] = ("Fits always solve the canonical month-block reduction, so physical sharding cannot change the "
-                      "summation order. bitwise_equal is measured on this machine and backend only; it is not a "
-                      "strict production approval (O2).")
-    ridge_evidence("r11_parity.json", report)
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("scenario", SCENARIOS)
+def test_r11_full_incremental_restart_shards(scenario, mode, full_run, ridge_src, ridge_cfg, tmp_path, ridge_evidence):
+    """Each run mode against the one full run of its scenario (shared, computed once)."""
+    reference = full_run(scenario)
+    full = _state(reference.out)
+    assert any(k.startswith("ridge:ridge_model") for k in full) or scenario == "invalid"
+    out = tmp_path / scenario / mode
+    _run_mode(mode, lambda: make_lab(ridge_cfg, ridge_src(scenario), out))
+    res = _compare(full, _state(out))
+    statuses = sorted({v[0]["status"].value if hasattr(v[0]["status"], "value") else v[0]["status"]
+                       for k, v in full.items() if k.startswith("alpha:")})
+    ridge_evidence(f"r11_parity_{scenario}_{mode}.json", {f"{scenario}:{mode}": res, f"{scenario}:statuses": statuses,
+                                                         "note": R11_NOTE})
+    assert res["keys_equal"] and res["semantic_exact"] and res["masks_equal"], (scenario, mode)
+    assert res["numeric_tolerance_pass"], (scenario, mode)
 
 
 class _CrashAt(OutputStore):
@@ -173,7 +175,7 @@ def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, rid
         assert got.keys() == full_state.keys()
         assert all(frames_identical(got[k], full_state[k]) for k in got)
 
-    for nth in range(1, n_artifacts + 1, step):
+    for nth in sample(range(1, n_artifacts + 1, step)):              # large profile: reference_sample points
         for point in ("after_stage", "after_publish"):
             out = tmp_path / f"crash_{nth}_{point}"
             shutil.copytree(lab.out / "alpha", out / "alpha")

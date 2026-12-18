@@ -1,0 +1,18 @@
+# Ridge K sweep at N=3000 (config/lab.json ridge.profiles.realistic, K from ridge.k_sweep = 50/100/200):
+# single process vs Dask threads vs Dask processes at 1/4/8 workers (16 > 12 CPUs is skipped), 20/60-day blocks,
+# BLAS and Polars pinned to 1 thread per process. 760 use days (warm-up 512, gap 6, quarterly refits: 4 anchors
+# per series) keep 3 K x 13 cells x 3 runs within machine time; the full 2520-day run at K=100 is the R suite.
+# python -m quant_engine sweep -c configs/sweep/realistic.yaml
+case: sweep
+profile: realistic
+days: 760
+k: [50, 100, 200]
+ridge_config: configs/ridge/realistic.yaml
+work_dir: data/sweep/realistic
+out_dir: results/ridge_sweep/realistic
+schedulers: [threads, processes]
+workers: [1, 4, 8]
+shard_days: [20, 60]
+warmup_runs: 1
+repetitions: 2                        # < 5 (ACCEPTANCE §C): 3 K x 13 cells; every run is a row
+threads: 1

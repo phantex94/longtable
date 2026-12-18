@@ -78,6 +78,7 @@ receipt = validate_and_commit(result, plan, output_group)
 - 线程控制在启动 worker/导入底层库前完成，例如 POLARS_MAX_THREADS、OPENBLAS_NUM_THREADS、MKL_NUM_THREADS，记录真实 threadpool.info。不得多个无限线程池竞争。
 - 先独立测试单 worker，后 4/8/16（不足硬件则记录实际 P）。20–60 日期块只是候选配置，不是承诺最佳。
 - 运行 acceptance 中所有门槛，保存报告及回归测试；任何速度提升必须用同输入、同精度、同输出契约的配对测量比较。
+- 实现（LTQE-4）：同一 CLI `python -m quant_engine <command> -c <yaml>`（`quant_engine/cli.py`，见 quant_engine/README.md）；组合链 `quant_engine/chain.py`（Barra 多组 + Ridge L1→L2→L3 共用一个 planner/Engine/store），分阶段计时 `profiling.Stopwatch`，单日增量更新延迟与 Dask 扩展 `quant_engine/benchmark.py`（`configs/benchmark/<profile>.yaml`），验收 `python -m quant_engine acceptance -c configs/acceptance/<profile>.yaml` 写出 results/{correctness.csv,timings.csv,run_manifest.json,REPORT.md}；决策见 results/DECISIONS.md S1–S16。
 
 ## 推荐阶段性回执
 
