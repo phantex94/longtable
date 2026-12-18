@@ -110,13 +110,20 @@ Every receipt carries `release_gate: ["max_fallback_depth_unset"]` while `max_fa
 ## How B and C plug in
 - Barra/Ridge kernels are `Operator`s; numeric refusals raise `Refusal(Reason.INVALID_INPUT, ...)` → `QUARANTINED`;
   `Refusal(Reason.MODEL_NOT_READY)` (no effective model pin) → whole-group fallback like a degraded parent.
-- Long fallback chains are resolved oldest-first (`Planner._warm_chain`), so recursion depth does not grow
-  with the number of consecutive degraded days.
-- Ridge daily contributions use `resolve_training_day(...).contribution_key` (day + label/weight revisions) as the
-  artifact key; `put_artifact` makes retries no-ops and keeps superseded versions.
+- The planner walks back to a settled predecessor and links degraded days oldest first. This also handles
+  runtime failures such as a pending model pin without recursion over the whole prefix.
+- Ridge daily contributions use the day and label/weight revisions plus the cutoff for partial visibility.
+  The cache verifies the L1 receipts and row visibility before reuse. See [Ridge](ridge/README.md).
 - Full / incremental / restart / shuffled runs share this one path; T-12 checks their parity.
 - A store holds one snapshot label per frozen manifest (`Catalog(snapshot=...)`, default: fixture folder name);
-  a committed receipt is reused only with the same operator version, otherwise `CONTENT_CONFLICT`.
+  receipt reuse checks operator parameters, policy, parent versions and input snapshots. A mismatch or missing
+  binding raises `CONTENT_CONFLICT`. Use a new output root for a different configuration or older store.
+- Operator results are sorted by instrument with the same permutation for values and marks. Output fields
+  cannot replace `use_day`, `instrument_id` or `segment_pos`. Frame maps verify ordered IDs on reuse.
+- Offset-aware row times are compared in integer nanoseconds. Malformed, naive and unrepresentable row
+  timestamps quarantine the affected group. Other groups can still use the shared scan.
+- A12 compares every legacy receipt field and frame against the pre-migration schema. It checks additional
+  binding fields separately between current stores and records when the baseline predates them.
 
 ## Data Access (LTQE-6)
 `quant_engine/access/` — see its README: Data Family registry, dated symbol master, fused projected scan with

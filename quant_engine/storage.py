@@ -11,7 +11,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -20,8 +20,9 @@ import polars as pl
 from .catalog import Catalog
 from .profiling import Stopwatch
 from .records import PartitionRef, Reason, Receipt, Refusal, Status
+from .temporal import known_ns, to_ns
 
-TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
+_STAGE_SEQUENCE = itertools.count()
 
 
 def read_partition(catalog: Catalog, ref: PartitionRef, columns: tuple[str, ...],
@@ -40,8 +41,7 @@ def _read_partition(catalog: Catalog, ref: PartitionRef, columns: tuple[str, ...
         raise Refusal(Reason.INVALID_INPUT, {"partition": ref.snapshot_id, "missing_columns": missing})
     catalog.read_log.append((ref.snapshot_id, purpose))
     frame = pl.scan_parquet(path).select("instrument_id", "available_time", *columns).collect()
-    known = frame["available_time"].str.to_datetime(TIME_FORMAT, time_zone="UTC")
-    keep = known <= pl.lit(cutoff.astimezone(timezone.utc))
+    keep = known_ns(frame["available_time"], ref.snapshot_id) <= to_ns(cutoff)
     kept = frame.filter(keep).drop("available_time")
     return kept, frame.height - kept.height
 
@@ -109,7 +109,6 @@ class OutputStore:
         self.log = self.root / "receipts.jsonl"
         self.log.touch()
         self.crash_at = crash_at  # None | "after_stage" | "after_publish"
-        self._names = itertools.count()
         self._parsed: list[Receipt] = []
         self._parsed_bytes = 0
         self._latest: dict[str, Receipt] = {}
@@ -165,7 +164,7 @@ class OutputStore:
         key = [c for c in ("instrument_id", "segment_pos") if c in frame.columns]   # segmented: one row per value
         if key and frame.select(key).is_duplicated().any():
             raise Refusal(Reason.INVALID_INPUT, {"output": draft.key, "duplicate_keys": True})
-        name = f"{draft.kind}-{draft.output_group}-{draft.use_day}-pid{os.getpid()}-n{next(self._names)}.parquet"
+        name = f"{draft.kind}-{draft.output_group}-{draft.use_day}-pid{os.getpid()}-n{next(_STAGE_SEQUENCE)}.parquet"
         path = self.root / "_staging" / name.replace("/", "_")
         with self.watch.section("write"):
             frame.write_parquet(path)
@@ -187,7 +186,8 @@ class OutputStore:
         with self._lock():
             existing = self.receipt(draft.output_group, draft.use_day, draft.snapshot, draft.kind)
             if existing is not None:
-                same = all(getattr(existing, f) == getattr(draft, f) for f in PROVENANCE_FIELDS)
+                same = (all(getattr(existing, f) == getattr(draft, f) for f in PROVENANCE_FIELDS)
+                        and existing.diagnostics == json.loads(json.dumps(draft.diagnostics, default=str)))
                 if same and staged.frame is not None:
                     same = frames_identical(self.read(existing), staged.frame)
                 if staged.staging_path is not None:

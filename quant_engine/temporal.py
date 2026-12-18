@@ -9,7 +9,41 @@ from bisect import bisect_left
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
+import numpy as np
+import polars as pl
+
 from .records import Reason, Refusal
+
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%.f%#z"
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def to_ns(moment: datetime) -> int:
+    return (moment - EPOCH) // timedelta(microseconds=1) * 1000
+
+
+def known_ns(series: pl.Series, source: str) -> np.ndarray:
+    """Decode offset-aware row timestamps without truncating late rows onto the cutoff."""
+    if series.null_count():
+        raise Refusal(Reason.INVALID_INPUT, {"source": source, "null_known_at": int(series.null_count())})
+    try:
+        if series.dtype == pl.String:
+            if series.str.contains(r"\.[0-9]{10}").any():
+                raise Refusal(Reason.INVALID_INPUT, {"source": source, "known_at_precision": "exceeds nanoseconds"})
+            s = series.str.to_datetime(TIME_FORMAT, time_unit="ns", time_zone="UTC")
+            # Offsets can cross a year boundary. Int64 nanosecond overflow wraps by centuries.
+            overflow = (s.dt.year() - series.str.slice(0, 4).cast(pl.Int32)).abs() > 1
+        elif isinstance(series.dtype, pl.Datetime) and series.dtype.time_zone is not None:
+            s = series.dt.cast_time_unit("ns")
+            overflow = s.dt.cast_time_unit(series.dtype.time_unit) != series
+        else:
+            raise Refusal(Reason.INVALID_INPUT, {"source": source, "known_at_dtype": str(series.dtype),
+                                                 "rule": "tz-aware time or ISO-8601 text with offset"})
+        if overflow.any() or s.null_count():
+            raise Refusal(Reason.INVALID_INPUT, {"source": source, "known_at_overflow": True})
+        return s.dt.epoch("ns").to_numpy()
+    except (pl.exceptions.PolarsError, ValueError) as exc:
+        raise Refusal(Reason.INVALID_INPUT, {"source": source, "known_at_parse_error": str(exc)}) from exc
 
 
 def parse_time(text: str) -> datetime:

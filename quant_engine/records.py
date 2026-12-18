@@ -58,6 +58,7 @@ FULL_SNAPSHOT = "full_snapshot"
 SPARSE_EVENT = "sparse_event"
 TRAINING_ONLY = "sample_day_training_only"
 MULTI_VALUE = "multi_value"   # 0..N records per (day, instrument); planned like a daily window (LTQE-5)
+RESERVED_OUTPUT_COLUMNS = frozenset({"use_day", "instrument_id", "segment_pos"})
 
 
 @dataclass(frozen=True)
@@ -209,3 +210,8 @@ class TrainingNeed:
         lab = self.label.revision_id if self.label else "none"
         wgt = self.weight.revision_id if self.weight else "none"
         return f"{self.sample_data_day.isoformat()}:label={lab}:weight={wgt}"
+
+    @property
+    def cutoff_key(self) -> str:
+        """A partial selection is only reusable at this exact cutoff on the frozen revisions."""
+        return f"{self.contribution_key}@known<={self.fit_cutoff.isoformat()}"

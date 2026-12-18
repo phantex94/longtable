@@ -13,7 +13,7 @@ from typing import Callable
 import numpy as np
 import polars as pl
 
-from .records import Reason, Refusal
+from .records import RESERVED_OUTPUT_COLUMNS, Reason, Refusal
 
 SEGMENT_POS = "segment_pos"          # committed column: position of a row inside its instrument's segment
 KEY_PREFIX = "key."                  # committed record-key columns are named key.<column>
@@ -110,6 +110,9 @@ class SegmentedBlock:
     # ------------------------------------------------------------------ frames
     def to_frame(self, use_day: date) -> pl.DataFrame:
         """LongTable rows: one per value, unique on (instrument_id, segment_pos); 0 rows is a legal empty."""
+        reserved = sorted(set(self.fields) & RESERVED_OUTPUT_COLUMNS)
+        if reserved:
+            raise Refusal(Reason.INVALID_INPUT, {"outputs": list(self.fields), "reserved": reserved})
         owner = self.row_owner()
         start = self.offsets[:-1][owner] if self.size else np.zeros(0, np.int64)
         utc = "UTC"

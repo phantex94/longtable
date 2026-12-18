@@ -17,7 +17,7 @@ summary = run_pipeline(cfg)                       # run.mode: full | incremental
 | Lane | Function | Reads | Writes (`<out>/alpha`, `<out>/ridge`) |
 |---|---|---|---|
 | L1 | `run_l1` | raw `ridge/raw/pv` (shift 0), `ridge/raw/alt` (shift 1) through the core `Engine` and `ctx.read` | L1 LongTable `l1_pv`, `l1_alt` (passthrough of the declared columns) |
-| J_t prepare | `RidgeLab.day_input`, `prepare` | committed L1 at `next_td(t)`, label/weight of `t` as known at the fit cutoff | `ridge_daily_stats` keyed `<t>:label=<rev>:weight=<rev>` under the feature-spec id |
+| J_t prepare | `RidgeLab.day_input`, `prepare` | committed L1 at `next_td(t)`, label/weight of `t` as known at the fit cutoff | `ridge_daily_stats` keyed by sample day, revisions and row visibility under the feature-spec id |
 | fit | `RidgeLab.fit_day`, `attempt`, `run_fits` | daily stats (cache) or raw (cold), previous checkpoint | in this order: `ridge_checkpoint` (`j_flat`, keys), `ridge_model` (candidate), `ridge_pin`, then `ridge_fit_attempt` as the commit marker; a crash before the marker is redone idempotently |
 | infer | `run_infer` (L2 operator `ridge_l2_infer`, L3 `ridge_l3_mean`) | same-use_day L1, fit attempts, pins, coefficients | L2 `l2_<series>` (`pred`), L3 `l3_combo` (`final`) |
 
@@ -33,7 +33,15 @@ the same functions; their outputs are compared in R11. Every lane returns its me
   are absent or null enter J_t with that value (the spec id then carries the policy, so caches never mix). One output root holds one spec: a lab on a
   root that already holds daily stats or checkpoints of another spec refuses with `content_conflict`.
 - **J_t** = ZᵀWZ, Z = [X, 1, y] in the fixed feature order, on rows where every feature, y and w are finite and
-  w > 0. Negative weight or inf is a refusal, never a missing row. `n_used` is stored next to J.
+  w > 0. Visible negative weights are refused before label alignment, even for IDs with no label.
+  A daily statistic can have zero eligible rows. If the entire window is empty the attempt is BLOCKED
+  before the solve and retried at the next session. No model or pin is published for that attempt.
+- **Reuse** requires matching L1 receipt identities, source versions, family declarations and sample policy.
+  A fully visible day uses `<t>:label=<rev>:weight=<rev>` only at or after the last row becomes known.
+  Partial selections append `@known<=<fit_cutoff>`. Shards prepare each sample's first use. The fit
+  lane handles later cutoffs in order, including retries before the next scheduled anchor.
+  Attempts record the window's manifest versions. The checkpoint, coefficients, pin and attempt bind the
+  exact lambda, rolling length where applicable, feature order, schedule and policy. Conflicts require a new store.
 - **Clock**: anchor a (model use_day), c = prev_td(a, 1), e = prev_td(c, gap). Expanding = [T0, e];
   rolling = [prev_td(e, L-1), e], and no rolling fit until L sessions exist (the window is never shortened).
   Tiny anchors every `refit_every` sessions after `warmup`; dev uses calendar-quarter ends after 512 sessions.
@@ -46,10 +54,13 @@ the same functions; their outputs are compared in R11. Every lane returns its me
   month, months ascending, month packs used only when their key list matches); drift vs. the incremental S
   must stay within atol 1e-8 / rtol 1e-10.
 - **Solve**: (G + λI)β = h by Cholesky, λ added once, sum-loss, no intercept; refused if asymmetric, not PD or
-  relative residual > 1e-10. λ shares the same J_t.
+  relative residual > 1e-10. The conditioning check rejects a system when the condition number times
+  the larger of the residual and float64 epsilon exceeds 1e-9. A failed solve records its evidence,
+  withholds the pin and quarantines the prediction. Different λ values share the same J_t.
 - **Pin**: a fit at anchor a completing at DI x pins the model from use_day x (`actual_publish_time` =
   cutoff(x)). Infer at use_day d uses the pin of the latest anchor ≤ d; while that anchor is pending the L2
-  group falls back (`model_not_ready`), before the first anchor it is UNAVAILABLE. Infer reads no label, weight
+  group falls back (`model_not_ready`), before the first anchor it is UNAVAILABLE. A cold range resolves
+  prior anchors and retries in the fit lane so carried outputs retain their original model and cutoff. Infer reads no label, weight
   or Gram and never fits; a missing attempt record is a hard error (lane ordering bug).
 - **L3** is the declared equal-weight mean of the L2 series at the same use_day.
 

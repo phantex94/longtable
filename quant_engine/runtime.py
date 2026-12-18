@@ -6,8 +6,9 @@ UNAVAILABLE and QUARANTINED commit a receipt with no rows.
 """
 from __future__ import annotations
 
+import json
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date
 from typing import Any, Mapping
 
@@ -17,8 +18,8 @@ import polars as pl
 from .alignment import gather, gather_map, sorted_unique_ids
 from .catalog import Catalog
 from .planner import Dag, Planner
-from .records import (SPARSE_EVENT, AlignedBlock, AlphaSpec, DayPlan, Operator, OperatorResult, Reason, Receipt,
-                      Refusal, Status)
+from .records import (RESERVED_OUTPUT_COLUMNS, SPARSE_EVENT, AlignedBlock, AlphaSpec, DayPlan, Operator,
+                      OperatorResult, Reason, Receipt, Refusal, Status)
 from .storage import OutputStore, read_partition
 from .temporal import Calendar
 
@@ -89,23 +90,81 @@ def load_aligned_day(plan: DayPlan, alpha: AlphaSpec, catalog: Catalog,
                         {"late_rows_dropped": dropped})
 
 
+def _alpha_binding(alpha: AlphaSpec, dag: Dag, bindings: dict, max_depth: int | None) -> dict:
+    """Capture configuration and transitive operator versions, excluding runtime handles."""
+    meta = alpha.operator.context
+    params = dict(alpha.params)
+    if hasattr(params.get("book"), "model_for"):
+        params.pop("book")  # The series policy is explicit. The book only reads pins.
+    if alpha.operator.name == "barra_residual" and "path" in params and alpha.operator.version.endswith(f"-{params['path']}"):
+        params.pop("path")  # Already encoded in the receipt's operator_version.
+    spec = {"level": alpha.level, "offset": alpha.alpha_offset, "outputs": alpha.outputs,
+            "sources": [asdict(src) for src in alpha.sources], "parents": alpha.parents,
+            "anchor": alpha.anchor, "params": params, "max_fallback_depth": max_depth}
+    if meta is not None:
+        spec["context"] = {"reads": [asdict(r) for r in meta.reads], "anchor": meta.anchor,
+                           "sample_policy": meta.sample_policy, "params": meta.params}
+    try:
+        binding = json.loads(json.dumps(spec, allow_nan=False))
+    except (TypeError, ValueError) as exc:
+        raise Refusal(Reason.INVALID_INPUT, {"alpha": alpha.name, "binding": str(exc)}) from exc
+    if alpha.parents:
+        binding["dependencies"] = {
+            p: {"version": f"{dag[p].operator.name}@{dag[p].operator.version}", "binding": bindings[p]}
+            for p in alpha.parents
+        }
+    return binding
+
+
+def _source_versions(plan: DayPlan) -> list[str]:
+    """Raw inputs of the computed origin, even if its parents were only materialized in memory."""
+    if not plan.parents:
+        return plan.source_snapshots()
+    return [v for parent in plan.parents for v in _source_versions(parent)]
+
+
 def run_operator(block: AlignedBlock, operator: Operator, params: Mapping[str, Any]) -> OperatorResult:
     """Run one kernel on one block and check its output contract."""
     ids, values, *extra = operator.fn(block, dict(params))
     provenance = dict(extra[0]) if extra else {}
-    ids = sorted_unique_ids(ids, label=f"{operator.name}:output")
+    raw_ids = np.asarray(ids, dtype=np.int64)
+    if raw_ids.ndim != 1:
+        raise Refusal(Reason.INVALID_INPUT, {"operator": operator.name, "ids_shape": list(raw_ids.shape)})
     values = np.asarray(values, dtype=np.float64)
-    if values.ndim != 2 or values.shape[0] != ids.size:
+    if values.ndim != 2 or values.shape[0] != raw_ids.size:
         raise Refusal(Reason.INVALID_INPUT, {"operator": operator.name, "shape": list(values.shape)})
+    sorted_ids = sorted_unique_ids(raw_ids, label=f"{operator.name}:output")
+    order = None
+    if not np.array_equal(sorted_ids, raw_ids):
+        order = np.argsort(raw_ids, kind="stable")
+        values = values[order]
+    marks = provenance.get("marks")
+    if marks is not None:
+        checked = {}
+        for k, m in marks.items():
+            arr = np.asarray(m, dtype=bool)
+            if arr.shape != (raw_ids.size,):
+                raise Refusal(Reason.INVALID_INPUT, {"operator": operator.name, "mark": k, "shape": list(arr.shape)})
+            checked[k] = arr[order] if order is not None else arr
+        provenance["marks"] = checked
     _check_finite(values, f"{operator.name}:output")
-    return OperatorResult(ids, values, (), Status.FRESH, provenance)
+    return OperatorResult(sorted_ids, values, (), Status.FRESH, provenance)
 
 
 def output_frame(use_day: date, ids: np.ndarray, values: np.ndarray, outputs: tuple[str, ...],
                  marks: dict | None = None) -> pl.DataFrame:
     """LongTable rows: use_day, instrument_id, one float64 column per output (+ ctx mask columns, bool)."""
+    reserved = sorted(set(outputs) & RESERVED_OUTPUT_COLUMNS)
+    if reserved:
+        raise Refusal(Reason.INVALID_INPUT, {"outputs": list(outputs), "reserved": reserved})
+    if len(set(outputs)) != len(outputs):
+        raise Refusal(Reason.INVALID_INPUT, {"outputs": list(outputs), "duplicate": True})
     if values.shape[1] != len(outputs):
         raise Refusal(Reason.INVALID_INPUT, {"outputs": list(outputs), "width": values.shape[1]})
+    if marks:
+        mark_clash = sorted(set(marks) & (RESERVED_OUTPUT_COLUMNS | set(outputs)))
+        if mark_clash:
+            raise Refusal(Reason.INVALID_INPUT, {"marks": sorted(marks), "reserved_or_output": mark_clash})
     extra = {name: pl.Series(np.asarray(m, dtype=bool), dtype=pl.Boolean) for name, m in (marks or {}).items()}
     return pl.DataFrame({"use_day": [use_day.isoformat()] * ids.size,
                          "instrument_id": pl.Series(ids, dtype=pl.Int64),
@@ -162,25 +221,74 @@ class Engine:
         self._frames: dict[tuple[str, date], pl.DataFrame] = {}
         self._model_refs: dict[tuple[str, date], str | None] = {}  # operator provenance (L2 model id)
         self._evidence: dict[tuple[str, date], dict] = {}
+        self._manifest_planner = Planner(catalog, calendar, dag, watch=self.watch)
+        self._bindings: dict[str, dict] = {}
+        for name in dag.order:
+            self._bindings[name] = _alpha_binding(dag[name], dag, self._bindings, max_fallback_depth)
+
+    def _output_binding(self, origin: DayPlan) -> dict:
+        binding = self._bindings[origin.alpha]
+        if origin.parents:
+            return {**binding, "origin_inputs": _source_versions(origin)}
+        return binding
+
+    def _check_receipt(self, name: str, di: date, receipt: Receipt) -> None:
+        """Verify a committed receipt matches this DAG's operator version, binding and parent receipts."""
+        alpha = self.dag[name]
+        version = f"{alpha.operator.name}@{alpha.operator.version}"
+        if receipt.operator_version != version:
+            raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "committed": receipt.operator_version,
+                                                    "requested": version})
+        if receipt.cutoff != self.calendar.cutoff(di).isoformat():
+            raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "cutoff"})
+        expected = self._bindings[name]
+        if receipt.resolved_di is not None:
+            origin = self._manifest_planner.resolve(name, date.fromisoformat(receipt.resolved_di))
+            if origin.status != Status.FRESH or origin.source_snapshots() != receipt.source_snapshots:
+                raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "source_snapshots"})
+            expected = self._output_binding(origin)
+        if receipt.diagnostics.get("binding") != expected:
+            raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "binding_mismatch"})
+        for p in alpha.parents:
+            p_rec = self.store.receipt(p, di.isoformat(), self.catalog.snapshot)
+            if p_rec is not None:
+                self._check_receipt(p, di, p_rec)
+                expected_parent = f"{p}:{di.isoformat()}:{p_rec.status.value}"
+                if expected_parent not in receipt.parents:
+                    raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "parent": p,
+                                                            "committed_parents": receipt.parents,
+                                                            "actual_parent": expected_parent})
+        if receipt.resolved_di is not None and receipt.model_ref is not None:
+            params = dict(alpha.params)
+            book = params.get("book")
+            series = params.get("series")
+            if book is not None and series is not None and hasattr(book, "model_for"):
+                model = book.model_for(series, date.fromisoformat(receipt.resolved_di))
+                if model.model_id != receipt.model_ref:
+                    raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "committed_model": receipt.model_ref,
+                                                            "resolved_model": model.model_id})
 
     def _quarantined(self, plan: DayPlan, evidence: dict) -> DayPlan:
         self._evidence[(plan.alpha, plan.requested_di)] = evidence
         return replace(plan, status=Status.QUARANTINED, resolved_di=None, fallback_reason=Reason.INVALID_INPUT)
 
     def _degraded(self, plan: DayPlan, reason: Reason) -> DayPlan:
-        return self.planner.fallback(self.dag[plan.alpha], plan.requested_di, plan.data_day, plan.cutoff,
-                                     plan.needs, plan.parents, reason)
+        """Signal Planner.resolve to link this runtime-degraded day iteratively to its predecessor."""
+        return replace(plan, status=Status.FALLBACK, resolved_di=None, fallback_reason=reason)
 
     def _verify(self, plan: DayPlan) -> DayPlan:
-        """Effective plan of a FRESH-by-manifest day: FRESH, QUARANTINED or a PARENT_DEGRADED fallback."""
+        """Effective plan of a FRESH-by-manifest day: FRESH, QUARANTINED or a runtime-degraded fallback."""
         receipt = self.store.receipt(plan.alpha, plan.requested_di.isoformat(), self.catalog.snapshot)
         if receipt is not None:
+            self._check_receipt(plan.alpha, plan.requested_di, receipt)
             if receipt.status == Status.FRESH:
                 return plan
             if receipt.status == Status.QUARANTINED:
                 return self._quarantined(plan, receipt.diagnostics)
             if receipt.fallback_reason in RUNTIME_FALLBACK_REASONS:
-                return self._degraded(plan, Reason(receipt.fallback_reason))
+                origin = date.fromisoformat(receipt.resolved_di) if receipt.resolved_di else None
+                return replace(plan, status=receipt.status, resolved_di=origin, fallback_depth=receipt.fallback_depth,
+                               fallback_reason=Reason(receipt.fallback_reason))
             raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "plan": plan.status.value})
         try:
             self._frames[(plan.alpha, plan.requested_di)] = self.compute(plan)
@@ -234,8 +342,6 @@ class Engine:
         groups = [a for a in self.dag.alphas.values() if a.level == "L1" and a.operator.context is not None]
         if not groups:
             return
-        if getattr(self, "_manifest_planner", None) is None:
-            self._manifest_planner = Planner(self.catalog, self.calendar, self.dag, watch=self.watch)
         with self.watch.section("prepare"):
             plans = [self._manifest_planner.resolve(a.name, di) for a in groups]
             self.data_access().share_day_axis(di, plans, metas=[a.operator.context for a in groups])
@@ -257,7 +363,8 @@ class Engine:
         if frame is None:
             raise Refusal(Reason.FALLBACK_TARGET_NOT_FRESH, {"plan": plan.alpha, "target": str(plan.resolved_di)})
         frame = frame.with_columns(pl.lit(plan.requested_di.isoformat()).alias("use_day"))
-        draft = draft_receipt(plan, alpha, status=Status.FALLBACK, source_plan=target, release_gate=self.release_gate)
+        draft = draft_receipt(plan, alpha, status=Status.FALLBACK, source_plan=target, release_gate=self.release_gate,
+                              diagnostics={"binding": self._output_binding(target)})
         draft = replace(draft, model_ref=self.model_ref(alpha.name, plan.resolved_di))
         return validate_and_commit(frame, draft, self.store)
 
@@ -267,14 +374,11 @@ class Engine:
         return receipt.model_ref if receipt is not None else self._model_refs.get((name, day))
 
     def run(self, name: str, di: date) -> Receipt:
-        """Decide, execute and commit one output group at DI (idempotent; same operator version only)."""
+        """Decide, execute and commit one output group at DI (idempotent; exact binding and dependencies only)."""
         alpha = self.dag[name]
-        version = f"{alpha.operator.name}@{alpha.operator.version}"
         done = self.store.receipt(name, di.isoformat(), self.catalog.snapshot)
         if done is not None:
-            if done.operator_version != version:
-                raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": done.key, "committed": done.operator_version,
-                                                        "requested": version})
+            self._check_receipt(name, di, done)
             return done
         plan = self.planner.resolve(name, di)
         if plan.status == Status.FALLBACK:
@@ -282,7 +386,8 @@ class Engine:
         if plan.status == Status.FRESH:
             frame = self._frames.pop((name, di), None)
             frame = self.compute(plan) if frame is None else frame
-            draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate)
+            draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate,
+                                  diagnostics={"binding": self._output_binding(plan)})
             draft = replace(draft, model_ref=self._model_refs.get((name, di)))
             t0 = time.perf_counter()
             receipt = validate_and_commit(frame, draft, self.store)
@@ -290,18 +395,22 @@ class Engine:
                                   "commit_ms": (time.perf_counter() - t0) * 1e3})
             return receipt
         if plan.status == Status.QUARANTINED:
+            diag = {**self._evidence.get((name, di), {}), "binding": self._bindings[name]}
             draft = draft_receipt(plan, alpha, status=Status.QUARANTINED, source_plan=plan,
-                                  release_gate=self.release_gate, diagnostics=self._evidence.get((name, di), {}))
+                                  release_gate=self.release_gate, diagnostics=diag)
             return validate_and_commit(None, draft, self.store)
+        diag = {**self._predecessor_note(name, di), "binding": self._bindings[name]}
         draft = draft_receipt(plan, alpha, status=Status.UNAVAILABLE, source_plan=None, release_gate=self.release_gate,
-                              diagnostics=self._predecessor_note(name, di))
+                              diagnostics=diag)
         return validate_and_commit(None, draft, self.store)
 
     def _predecessor_note(self, name: str, di: date) -> dict:
         """Why no carry was possible: the previous day's effective status."""
         try:
             prev = self.planner.resolve(name, self.calendar.prev_td(di, 1))
-        except Refusal:
+        except Refusal as exc:
+            if exc.reason != Reason.OUTSIDE_CALENDAR:
+                raise
             return {"predecessor": None, "note": Reason.NO_LEGAL_PREDECESSOR.value}
         note = Reason.FALLBACK_TARGET_NOT_FRESH.value if prev.status == Status.QUARANTINED else \
             Reason.NO_LEGAL_PREDECESSOR.value

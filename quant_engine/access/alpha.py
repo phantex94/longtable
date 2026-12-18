@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..records import AlphaSpec, Operator, Reason, Refusal
+from ..records import RESERVED_OUTPUT_COLUMNS, AlphaSpec, Operator, Reason, Refusal
 from .family import FamilyRegistry
 from .series import SAMPLE_POLICIES
 
@@ -47,6 +47,13 @@ class AlphaMeta:
     description: str | None = None
     source: str = ""
 
+    def __post_init__(self) -> None:
+        source = self.source or self.name
+        reserved = sorted(set(self.outputs) & RESERVED_OUTPUT_COLUMNS)
+        _need(not reserved, source, "outputs", f"cannot use reserved key column(s) {reserved}")
+        _need(not any(o.endswith(("__filled", "__absent")) for o in self.outputs), source, "outputs",
+              "names ending in '__filled' / '__absent' are reserved")
+
     @property
     def parents(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(r.source for r in self.reads if r.kind == "alpha"))
@@ -68,8 +75,6 @@ def parse_meta(raw: dict, src: str = "<memory>") -> AlphaMeta:
     _need(isinstance(outputs, list) and outputs and all(isinstance(o, str) for o in outputs), src, "outputs",
           "must be a non-empty list of column names")
     _need(len(set(outputs)) == len(outputs), src, "outputs", "must be unique")
-    _need(not any(o.endswith(("__filled", "__absent")) for o in outputs), src, "outputs",
-          "names ending in '__filled' / '__absent' are reserved")
     reads = []
     for k, r in enumerate(raw.get("reads") or []):
         where = f"reads[{k}]"

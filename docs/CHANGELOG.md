@@ -68,3 +68,9 @@ Edits here never change the business contract, acceptance thresholds or referenc
   allocation (#13), identity-filtered `barra dump` with `(use_day, instrument_id)` uniqueness enforcement (#14), and
   B0 branching before basis construction (#20). Reason: LTQE-7 final review findings; no business contract, threshold or
   reference change.
+
+## 2026-12-19 — LTQE-8 (Core, Ridge and Data Access)
+- Updated the engine and Ridge READMEs for LTQE-7 #2–#9, #12 (Ridge) and #22. Documented row visibility,
+  immutable receipt compatibility, empty and unsafe fits, range fallback, ID alignment and timestamp decoding.
+  The migration comparison now distinguishes new binding metadata from the original receipt schema.
+  The reference implementations and acceptance thresholds are unchanged.

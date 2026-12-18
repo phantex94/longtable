@@ -14,6 +14,7 @@ from ..records import Reason, Refusal
 
 GRAM_ATOL, GRAM_RTOL = 1e-8, 1e-10
 SOLVE_RESIDUAL_MAX = 1e-10
+SOLVE_FORWARD_ERROR_MAX = 1e-9
 
 
 @dataclass(frozen=True)
@@ -113,25 +114,38 @@ def gram_close(a: np.ndarray, b: np.ndarray) -> bool:
 
 
 def solve_ridge(s: np.ndarray, lam: float) -> tuple[np.ndarray, dict]:
-    """(G + lambda I) beta = h by Cholesky, with symmetry, PD and residual checks."""
+    """(G + lambda I) beta = h by Cholesky, with empty-window, symmetry, PD, residual and conditioning checks."""
     if not np.isfinite(lam) or lam <= 0:
         raise Refusal(Reason.INVALID_INPUT, {"lambda": lam})
     parts = split(s)
+    if not np.isfinite(parts["s"]) or parts["s"] <= 0.0:
+        raise Refusal(Reason.INVALID_INPUT, {"empty_window": True, "weight_sum": parts["s"]})
     g, h = parts["G"], parts["h"]
     k = g.shape[0]
     a = g + lam * np.eye(k)
+    if not np.isfinite(a).all() or not np.isfinite(h).all():
+        raise Refusal(Reason.INVALID_INPUT, {"nonfinite_system": True})
     asym = float(np.max(np.abs(a - a.T), initial=0.0))
     if asym > 1e-12 * max(1.0, float(np.max(np.abs(a)))):
         raise Refusal(Reason.INVALID_INPUT, {"asymmetry": asym})
     try:
         factor = cho_factor(a, lower=True, check_finite=True)
+        beta = cho_solve(factor, h)
+        cond = float(np.linalg.cond(a))
     except np.linalg.LinAlgError as exc:
         raise Refusal(Reason.INVALID_INPUT, {"cholesky": str(exc)}) from exc
-    beta = cho_solve(factor, h)
     residual = float(np.linalg.norm(a @ beta - h) / max(np.linalg.norm(h), 1.0))
-    if not np.isfinite(beta).all() or residual > SOLVE_RESIDUAL_MAX:
+    if not np.isfinite(beta).all() or not np.isfinite(residual) or residual > SOLVE_RESIDUAL_MAX:
         raise Refusal(Reason.INVALID_INPUT, {"solve_relative_residual": residual})
-    return beta, {"relative_residual": residual, "condition": float(np.linalg.cond(a)), "lambda": lam,
+    fwd_err = cond * max(residual, float(np.finfo(np.float64).eps))
+    if not np.isfinite(cond) or fwd_err > SOLVE_FORWARD_ERROR_MAX:
+        raise Refusal(Reason.INVALID_INPUT, {
+            "ill_conditioned_normal_equations": True,
+            "condition": cond,
+            "forward_error_bound": fwd_err,
+            "relative_residual": residual,
+        })
+    return beta, {"relative_residual": residual, "condition": cond, "lambda": lam,
                   "weight_sum": parts["s"], "loss_norm": "sum", "intercept": 0.0}
 
 

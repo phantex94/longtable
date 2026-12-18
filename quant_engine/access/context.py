@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -15,21 +15,16 @@ import numpy as np
 import polars as pl
 
 from ..records import MULTI_VALUE, SPARSE_EVENT, DayPlan, PartitionRef, Reason, Refusal, SourceNeed
-from .family import DataFamily, FamilyRegistry
 from ..segmented import SEGMENT_POS, is_segmented
+from ..temporal import known_ns as _known_ns, to_ns
+from .family import DataFamily, FamilyRegistry
 from .ring import Ring
 from .scan import ScanStats, read_projected
 from .series import AlignedSeries, Axis, align
 from .symbols import SymbolMaster
 
-TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
-EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 MB = 2**20
 SYMBOL_MASTER_FILE = "symbol_master.json"
-
-
-def to_ns(moment: datetime) -> int:
-    return (moment - EPOCH) // timedelta(microseconds=1) * 1000
 
 
 def day_number(d: date) -> int:
@@ -164,18 +159,21 @@ class DataAccess:
             self.raw.stats.rebuilds += 1
 
     def _decode_keys(self, family: DataFamily, ref: PartitionRef, frame: pl.DataFrame) -> PartitionKeys:
-        ii = frame[family.ii_index]
-        if ii.null_count():
-            raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "null_keys": int(ii.null_count())})
-        if family.instrument_mapping == "identity":
-            if not ii.dtype.is_integer():
-                raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "ii_dtype": str(ii.dtype)})
-            ids = ii.cast(pl.Int64).to_numpy()
-        else:
-            ids = self._master().resolve(ii.cast(pl.String).to_list(), ref.file_day)
-        return PartitionKeys(np.ascontiguousarray(ids, dtype=np.int64), _days(frame[family.di_index], family.name),
-                             _known_ns(frame[family.known_at], family.name), _extra_ranks(family, frame),
-                             _record_columns(family, frame) if family.grain == MULTI_VALUE else None)
+        try:
+            ii = frame[family.ii_index]
+            if ii.null_count():
+                raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "null_keys": int(ii.null_count())})
+            if family.instrument_mapping == "identity":
+                if not ii.dtype.is_integer():
+                    raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "ii_dtype": str(ii.dtype)})
+                ids = ii.cast(pl.Int64).to_numpy()
+            else:
+                ids = self._master().resolve(ii.cast(pl.String).to_list(), ref.file_day)
+            return PartitionKeys(np.ascontiguousarray(ids, dtype=np.int64), _days(frame[family.di_index], family.name),
+                                 _known_ns(frame[family.known_at], family.name), _extra_ranks(family, frame),
+                                 _record_columns(family, frame) if family.grain == MULTI_VALUE else None)
+        except (pl.exceptions.PolarsError, ValueError) as exc:
+            raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "key_decode_error": str(exc)}) from exc
 
     def keys(self, family: DataFamily, ref: PartitionRef, purpose: str = "read") -> PartitionKeys:
         token, _ = self._filter(family, ref)
@@ -501,9 +499,16 @@ class AlphaContext:
         mat = inp.frame.select([pl.col(f).cast(pl.Float64) for f in fields]).to_numpy() if fields else \
             np.zeros((inp.frame.height, 0))
         _check_finite(mat, inp.name)
+        src_ids = self._frame_ids[inp.name]
         key = ("frame", self.axis.label, inp.lineage)
-        gmap = self.access.maps.get(key, lambda: _match(self.axis.ids, self._frame_ids[inp.name],
-                                                         np.arange(inp.frame.height, dtype=np.int64)))
+
+        def build():
+            t0 = time.perf_counter()
+            out = _match(self.axis.ids, src_ids, np.arange(inp.frame.height, dtype=np.int64))
+            self.access.stats.ms["map"] += (time.perf_counter() - t0) * 1e3
+            return src_ids.copy(), out
+
+        _, gmap = self.access.maps.get(key, build, valid=lambda entry: np.array_equal(entry[0], src_ids))
         hit = gmap >= 0
         values = np.full((1, self.axis.size, len(fields)), np.nan)
         values[0][hit] = mat[gmap[hit]]
@@ -613,25 +618,15 @@ def _days(series: pl.Series, source: str) -> np.ndarray:
     return s.to_numpy().astype("datetime64[D]").astype(np.int64)
 
 
-def _known_ns(series: pl.Series, source: str) -> np.ndarray:
-    if series.null_count():
-        raise Refusal(Reason.INVALID_INPUT, {"source": source, "null_known_at": int(series.null_count())})
-    if series.dtype == pl.String:
-        s = series.str.to_datetime(TIME_FORMAT, time_zone="UTC")
-    elif isinstance(series.dtype, pl.Datetime) and series.dtype.time_zone is not None:
-        s = series.dt.convert_time_zone("UTC")
-    else:
-        raise Refusal(Reason.INVALID_INPUT, {"source": source, "known_at_dtype": str(series.dtype),
-                                             "rule": "tz-aware time or ISO-8601 text with offset"})
-    return s.dt.epoch("ns").to_numpy().astype(np.int64)
-
-
 def _column(series: pl.Series, source: str, name: str) -> Column:
     dt = series.dtype
     if not (dt.is_numeric() or dt == pl.Boolean):
         raise Refusal(Reason.INVALID_INPUT, {"source": source, "field": name, "non_numeric_dtype": str(dt)})
-    return Column(np.ascontiguousarray(series.cast(pl.Float64).fill_null(np.nan).to_numpy(), dtype=np.float64),
-                  str(dt).lower())
+    try:
+        values = np.ascontiguousarray(series.cast(pl.Float64).fill_null(np.nan).to_numpy(), dtype=np.float64)
+    except (pl.exceptions.PolarsError, ValueError) as exc:
+        raise Refusal(Reason.INVALID_INPUT, {"source": source, "field": name, "decode_error": str(exc)}) from exc
+    return Column(values, str(dt).lower())
 
 
 def _key_columns(family: DataFamily) -> tuple[str, ...]:

@@ -85,7 +85,25 @@ class SeriesSpec:
 
     @property
     def name(self) -> str:
-        return f"{self.mode}_lam{self.lam:g}"
+        short = f"{self.lam:g}"
+        tag = short if float(short) == self.lam else f"{self.lam:.17g}"
+        return f"{self.mode}_lam{tag}"
+
+    def policy(self, cfg: RidgeConfig) -> dict:
+        """Readable binding of this series' window, lambda, schedule and sample policy."""
+        return {
+            "series": self.name,
+            "mode": self.mode,
+            "lambda": float(self.lam),
+            "rolling_l": cfg.rolling_l if self.mode == "rolling" else None,
+            "warmup": cfg.warmup,
+            "gap": cfg.gap,
+            "label_horizon": cfg.label_horizon,
+            "refit_every": cfg.refit_every,
+            "refit_rule": cfg.refit_rule,
+            "spec_id": cfg.spec_id,
+            "spec_detail": cfg.spec_detail,
+        }
 
 
 class Schedule:
@@ -94,7 +112,8 @@ class Schedule:
     def __init__(self, calendar: Calendar, cfg: RidgeConfig, use_days: tuple[date, ...]):
         self.calendar, self.cfg, self.use_days = calendar, cfg, tuple(use_days)
         self.t0 = calendar.sessions[0]
-        self.anchors = tuple(a for a in self.use_days if self._is_anchor(a))
+        history = calendar.sessions[1:cfg.days + 1]
+        self.anchors = tuple(a for a in history if self._is_anchor(a))
 
     def _is_anchor(self, a: date) -> bool:
         cal, cfg = self.calendar, self.cfg

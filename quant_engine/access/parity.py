@@ -42,6 +42,9 @@ def run_cases(code_root: Path, out_root: Path, fixtures: Path) -> dict:
     from quant_engine.barra.pipeline import run_days, use_days
     from quant_engine.ridge import load_config as ridge_cfg
     from quant_engine.ridge.lab import run_pipeline
+    from quant_engine.records import TrainingNeed
+    out_root.mkdir(parents=True, exist_ok=True)
+    (out_root / "schema.json").write_text(json.dumps({"bindings": hasattr(TrainingNeed, "cutoff_key")}))
     lab = json.loads((code_root / "config" / "lab.json").read_text())
     seconds = {}
     for profile in ("tiny", "dev"):
@@ -68,16 +71,22 @@ def run_cases(code_root: Path, out_root: Path, fixtures: Path) -> dict:
     return seconds
 
 
-def compare_store(a: Path, b: Path) -> dict:
+def compare_store(a: Path, b: Path, *, legacy: bool = False) -> dict:
     """Every receipt kind: same keys and provenance, same row keys, NaN masks, max abs diff, bitwise."""
     from quant_engine.api import OutputStore, frames_identical
     sa, sb = OutputStore(a), OutputStore(b)
     ra, rb = {r.key: r for r in sa.receipts()}, {r.key: r for r in sb.receipts()}
     out = {"receipts": len(ra), "semantic_exact": ra.keys() == rb.keys(), "mask_exact": True, "max_abs_diff": 0.0,
-           "bitwise_equal": True, "differences": []}
+           "bitwise_equal": True, "bindings_exact": True, "differences": []}
     for key in sorted(set(ra) & set(rb)):
         da = {k: v for k, v in asdict(ra[key]).items() if k not in VOLATILE}
         db = {k: v for k, v in asdict(rb[key]).items() if k not in VOLATILE}
+        for field in ("binding", "all_visible_ns", "versions"):
+            left = da["diagnostics"].pop(field, None)
+            right = db["diagnostics"].pop(field, None)
+            if left != right and not (legacy and left is None):
+                out["bindings_exact"] = False
+                out["differences"].append({"key": key, "binding_field": field})
         if da != db:
             out["semantic_exact"] = False
             out["differences"].append({"key": key, "fields": sorted(k for k in da if da[k] != db.get(k))})
@@ -105,18 +114,18 @@ def compare_store(a: Path, b: Path) -> dict:
             elif not fa[name].equals(fb[name]):
                 out["semantic_exact"] = False
                 out["differences"].append({"key": key, "column": name})
-    out["bitwise_equal"] = bool(out["bitwise_equal"] and out["semantic_exact"] and out["mask_exact"])
+    out["bitwise_equal"] = bool(out["bitwise_equal"] and out["semantic_exact"] and out["mask_exact"] and out["bindings_exact"])
     out["differences"] = out["differences"][:20]
     return out
 
 
-def compare_runs(before: Path, after: Path) -> dict:
+def compare_runs(before: Path, after: Path, *, legacy: bool = False) -> dict:
     """One row per store folder (every folder holding a receipts.jsonl)."""
     rows = {}
     for log in sorted(before.rglob("receipts.jsonl")):
         rel = log.parent.relative_to(before)
         twin = after / rel
-        rows[rel.as_posix()] = compare_store(log.parent, twin) if (twin / "receipts.jsonl").exists() else \
+        rows[rel.as_posix()] = compare_store(log.parent, twin, legacy=legacy) if (twin / "receipts.jsonl").exists() else \
             {"semantic_exact": False, "missing_after": True}
     return rows
 
@@ -154,11 +163,12 @@ def main(argv=None) -> int:
         subprocess.run([sys.executable, "-P", str(Path(__file__).resolve()), "--base-rev", base_rev,
                         "--work", str(work), "--side", side, "--code-root", str(root)], cwd=root, env=env,
                        check=True)
-    rows = compare_runs(work / "runs_before", work / "runs_after")
+    legacy = not json.loads((work / "runs_before" / "schema.json").read_text())["bindings"]
+    rows = compare_runs(work / "runs_before", work / "runs_after", legacy=legacy)
     seconds = {s: json.loads((work / f"runs_{s}" / "seconds.json").read_text()) for s in ("before", "after")}
     report = summarize(rows, args.atol)
-    report.update(base_rev=base_rev, after_rev=head, after_code_uncommitted=code_dirty.splitlines(), threads=env_note,
-                  seconds=seconds)
+    report.update(legacy_binding_schema=legacy, base_rev=base_rev, after_rev=head,
+                  after_code_uncommitted=code_dirty.splitlines(), threads=env_note, seconds=seconds)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2))
     print(json.dumps({k: v for k, v in report.items() if k not in ("rows", "seconds")}, indent=2))
@@ -169,10 +179,11 @@ def summarize(rows: dict, atol: float = 0.0) -> dict:
     """passed = keys, provenance and masks exact, and values bitwise equal or within atol everywhere."""
     out = {"stores": len(rows), "atol": atol,
            "all_semantic_exact": all(r.get("semantic_exact") for r in rows.values()),
+           "all_bindings_exact": all(r.get("bindings_exact", True) for r in rows.values()),
            "all_mask_exact": all(r.get("mask_exact") for r in rows.values()),
            "all_bitwise_equal": all(r.get("bitwise_equal") for r in rows.values()),
            "max_abs_diff": max((r.get("max_abs_diff", 0.0) for r in rows.values()), default=0.0), "rows": rows}
-    out["passed"] = bool(rows) and out["all_semantic_exact"] and out["all_mask_exact"] and \
+    out["passed"] = bool(rows) and out["all_bindings_exact"] and out["all_semantic_exact"] and out["all_mask_exact"] and \
         (out["all_bitwise_equal"] or out["max_abs_diff"] <= atol)
     return out
 

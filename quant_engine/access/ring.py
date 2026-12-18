@@ -31,7 +31,7 @@ class RingStats:
     misses: int = 0
     builds: int = 0
     evictions: int = 0
-    rebuilds: int = 0          # builds of a key that was held before and evicted
+    rebuilds: int = 0          # builds of a key that was held before and evicted or invalidated
     held_bytes: int = 0
     peak_bytes: int = 0
 
@@ -46,15 +46,15 @@ class Ring:
     _sizes: dict = field(default_factory=dict)
     _evicted: set = field(default_factory=set)
 
-    def get(self, key: tuple, build: Callable[[], Any]) -> Any:
-        if key in self._items:
+    def get(self, key: tuple, build: Callable[[], Any], *, valid: Callable[[Any], bool] | None = None) -> Any:
+        if key in self._items and (valid is None or valid(self._items[key])):
             self._items.move_to_end(key)
             self.stats.hits += 1
             return self._items[key]
         self.stats.misses += 1
         value = build()
         self.stats.builds += 1
-        if key in self._evicted:
+        if key in self._items or key in self._evicted:
             self.stats.rebuilds += 1
         self.put(key, value)
         return value
