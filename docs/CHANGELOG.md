@@ -92,3 +92,5 @@ Edits here never change the business contract, acceptance thresholds or referenc
   and case harnesses in `eval/`. The Alpha clock, numerical policies and acceptance gates are unchanged.
 - Review follow-up for LTQE-12 documents the committed L1 requirement on partial runs, checks
   fit-only families before inference and explains how the guard resolves literal dynamic imports.
+- The AST guard now distinguishes the two dynamic import signatures. Relative `__import__`
+  calls can specify a different package in their globals dictionary, including through importlib aliases.

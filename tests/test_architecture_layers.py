@@ -47,51 +47,92 @@ def _allowed(source, target):
     return dst <= src
 
 
+LOADERS = {"importlib": ("import_module", "__import__"), "builtins": ("__import__",)}
+
+
 def _imports(source, code):
     package = f"quant_engine.{source}".rpartition(".")[0]
-    loaders = {"importlib.import_module", "import_module", "__import__", "builtins.__import__"}
+    loaders = {f"{module}.{fn}": fn for module, names in LOADERS.items() for fn in names}
+    loaders.update({"import_module": "import_module", "__import__": "__import__"})
     calls = []
     for node in ast.walk(ast.parse(code, filename=source)):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "importlib" and alias.asname:
-                    loaders.add(f"{alias.asname}.import_module")
-                if alias.name == "builtins" and alias.asname:
-                    loaders.add(f"{alias.asname}.__import__")
+                for fn in LOADERS.get(alias.name, ()):
+                    loaders[f"{alias.asname or alias.name}.{fn}"] = fn
                 yield node.lineno, alias.name
         elif isinstance(node, ast.ImportFrom):
             base = resolve_name("." * node.level + (node.module or ""), package)
             for alias in node.names:
-                target = f"{base}.{alias.name}"
-                if target in loaders and alias.asname:
-                    loaders.add(alias.asname)
-                yield node.lineno, target
-        elif isinstance(node, ast.Call):
-            name = _argument(node, 0, "name")
-            if isinstance(name, ast.Constant) and isinstance(name.value, str):
-                calls.append((node, name.value))
+                if alias.name in LOADERS.get(base, ()):
+                    loaders[alias.asname or alias.name] = alias.name
+                yield node.lineno, f"{base}.{alias.name}"
+        elif isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+            calls.append(node)
 
-    for call, name in calls:
-        if ast.unparse(call.func) not in loaders:
-            continue
-        base = _argument(call, 1, "package")
+    for call in calls:
+        loader = loaders.get(ast.unparse(call.func))
+        if loader:
+            for target in _literal_imports(call, loader, package):
+                yield call.lineno, target
+
+
+def _mapping(node):
+    if isinstance(node, ast.Dict):
+        return {key.value: value for key, value in zip(node.keys, node.values) if isinstance(key, ast.Constant)}
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+        return {kw.arg: kw.value for kw in node.keywords}
+    return {}
+
+
+def _arguments(call, loader):
+    fields = ("name", "package") if loader == "import_module" else ("name", "globals", "locals", "fromlist", "level")
+    args = []
+    for arg in call.args:
+        if isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.List, ast.Tuple)):
+            args.extend(arg.value.elts)
+        else:
+            args.append(arg)
+    bound = dict(zip(fields, args))
+    for kw in call.keywords:
+        if kw.arg is None:
+            bound.update(_mapping(kw.value))
+        else:
+            bound[kw.arg] = kw.value
+    return bound
+
+
+def _globals_package(node, package):
+    namespace = _mapping(node)
+    anchor = namespace.get("__package__")
+    if isinstance(anchor, ast.Constant) and isinstance(anchor.value, str):
+        return anchor.value
+    name = namespace.get("__name__")
+    if isinstance(name, ast.Constant) and isinstance(name.value, str):
+        return name.value if "__path__" in namespace else name.value.rpartition(".")[0]
+    return package
+
+
+def _literal_imports(call, loader, package):
+    args = _arguments(call, loader)
+    name = args.get("name")
+    if not isinstance(name, ast.Constant) or not isinstance(name.value, str):
+        return
+    if loader == "import_module":
+        base = args.get("package")
         anchor = base.value if isinstance(base, ast.Constant) and isinstance(base.value, str) else package
-        level = _argument(call, 4, "level")
-        if isinstance(level, ast.Constant) and isinstance(level.value, int):
-            name = "." * level.value + name
-        target = resolve_name(name, anchor)
-        yield call.lineno, target
-        members = _argument(call, 3, "fromlist")
-        if isinstance(members, (ast.List, ast.Tuple)):
-            for member in members.elts:
-                if isinstance(member, ast.Constant) and isinstance(member.value, str):
-                    yield call.lineno, f"{target}.{member.value}"
+        yield resolve_name(name.value, anchor)
+        return
 
-
-def _argument(call, position, keyword):
-    if len(call.args) > position:
-        return call.args[position]
-    return next((arg.value for arg in call.keywords if arg.arg == keyword), None)
+    level = args.get("level")
+    depth = level.value if isinstance(level, ast.Constant) and isinstance(level.value, int) else 0
+    target = resolve_name("." * depth + name.value, _globals_package(args.get("globals"), package))
+    yield target
+    members = args.get("fromlist")
+    if isinstance(members, (ast.List, ast.Tuple, ast.Set)):
+        for member in members.elts:
+            if isinstance(member, ast.Constant) and isinstance(member.value, str):
+                yield f"{target}.{member.value}"
 
 
 def _violations(source, code):
@@ -130,6 +171,17 @@ def test_architecture_layers():
     ("access.context", "from importlib import import_module as load; load('.lab', package='quant_engine.models.ridge')"),
     ("lifecycle.training", "__import__('cli', globals(), level=2)"),
     ("access.context", "import builtins as b; b.__import__(name='quant_engine', fromlist=['cli'])"),
+    ("operators.barra.kernel", "importlib.__import__('quant_engine.models.ridge', fromlist=['__name__'])"),
+    ("lifecycle.training", "from importlib import __import__ as load; load('quant_engine.cli')"),
+    ("operators.barra.kernel", "__import__('ridge', {'__package__': 'quant_engine.models'}, level=1)"),
+    ("operators.barra.kernel", "import importlib as il; il.__import__('ridge', "
+                               "globals={'__package__': 'quant_engine.models'}, level=1)"),
+    ("lifecycle.training", "from builtins import __import__ as load; "
+                           "load('cli', {'__name__': 'quant_engine.other'}, None, (), 1)"),
+    ("operators.barra.kernel", "__import__('', {'__name__': 'quant_engine.models', '__path__': []}, "
+                               "fromlist=('ridge',), level=1)"),
+    ("operators.barra.kernel", "importlib.__import__(**{'name': 'quant_engine.models.ridge'})"),
+    ("lifecycle.training", "__import__(*('cli', {'__package__': 'quant_engine'}), level=1)"),
 ])
 def test_guard_rejects_reverse_and_sibling_imports(source, code):
     assert list(_violations(source, code))
@@ -139,6 +191,12 @@ def test_guard_rejects_reverse_and_sibling_imports(source, code):
     ("importlib.import_module('.training', 'quant_engine.lifecycle')", "quant_engine.lifecycle.training"),
     ("import importlib as il; il.import_module(name='.kernel', package=__package__)", "quant_engine.models.ridge.kernel"),
     ("from importlib import import_module as load; load(name='quant_engine.api')", "quant_engine.api"),
+    ("importlib.__import__('training', {'__package__': 'quant_engine.lifecycle'}, level=1)",
+     "quant_engine.lifecycle.training"),
+    ("from importlib import __import__ as load; load(name='kernel', globals=globals(), level=1)",
+     "quant_engine.models.ridge.kernel"),
+    ("__import__('api', globals={'__name__': 'quant_engine.models', '__package__': 'quant_engine'}, level=1)",
+     "quant_engine.api"),
 ])
 def test_guard_resolves_allowed_literal_imports(code, target):
     source = "models.ridge.lab"

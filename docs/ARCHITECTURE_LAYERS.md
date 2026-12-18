@@ -38,6 +38,8 @@ Pass both to `Lifecycle` with the fixture, output root, family name, `TrainingCo
 
 ## Checking the boundary
 
-Run `python -m pytest -q tests/test_architecture_layers.py tests/test_lifecycle.py` for the dependency rules and model example. The AST test visits every engine Python file, including package initializers, nested imports and type-only branches. It checks literal calls to `import_module` and `__import__`, including import aliases, keyword arguments and explicit relative package anchors. Computed names and alias reassignment require separate review. New top-level modules need a layer assignment. New model and operator packages automatically receive sibling isolation.
+Run `python -m pytest -q tests/test_architecture_layers.py tests/test_lifecycle.py` for the dependency rules and model example. The AST test visits every engine Python file, including package initializers, nested imports and type-only branches. New top-level modules need a layer assignment. New model and operator packages automatically receive sibling isolation.
+
+The guard checks literal calls to `importlib.import_module`, the built-in `__import__` and `importlib.__import__`, including module and function import aliases. It resolves relative names against the explicit `package` argument for `import_module`. For `__import__`, it uses `level` and the supplied globals dictionary's `__package__`, falling back to `__name__` and the presence of `__path__`. Calls using `globals()` use the caller's package. Computed names, computed package anchors and alias reassignment require separate review.
 
 Run `python -m pytest -q` and `python -m quant_engine acceptance -c configs/acceptance/tiny.yaml` for integration. Acceptance writes local evidence and regenerates the report in its output directory. Use a clean disposable checkout to keep prior benchmark evidence intact.
