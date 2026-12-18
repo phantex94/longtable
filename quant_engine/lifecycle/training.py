@@ -13,7 +13,7 @@ import polars as pl
 from ..access import Alpha, AlphaContext, AlphaMeta, FamilyInput, FrameInput, ReadDecl, load_registry
 from ..api import (Calendar, Catalog, Dag, Engine, Operator, OutputStore, Reason, Refusal, SourceNeed,
                    Status, resolve_training_day)
-from ..records import AlphaSpec
+from ..records import TRAINING_ONLY, AlphaSpec
 from .schedule import Schedule, Series, TrainingConfig
 from .serving import (BLOCKED, FIT, ArtifactKinds, CandidateStore, FitRequest, InferIsolation, ModelBook,
                       Predictor, Trainer)
@@ -129,6 +129,8 @@ class TrainingLifecycle:
         self.feature_groups = self.cfg.feature_groups
         self.groups = tuple(g.name for g in self.feature_groups)
         names = [g.family for g in self.feature_groups]
+        for name in names:
+            self._check_feature_family(name)
         families = [self.registry[name] for name in (*names, src.label, src.weight)]
         self.dependencies = [[f.name, f.di_shift_back_days, f.di_index, f.ii_index, f.known_at,
                               f.instrument_mapping, f.tie_breaker, list(f.key)] for f in families]
@@ -142,7 +144,15 @@ class TrainingLifecycle:
         self.store = OutputStore(self.out / self.family)
         self.kinds = ArtifactKinds(f"{self.family}_model", f"{self.family}_pin", f"{self.family}_fit_attempt")
 
+    def _check_feature_family(self, name: str) -> None:
+        inputs = self.cfg.inputs
+        if name in (inputs.label, inputs.weight) or self.registry[name].grain == TRAINING_ONLY:
+            raise Refusal(Reason.INVALID_INPUT, {"family": name, "rule": "fit-only inputs cannot supply L1 features"})
+
     def dag(self, book: ModelBook | None = None, extra: tuple[AlphaSpec, ...] = ()) -> Dag:
+        for alpha in extra:
+            for source in alpha.sources:
+                self._check_feature_family(source.dataset)
         l1 = []
         reads = []
         for g in self.feature_groups:
@@ -222,6 +232,10 @@ class TrainingLifecycle:
             return DayInput(t, state, need.reason.value)
         out = DayInput(t, USE, None, need.cutoff_key)
         if compute:
+            for name in self.groups:
+                receipt = eng.run(name, feature_day)
+                if receipt.status != Status.FRESH:
+                    return DayInput(t, EXCLUDE, Reason.FEATURE_DEGRADED.value)
             try:
                 out.contribution = TrainingRows(t, *self.training_rows(eng, need, feature_day))
             except Refusal as refusal:

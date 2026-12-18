@@ -90,3 +90,5 @@ Edits here never change the business contract, acceptance thresholds or referenc
   a model without duplicating the timing, exclusion and pin rules. Shared helpers now live in
   `utils/`, training and inference in `lifecycle/`, implementations in `operators/` and `models/`,
   and case harnesses in `eval/`. The Alpha clock, numerical policies and acceptance gates are unchanged.
+- Review follow-up for LTQE-12 documents the committed L1 requirement on partial runs, checks
+  fit-only families before inference and explains how the guard resolves literal dynamic imports.

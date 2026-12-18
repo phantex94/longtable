@@ -30,12 +30,14 @@ Pass both to `Lifecycle` with the fixture, output root, family name, `TrainingCo
 ### Invariants shared by both paths
 
 - `Schedule` chooses anchors after warmup. For anchor *a*, the final eligible sample day is `prev_td(prev_td(a, 1), gap)`. Retries keep the same window and check actual availability at the new cutoff.
+- The lifecycle rejects feature groups and extra L1 sources that use a declared label or weight family or a family with `sample_day_training_only` grain. This check precedes partition reads.
+- Every eligible sample day *t* requires fresh, committed L1 receipts for `next_td(t, 1)`. On a partial run, the fit lane commits missing historical feature groups through the Engine before handing rows to the trainer.
 - Degraded feature days are explicitly excluded. Missing training inputs block the attempt. A later cutoff can complete it without backdating the model.
 - `CandidateStore` writes the model, then the effective pin. The final fit attempt commits visibility. A candidate alone cannot serve predictions. Replays validate the bound series policy and the frozen input versions.
 - `ModelBook` checks manifest metadata and reads only attempts, pins and model artifacts. `InferIsolation` checks feature order before prediction. Inference never opens training partitions, prepares statistics or calls fit.
 
 ## Checking the boundary
 
-Run `python -m pytest -q tests/test_architecture_layers.py tests/test_lifecycle.py` for the dependency rules and model example. The AST test visits every engine Python file, including package initializers, nested imports and type-only branches. It resolves relative imports and checks direct literal dynamic imports. Computed plugin names require separate review. New top-level modules need a layer assignment. New model and operator packages automatically receive sibling isolation.
+Run `python -m pytest -q tests/test_architecture_layers.py tests/test_lifecycle.py` for the dependency rules and model example. The AST test visits every engine Python file, including package initializers, nested imports and type-only branches. It checks literal calls to `import_module` and `__import__`, including import aliases, keyword arguments and explicit relative package anchors. Computed names and alias reassignment require separate review. New top-level modules need a layer assignment. New model and operator packages automatically receive sibling isolation.
 
 Run `python -m pytest -q` and `python -m quant_engine acceptance -c configs/acceptance/tiny.yaml` for integration. Acceptance writes local evidence and regenerates the report in its output directory. Use a clean disposable checkout to keep prior benchmark evidence intact.
