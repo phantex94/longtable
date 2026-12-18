@@ -15,6 +15,7 @@ from pathlib import Path
 from .api import AlphaSpec, Calendar, Catalog, Dag, Engine, OutputStore, Status
 from .barra.basis import Policy
 from .barra.operator import BarraRunner, barra_spec
+from .barra.pipeline import cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
 from .access import FamilyRegistry
 from .scale import FAMILIES, ScaleFixture
 
@@ -92,6 +93,10 @@ def daily_update(book: Book, store: Path, day: date) -> dict:
     out["stages"] = {"open": open_ms, **out["stages"]}
     out["wall_ms"] = (time.perf_counter() - t0) * 1e3
     out["basis_builds"] = runner.basis_builds
+    rss_peak = peak_rss_mb()
+    out["driver_peak_rss_mb"] = rss_peak
+    out["worker_peak_rss_mb"] = rss_peak
+    out["simultaneous_aggregate_rss_mb"] = current_rss_mb()
     return out
 
 
@@ -144,6 +149,8 @@ def _worker_task(book: Book, store: str, groups: tuple[str, ...], day: str) -> d
     out = run_groups(eng, groups, date.fromisoformat(day), read_mode=book.read_mode)
     out["stages"] = {"open": open_ms, **out["stages"]}
     out["task_ms"] = (time.perf_counter() - t0) * 1e3
+    out["worker_peak_rss_mb"] = peak_rss_mb()
+    out["worker_current_rss_mb"] = current_rss_mb()
     return out
 
 
@@ -159,17 +166,23 @@ def update_dask(client, book: Book, store: Path, day: date, *, chunks: int | Non
     futures = [client.submit(_worker_task, book, str(store), part, day.isoformat(), pure=False) for part in parts]
     results = client.gather(futures)
     wall = (time.perf_counter() - t0) * 1e3
+    driver_peak = peak_rss_mb()
+    sim_agg = cluster_aggregate_rss_mb(client)
     busy: dict[int, float] = {}
+    worker_peaks: dict[int, float] = {}
     stages: dict[str, float] = {}
     for r in results:
         busy[r["pid"]] = busy.get(r["pid"], 0.0) + r["task_ms"]
+        worker_peaks[r["pid"]] = max(worker_peaks.get(r["pid"], 0.0), r["worker_peak_rss_mb"])
         for k, v in r["stages"].items():
             stages[k] = stages.get(k, 0.0) + v
     statuses = {g: s for r in results for g, s in r["statuses"].items()}
     return {"wall_ms": wall, "tasks": len(parts), "workers_used": len(busy), "max_worker_busy_ms": max(busy.values()),
             "scheduling_ms": wall - max(busy.values()), "stages": stages, "statuses": statuses,
             "commits": sum(r["commits"] for r in results), "opens": _merge_opens(results),
-            "bytes_read": sum(r["bytes_read"] for r in results)}
+            "bytes_read": sum(r["bytes_read"] for r in results),
+            "driver_peak_rss_mb": driver_peak, "worker_peak_rss_mb": max(worker_peaks.values()),
+            "worker_peaks_sum_mb": sum(worker_peaks.values()), "simultaneous_aggregate_rss_mb": sim_agg}
 
 
 def _block_task(book: Book, store: str, days: list[str]) -> dict:
@@ -182,6 +195,7 @@ def _block_task(book: Book, store: str, days: list[str]) -> dict:
                          run_groups(eng, book.groups, date.fromisoformat(d), read_mode=book.read_mode)["statuses"].items()})
     return {"days": days, "elapsed_ms": (time.perf_counter() - t0) * 1e3 + open_ms,
             "stages": {"open": open_ms, **eng.watch.snapshot()}, "statuses": statuses, "pid": os.getpid(),
+            "worker_peak_rss_mb": peak_rss_mb(), "worker_current_rss_mb": current_rss_mb(),
             **_counts(eng, calls, logged, scanned)}
 
 
@@ -192,9 +206,19 @@ def backfill(book: Book, store: Path, days: list[date], *, client=None, shard_da
     t0 = time.perf_counter()
     if client is None:
         results = [_block_task(book, str(store), b) for b in blocks]
+        wall = (time.perf_counter() - t0) * 1e3
+        driver_peak = peak_rss_mb()
+        worker_peak = driver_peak
+        sim_agg = current_rss_mb()
     else:
         results = client.gather([client.submit(_block_task, book, str(store), b, pure=False) for b in blocks])
-    wall = (time.perf_counter() - t0) * 1e3
+        wall = (time.perf_counter() - t0) * 1e3
+        driver_peak = peak_rss_mb()
+        worker_peaks: dict[int, float] = {}
+        for r in results:
+            worker_peaks[r["pid"]] = max(worker_peaks.get(r["pid"], 0.0), r["worker_peak_rss_mb"])
+        worker_peak = max(worker_peaks.values())
+        sim_agg = cluster_aggregate_rss_mb(client)
     statuses = {k: v for r in results for k, v in r["statuses"].items()}
     stages: dict[str, float] = {}
     for r in results:
@@ -202,4 +226,5 @@ def backfill(book: Book, store: Path, days: list[date], *, client=None, shard_da
             stages[k] = stages.get(k, 0.0) + v
     counts = {s.value: sum(v == s.value for v in statuses.values()) for s in Status}
     return {"wall_ms": wall, "blocks": len(blocks), "stages": stages, "status_counts": counts,
-            "commits": sum(r["commits"] for r in results)}
+            "commits": sum(r["commits"] for r in results), "driver_peak_rss_mb": driver_peak,
+            "worker_peak_rss_mb": worker_peak, "simultaneous_aggregate_rss_mb": sim_agg}

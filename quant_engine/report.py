@@ -20,6 +20,7 @@ from .config import DEFAULT_MODE, ROOT
 
 PROFILES = ("tiny", "dev", "realistic")
 ORDER = {"FAIL": 0, "QUARANTINED": 1, "NOT_RUN": 2, "PASS": 3}
+CHAIN_NUMERIC_TOL = 1e-9   # Ridge infer tolerance (provisional O1)
 STAGE_TEXT = {
     "open": "engine open: registry, manifest parse, calendar, DAG",
     "prepare": "global day request (Engine.prepare_day): one fused scan and one axis for every L1 group of the day",
@@ -85,20 +86,26 @@ def _chain_rows(profile: str, s4: Path) -> list[dict]:
     ev = f"results/s4/{profile}/chain.json"
     if ch:
         par = list(ch["parity"].values()) + [ch["timing_parity"]]
+        sem_ok = bool(ch.get("parity_semantic_pass"))
+        num_ok = bool(par) and all(
+            p.get("max_abs_diff") is not None and p["max_abs_diff"] <= CHAIN_NUMERIC_TOL
+            and p.get("numeric_tolerance_pass", True) for p in par
+        )
+        bit_ok = bool(ch.get("parity_bitwise")) and sem_ok and num_ok
         items = [("T-08", ch["same_planner"]["pass"] and ch.get("ridge_unchanged", {"pass": True})["pass"],
                   "Barra L1 groups + Ridge L1->L2->L3 on one planner/store; parents same use_day; ridge outputs "
-                  "bitwise equal to a ridge-only run", "", ""),
-                 ("T-12", ch["parity_semantic_pass"], "full / incremental / sharded (base) and full / incremental "
-                  "(timing) on the combined chain", str(all(p["max_abs_diff"] == 0.0 for p in par)).lower(),
-                  str(ch["parity_bitwise"]).lower()),
+                  "bitwise equal to a ridge-only run", None, "", ""),
+                 ("T-12", sem_ok and num_ok, "full / incremental / sharded (base) and full / incremental "
+                  "(timing) on the combined chain", sem_ok, str(num_ok).lower(), str(bit_ok).lower()),
                  ("T-03", ch["faults"]["pass"] if ch["faults"]["pass"] is not None else "NOT_RUN", "timing scenario: each Barra group FRESH iff its latest alpha "
                   "partition is legal at the cutoff (manifest check independent of the planner); whole group "
                   f"degraded on {ch['faults'].get('degraded_days')} days, empty snapshot FRESH with 0 rows on "
-                  f"{ch['faults'].get('empty_fresh_days')} day(s)", "", "")]
-        for test_id, ok, note, numeric, bitwise in items:
+                  f"{ch['faults'].get('empty_fresh_days')} day(s)", None, "", "")]
+        for test_id, ok, note, sem_flag, numeric, bitwise in items:
             status = ok if ok == "NOT_RUN" else ("PASS" if ok else "FAIL")
+            sem_val = "" if ok == "NOT_RUN" else str(bool(ok if sem_flag is None else sem_flag)).lower()
             rows.append({"test_id": test_id, "variant": "chain", "actual_status": status,
-                         "semantic_pass": "" if ok == "NOT_RUN" else str(bool(ok)).lower(), "numeric_pass": numeric, "bitwise_pass": bitwise,
+                         "semantic_pass": sem_val, "numeric_pass": numeric, "bitwise_pass": bitwise,
                          "input_snapshot": snap, "evidence": ev, "notes": note})
     par = _json(s4 / "parity.json")
     modes = {k: v for k, v in par.items() if "semantic_exact" in v}
@@ -119,30 +126,84 @@ def _chain_rows(profile: str, s4: Path) -> list[dict]:
     return rows
 
 
-def correctness(results: Path) -> list[dict]:
+def _source_manifest_rev(folder: Path, case: str) -> str | None:
+    """Git revision recorded in a case evidence folder's manifest (None if absent or unrecorded)."""
+    names = ("acceptance_run.json", "bench_manifest.json", "chain.json") if case == "s4" else ("run_manifest.json", "bench_manifest.json")
+    for name in names:
+        man = _json(folder / name)
+        if man.get("git_revision"):
+            return str(man["git_revision"])
+    return None
+
+
+def _is_fresh_source(folder: Path, case: str, profile: str, active_sources: set[tuple[str, str]] | None,
+                     expected_revision: str | None) -> tuple[bool, str]:
+    """True when a case folder belongs to the current run or has a manifest matching `expected_revision`."""
+    if active_sources is not None:
+        if len(active_sources) == 0:
+            return False, "no acceptance steps executed in this run"
+        if (case, profile) in active_sources:
+            return True, "current_run"
+    rev = _source_manifest_rev(folder, case)
+    if rev is None:
+        return False, "missing manifest git_revision"
+    if expected_revision and rev != expected_revision:
+        return False, f"manifest revision {rev[:12]} != {expected_revision[:12]}"
+    return True, "revision_matched"
+
+
+def _collect_correctness(results: Path, *, active_sources: set[tuple[str, str]] | None = None,
+                         expected_revision: str | None = None) -> tuple[list[dict], list[dict]]:
+    """Split on-disk evidence into current-run/verified rows and excluded historical/stale summaries."""
     fields = ["profile", *_template("correctness_template.csv")]
-    rows = []
+    rows: list[dict] = []
+    historical: list[dict] = []
+
+    def add(folder: Path, case: str, profile: str, items: list[dict]) -> None:
+        if not items:
+            return
+        fresh_ok, reason = _is_fresh_source(folder, case, profile, active_sources, expected_revision)
+        if fresh_ok:
+            rows.extend(items)
+        else:
+            historical.append({"case": case, "profile": profile, "rows": len(items), "reason": reason,
+                               "manifest_revision": _source_manifest_rev(folder, case)})
+
     for case in ("core", "access"):
-        for row in _csv(results / case / "correctness.csv"):
-            rows.append({"profile": "tiny", **row})
+        folder = results / case
+        add(folder, case, "tiny", [{"profile": "tiny", **r} for r in _csv(folder / "correctness.csv")])
     for case in ("barra", "ridge", "multivalue"):
         for p in PROFILES:
-            for row in _csv(results / case / p / "correctness.csv"):
-                rows.append({"profile": p, **row})
+            folder = results / case / p
+            add(folder, case, p, [{"profile": p, **r} for r in _csv(folder / "correctness.csv")])
     for p in PROFILES:
-        for row in _chain_rows(p, results / "s4" / p):
-            rows.append({"profile": p, **row})
-        bm = _json(results / "barra" / p / "bench_manifest.json")
-        if bm and not (results / "barra" / p / "correctness.csv").is_file():
+        s4 = results / "s4" / p
+        add(s4, "s4", p, [{"profile": p, **r} for r in _chain_rows(p, s4)])
+        folder = results / "barra" / p
+        bm = _json(folder / "bench_manifest.json")
+        if bm and not (folder / "correctness.csv").is_file():
             ok = bm.get("numeric_tolerance_pass")
-            rows.append({"profile": p, "test_id": "B01", "variant": "scale_evidence",
-                         "actual_status": "PASS" if ok else "FAIL", "numeric_pass": str(bool(ok)).lower(),
-                         "relative_weighted_err": f"{bm['max_weighted_err_q_svd']:.3e}",
-                         "relative_raw_err": f"{bm['max_raw_err_q_svd']:.3e}",
-                         "evidence": f"results/barra/{p}/errors_summary.csv ; bench_manifest.json",
-                         "notes": f"evidence run only (no B test suite at this scale): "
-                                  f"{bm['columns_published']} published columns vs stored-Q_I SVD and raw WLS"})
-    return [{f: r.get(f, "") for f in fields} for r in rows]
+            add(folder, "barra", p, [{"profile": p, "test_id": "B01", "variant": "scale_evidence",
+                                      "actual_status": "PASS" if ok else "FAIL", "numeric_pass": str(bool(ok)).lower(),
+                                      "relative_weighted_err": f"{bm['max_weighted_err_q_svd']:.3e}",
+                                      "relative_raw_err": f"{bm['max_raw_err_q_svd']:.3e}",
+                                      "evidence": f"results/barra/{p}/errors_summary.csv ; bench_manifest.json",
+                                      "notes": f"evidence run only (no B test suite at this scale): "
+                                               f"{bm['columns_published']} published columns vs stored-Q_I SVD and raw WLS"}])
+    return [{f: r.get(f, "") for f in fields} for r in rows], historical
+
+
+def correctness(results: Path, *, active_sources: set[tuple[str, str]] | None = None,
+                expected_revision: str | None = None) -> list[dict]:
+    rows, _ = _collect_correctness(results, active_sources=active_sources, expected_revision=expected_revision)
+    return rows
+
+
+def _effective_status(row: dict) -> str:
+    """A numeric tolerance miss forces FAIL even if semantic/pytest status said PASS."""
+    if row.get("numeric_pass") == "false":
+        return "FAIL"
+    return row["actual_status"]
 
 
 def mandatory_status(rows: list[dict]) -> list[dict]:
@@ -150,7 +211,7 @@ def mandatory_status(rows: list[dict]) -> list[dict]:
     out = []
     for item in _matrix():
         found = [r for r in rows if r["test_id"] == item["id"]]
-        status = min((r["actual_status"] for r in found), key=lambda s: ORDER.get(s, 0)) if found else "NOT_RUN"
+        status = min((_effective_status(r) for r in found), key=lambda s: ORDER.get(s, 0)) if found else "NOT_RUN"
         out.append({"id": item["id"], "case": item["case"], "status": status, "rows": len(found),
                     "profiles": sorted({r["profile"] for r in found}),
                     "variants": sorted({r["variant"] for r in found})})
@@ -193,12 +254,14 @@ def timings(results: Path) -> list[dict]:
                 "bytes_method": "bytes read through the access layer's counting file object (projected column "
                                 "chunks; OS page cache not separated); summed over workers for Dask rows"
                                 if r.get("bytes_read") not in ("", None) else "not returned by this mode",
-                "peak_rss_per_worker_mb": r["peak_rss_mb"],
+                "peak_rss_per_worker_mb": r.get("worker_peak_rss_mb") or r.get("child_peak_rss_mb") or r.get("peak_rss_mb", ""),
+                "peak_rss_aggregate_mb": r.get("aggregate_rss_mb", ""),
                 "fallback_count": r["not_fresh"], "output_ref": "work_dir copy (deleted)",
                 "snapshot_id": f"scale fixture {r['layout']} history {r['history_days']}",
                 "notes": f"groups={r['groups']} layout={r['layout']} history_days={r['history_days']} "
                          f"tasks={r['tasks']} read_mode={r['read_mode']} scheduling_ms={r['scheduling_ms']} "
-                         f"stages={json.dumps(stages)}",
+                         f"driver_peak_rss_mb={r.get('driver_peak_rss_mb', '')} "
+                         f"child_peak_rss_mb={r.get('child_peak_rss_mb', '')} stages={json.dumps(stages)}",
                 "source": f"results/s4/{p}/daily_latency.csv"})
         for r in _csv(results / "s4" / p / "backfill_scaling.csv"):
             rows.append({"case": "engine_backfill", "path": f"backfill_{r['mode']}", "profile": p,
@@ -206,10 +269,14 @@ def timings(results: Path) -> list[dict]:
                          "n": shape.get("n", ""), "r_or_k": shape.get("p", ""), "mode": r["mode"],
                          "workers": r["workers"], "threads_per_worker": shape.get("threads", ""),
                          "shard_days": r["shard_days"], "dates": r["days"], "elapsed_ms": r["wall_ms"],
-                         "cold_warm": "cold_store_os_cache_warm", "fallback_count": r["not_fresh"],
+                         "cold_warm": "cold_store_os_cache_warm",
+                         "peak_rss_per_worker_mb": r.get("worker_peak_rss_mb", ""),
+                         "peak_rss_aggregate_mb": r.get("aggregate_rss_mb", ""),
+                         "fallback_count": r["not_fresh"],
                          "parity_pass": r["parity_semantic"], "snapshot_id": f"scale fixture {r['layout']}",
                          "notes": f"groups={r['groups']} group_days={r['group_days']} cluster_start_ms="
-                                  f"{r['cluster_start_ms']} bitwise={r['parity_bitwise']}",
+                                  f"{r['cluster_start_ms']} driver_peak_rss_mb={r.get('driver_peak_rss_mb', '')} "
+                                  f"bitwise={r['parity_bitwise']}",
                          "source": f"results/s4/{p}/backfill_scaling.csv"})
     for p in PROFILES:
         for r in _csv(results / "multivalue" / p / "daily_latency.csv"):
@@ -228,16 +295,23 @@ def timings(results: Path) -> list[dict]:
                          "source": f"results/multivalue/{p}/daily_latency.csv"})
     for p in PROFILES:
         for r in _csv(results / "ridge_sweep" / p / "sweep_runs.csv"):
+            is_proc = r["scheduler"] == "processes"
+            worker_rss = r.get("peak_rss_children_mb", "") if is_proc else r.get("peak_rss_mb", "")
+            agg_rss = "" if is_proc else r.get("peak_rss_mb", "")
+            sem_s, num_s = r.get("parity_semantic", ""), r.get("parity_numeric", "")
+            par_pass = "" if sem_s == "" else str(sem_s == "True" and num_s in ("", "True")).lower()
             rows.append({"case": "ridge_k_sweep", "path": f"sweep_{r['scheduler']}", "profile": p, "scenario": "base",
                          "repeat": r["repeat"], "n": r["n"], "r_or_k": r["k"], "mode": r["scheduler"],
                          "workers": r["workers"], "threads_per_worker": r["polars_threads"],
                          "shard_days": r["shard_days"], "dates": r["days"], "elapsed_ms": r["wall_ms"],
                          "scan_ms": r["l1_ms"], "gram_ms": r["prepare_ms"], "solve_ms": r["fit_ms"],
                          "infer_ms": r["infer_ms"], "cold_warm": "cold_store_os_cache_warm",
-                         "peak_rss_per_worker_mb": r["peak_rss_mb"], "parity_pass": r["parity_semantic"],
+                         "peak_rss_per_worker_mb": worker_rss, "peak_rss_aggregate_mb": agg_rss,
+                         "parity_pass": par_pass,
                          "notes": f"lanes: l1 {r['l1_ms']} plan {r['plan_ms']} prepare {r['prepare_ms']} fit {r['fit_ms']} "
                                   f"infer {r['infer_ms']} ms; fits {r['fits']}; statuses {r['statuses']}; blas {r['blas']}; "
-                                  f"children peak RSS {r['peak_rss_children_mb']} MB; bitwise {r['parity_bitwise']}",
+                                  f"driver_peak_rss_mb={r['peak_rss_mb']}; children_peak_rss_mb={r['peak_rss_children_mb']}; "
+                                  f"numeric={num_s}; bitwise={r['parity_bitwise']}",
                          "source": f"results/ridge_sweep/{p}/sweep_runs.csv"})
     return [{f: r.get(f, "") for f in fields} for r in rows]
 
@@ -687,12 +761,15 @@ def write_report(results: Path, rows: list[dict], status: list[dict], man: dict)
     return "".join(text)
 
 
-def write_deliverables(results: Path) -> dict:
+def write_deliverables(results: Path, *, active_sources: set[tuple[str, str]] | None = None,
+                       expected_revision: str | None = None) -> dict:
     results = Path(results)
-    rows = correctness(results)
+    results.mkdir(parents=True, exist_ok=True)
+    rows, historical = _collect_correctness(results, active_sources=active_sources,
+                                            expected_revision=expected_revision)
     status = mandatory_status(rows)
     with (results / "correctness.csv").open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]) if rows else ["empty"])
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]) if rows else ["profile", *_template("correctness_template.csv")])
         writer.writeheader()
         writer.writerows(rows)
     trows = timings(results)
@@ -702,8 +779,9 @@ def write_deliverables(results: Path) -> dict:
         writer.writerows(trows)
     man = manifest(results, rows, status)
     man["mandatory_status"] = status
+    man["historical_sources"] = historical
     (results / "run_manifest.json").write_text(json.dumps(man, indent=2, default=str))
     (results / "REPORT.md").write_text(write_report(results, rows, status, man))
-    return {"correctness_rows": len(rows), "timing_rows": len(trows),
-            "all_mandatory_pass": all(s["status"] == "PASS" for s in status),
+    return {"correctness_rows": len(rows), "timing_rows": len(trows), "historical_sources": historical,
+            "all_mandatory_pass": bool(status) and all(s["status"] == "PASS" for s in status),
             "mandatory": {s["id"]: s["status"] for s in status}}

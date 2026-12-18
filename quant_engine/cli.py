@@ -15,6 +15,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .config import ROOT, ConfigError, load, read_yaml
+from .owned import NotOwned
 
 COMMANDS = {
     "mock": "generate mock fixtures (mock/generate.py) listed in a mock config",
@@ -99,6 +100,8 @@ def configure(args) -> tuple[object, Path]:
         return cfg, cfg.work_dir / "runs"
     case = {"daily": "pipeline", "backfill": "pipeline"}.get(args.command, args.command)
     cfg = load(args.config, case)
+    if case == "acceptance" and cfg.results.resolve() != (ROOT / "results").resolve():
+        return cfg, cfg.results / "runs"
     folder = {"mock": ROOT / "data" / "runs", "pipeline": getattr(cfg, "work_dir", None),
               "sweep": getattr(cfg, "work_dir", None),
               "benchmark": getattr(cfg, "work_dir", None), "acceptance": ROOT / "data" / "runs"}[case]
@@ -113,8 +116,15 @@ def execute(args, cfg) -> dict:
         from .barra import pipeline
         if args.action == "evaluate":
             summary = pipeline.run_barra(cfg)
-            return {k: summary[k] for k in ("profile", "columns_published", "numeric_tolerance_pass",
-                                            "route_totals")}
+            parity = summary.get("parity", {})
+            modes = {k: v for k, v in parity.items() if "semantic_exact" in v}
+            parity_ok = bool(modes) and all(
+                v["semantic_exact"] and v["mask_exact"] and v["receipts"] > 0
+                and (k.startswith("sequential") or v["max_abs_diff"] <= 1e-12)
+                for k, v in modes.items()
+            )
+            return {**{k: summary[k] for k in ("profile", "columns_published", "numeric_tolerance_pass",
+                                               "route_totals")}, "parity_ok": parity_ok}
         return pipeline.residualize(cfg) if args.action == "residualize" else pipeline.dump(cfg)
     if args.command == "ridge":
         from .ridge.lab import lab_from_config, run_fits, run_infer, run_l1, run_pipeline
@@ -168,6 +178,20 @@ def record(folder: Path, args, argv: list[str], summary: dict, started: datetime
     return path
 
 
+def _succeeded(command: str, action: str | None, summary: dict) -> bool:
+    """True unless the command summary reports a failed acceptance, parity, numeric, or grid check."""
+    for key in ("all_pass", "parity_ok", "parity_all", "parity_numeric_all", "numeric_tolerance_pass", "passed", "ok"):
+        if summary.get(key) is False:
+            return False
+    if command == "access" and action == "grid":
+        counts = summary.get("rows_by_status") or {}
+        if counts.get("FAILED", 0) or counts.get("TIMEOUT", 0):
+            return False
+        if summary.get("cells_measured", 0) <= 0 or summary.get("outputs_equal_all_measured") is False:
+            return False
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     args = parser().parse_args(argv)
@@ -186,10 +210,13 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(json.dumps({"refusal": "invalid_request", "error": str(exc)}), file=sys.stderr)
         return 2
+    except NotOwned as exc:
+        print(json.dumps({"refusal": "not_owned", "error": str(exc)}), file=sys.stderr)
+        return 2
     summary = summary if isinstance(summary, dict) else {"result": summary}
     path = record(folder, args, argv, summary, started)
     print(json.dumps({**summary, "run_record": str(path)}, indent=2, default=str))
-    return 1 if summary.get("all_pass") is False else 0
+    return 0 if _succeeded(args.command, getattr(args, "action", None), summary) else 1
 
 
 if __name__ == "__main__":

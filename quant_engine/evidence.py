@@ -19,6 +19,7 @@ from . import chain
 
 DATA_GAPS = {"missing_partition", "not_committed", "not_available_at_cutoff", "corrupt_partition",
              "history_window_incomplete", "parent_degraded", "model_not_ready"}
+CHAIN_NUMERIC_TOL = 1e-9   # Ridge infer tolerance (provisional O1); Barra + Ridge share one store
 
 
 def _run(cfg: PipelineConfig, mode: str, label: str) -> tuple[PipelineConfig, float]:
@@ -99,7 +100,8 @@ def chain_evidence(cfg: PipelineConfig, out: Path) -> dict:
     """Base fixture: full / incremental / sharded parity + same planner + ridge unchanged; timing: faults."""
     out.mkdir(parents=True, exist_ok=True)
     chain.build_fixture(cfg)
-    result = {"config": cfg.source, "fixture": chain.fixture_name(cfg), "timings_ms": {}}
+    from .acceptance import _git_revision
+    result = {"config": cfg.source, "git_revision": _git_revision(), "fixture": chain.fixture_name(cfg), "timings_ms": {}}
     runs = {}
     for mode in ("full", "incremental", "sharded"):
         runs[mode], result["timings_ms"][mode] = _run(cfg, mode, f"base-{mode}")
@@ -124,6 +126,10 @@ def chain_evidence(cfg: PipelineConfig, out: Path) -> dict:
     result["faults"] = fault_statuses(t_full) if cfg.barra is not None else {"pass": None}
     modes = list(result["parity"].values()) + [result["timing_parity"]]
     result["parity_semantic_pass"] = all(m["semantic_exact"] and m["mask_exact"] and m["receipts"] > 0 for m in modes)
-    result["parity_bitwise"] = all(m["bitwise_equal"] for m in modes)
+    result["parity_numeric_pass"] = all(
+        m.get("max_abs_diff") is not None and m["max_abs_diff"] <= CHAIN_NUMERIC_TOL for m in modes
+    )
+    result["parity_bitwise"] = all(m["bitwise_equal"] for m in modes) and result["parity_numeric_pass"]
+    result["numeric_tol"] = CHAIN_NUMERIC_TOL
     (out / "chain.json").write_text(json.dumps(result, indent=2, default=str))
     return result

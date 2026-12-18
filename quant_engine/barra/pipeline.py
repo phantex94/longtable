@@ -59,6 +59,24 @@ def peak_rss_mb() -> float:
     return raw / 2**20 if sys.platform == "darwin" else raw / 2**10
 
 
+def children_peak_rss_mb() -> float:
+    """Peak resident set of the largest terminated child process (ru_maxrss)."""
+    raw = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    return raw / 2**20 if sys.platform == "darwin" else raw / 2**10
+
+
+def current_rss_mb() -> float:
+    """Live resident set of this process right now (MB)."""
+    import psutil
+    return psutil.Process().memory_info().rss / 2**20
+
+
+def cluster_aggregate_rss_mb(client) -> float:
+    """Simultaneous live resident set of driver + every active Dask worker process (MB)."""
+    workers = client.run(current_rss_mb)
+    return current_rss_mb() + sum(float(v) for v in workers.values())
+
+
 def use_days(fixture: Path) -> list[date]:
     return [date.fromisoformat(d) for d in json.loads((fixture / "calendar.json").read_text())["output_use_days"]]
 
@@ -158,7 +176,8 @@ def run_block(fixture_root: str, store: str, days: list[str], path: str, policy:
     return {"days": days, "statuses": {d: r.status.value for d, r in res.receipts.items()},
             "elapsed_ms": res.elapsed_ms, "stage_ms": res.stage_ms, "kernel_runs": res.kernel_runs,
             "reads": res.reads, "logical_bytes": res.logical_bytes, "peak_rss_mb": res.peak_rss_mb,
-            "basis_builds": res.basis_builds, "counts": counts, "pid": os.getpid()}
+            "current_rss_mb": current_rss_mb(), "basis_builds": res.basis_builds, "counts": counts,
+            "pid": os.getpid()}
 
 
 def blas_env(threads: int) -> dict:
@@ -182,7 +201,13 @@ def run_dask(client, fixture_root: Path, store: Path, *, shard_days: int, policy
     futures = [client.submit(run_block, str(fixture_root), str(store), b, path, asdict(policy), shape, pure=False)
                for b in blocks]
     out = client.gather(futures)
-    return (time.perf_counter() - t0) * 1e3, out
+    wall = (time.perf_counter() - t0) * 1e3
+    driver_peak = peak_rss_mb()
+    sim_agg = cluster_aggregate_rss_mb(client)
+    for b in out:
+        b["driver_peak_rss_mb"] = driver_peak
+        b["simultaneous_aggregate_rss_mb"] = sim_agg
+    return wall, out
 
 
 def compare_stores(a: Path, b: Path, *, across_paths: bool = False) -> dict:
@@ -283,10 +308,19 @@ def _timing_row(config: BarraConfig, *, path, mode, repeat, workers, shard_days,
         for b in blocks:
             rss[b["pid"]] = max(rss.get(b["pid"], 0.0), b["peak_rss_mb"])
         statuses = {d: s for b in blocks for d, s in b["statuses"].items()}
+        sim_agg = blocks[0].get("simultaneous_aggregate_rss_mb") if blocks else None
+        driver_peak = blocks[0].get("driver_peak_rss_mb") if blocks else None
+        agg_mb = sim_agg if sim_agg is not None else sum(rss.values())
         _fill(row, st, counts, sum(b["reads"] for b in blocks), sum(b["logical_bytes"] for b in blocks),
-              max(rss.values()), sum(rss.values()), statuses)
+              max(rss.values()), agg_mb, statuses)
+        rss_note = f"; worker_peaks_sum_mb={sum(rss.values()):.1f}"
+        if driver_peak is not None:
+            rss_note += f"; driver_peak_rss_mb={driver_peak:.1f}"
+        if sim_agg is not None:
+            rss_note += f"; simultaneous_aggregate_rss_mb={sim_agg:.1f}"
         row["notes"] = (f"{len(blocks)} blocks; kernel runs {sum(b['kernel_runs'] for b in blocks)} "
-                        f"(fallback predecessors recomputed in-block are counted); stage ms summed over workers")
+                        f"(fallback predecessors recomputed in-block are counted); stage ms summed over workers"
+                        + rss_note)
     if parity is not None:
         row["parity_pass"] = str(parity["semantic_exact"] and parity["mask_exact"]).lower()
         row["notes"] = (row["notes"] + f"; bitwise_equal={parity['bitwise_equal']}; "

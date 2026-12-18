@@ -13,6 +13,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..owned import fresh, mark
 from .config import ROOT, ConfigError, load_config
 from .pipeline import environment, run_barra
 
@@ -51,22 +52,27 @@ def correctness_rows(outcomes: list[dict], summary: dict, errors: list[dict], pr
                        input_snapshot=f"mock/generate.py barra {profile}, seed 261217", evidence=o["nodeid"],
                        notes=o["notes"] or item["assertion"])
             if o["variant"] == "core" and item["id"] in ("B01", "B03", "B04", "B05", "B06", "B07"):
-                row.update(numeric_pass=str(passed and summary["numeric_tolerance_pass"]).lower(),
+                num_ok = passed and summary["numeric_tolerance_pass"]
+                row.update(numeric_pass=str(num_ok).lower(),
                            relative_weighted_err=_max(published, "weighted_err_q_svd"),
                            relative_raw_err=_max(published, "raw_err_q_svd"),
                            rank_agreement=f"disagreements={summary.get('rank_disagreements_raw_vs_q')}",
                            evidence=row["evidence"] + f" ; results/barra/{profile}/errors_summary.csv")
+                if not num_ok:
+                    row["actual_status"] = "FAIL"
             if item["id"] in ("B02", "B10"):
                 row["evidence"] += f" ; results/barra/{profile}/routes.csv"
             if item["id"] == "B11" and o["variant"] == "core":
                 modes = {k: v for k, v in parity.items() if "semantic_exact" in v and not k.startswith("sequential")}
-                row.update(numeric_pass=str(bool(modes) and all(v["semantic_exact"] and v["mask_exact"] and
-                                                               v["max_abs_diff"] <= 1e-12
-                                                               for v in modes.values())).lower(),
-                           bitwise_pass=str(all(v["bitwise_equal"] for v in modes.values())).lower(),
+                num_ok = bool(modes) and all(v["semantic_exact"] and v["mask_exact"] and v["max_abs_diff"] <= 1e-12
+                                             for v in modes.values())
+                row.update(numeric_pass=str(num_ok).lower(),
+                           bitwise_pass=str(bool(modes) and all(v["bitwise_equal"] for v in modes.values())).lower(),
                            evidence=row["evidence"] + f" ; results/barra/{profile}/parity.json",
                            notes="bitwise measured on this backend; not a strict production approval (O2)"
                            + (f"; skipped: {summary['dask_configs_skipped']}" if summary["dask_configs_skipped"] else ""))
+                if not num_ok:
+                    row["actual_status"] = "FAIL"
             rows.append(row)
     return rows
 
@@ -89,9 +95,12 @@ def main_barra(profile: str, config_path: Path | None, out: Path | None = None) 
         out = Path(out).resolve()
         config = replace(config, out_dir=out, work_dir=out / "work")
     out = config.out_dir
+    out.mkdir(parents=True, exist_ok=True)
     scratch = out / "scratch"
     scratch.mkdir(parents=True, exist_ok=True)
-    outcomes_path = scratch / "outcomes.json"
+    mark(scratch)
+    run_dir = fresh(scratch / "run")
+    outcomes_path = run_dir / "outcomes.json"
     started = datetime.now(timezone.utc)
     command = [sys.executable, "-m", "pytest", *TEST_FILES, "-v", "-p", "no:cacheprovider"]
     env = {**os.environ, "QE_BARRA_PROFILE": profile, "QE_EVIDENCE_DIR": str(out),
@@ -110,8 +119,8 @@ def main_barra(profile: str, config_path: Path | None, out: Path | None = None) 
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    all_pass = (bool(rows) and all(r["actual_status"] == "PASS" for r in rows) and done.returncode == 0
-                and summary["numeric_tolerance_pass"])
+    all_pass = (bool(rows) and all(r["actual_status"] == "PASS" and r["numeric_pass"] != "false" for r in rows)
+                and done.returncode == 0 and summary["numeric_tolerance_pass"])
     manifest = json.loads((ROOT / "acceptance" / "run_manifest_template.json").read_text())
     parity = summary["parity"]
     modes = {k: v for k, v in parity.items() if "semantic_exact" in v and not k.startswith("sequential")}

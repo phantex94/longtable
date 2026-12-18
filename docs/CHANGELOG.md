@@ -57,3 +57,7 @@ Edits here never change the business contract, acceptance thresholds or referenc
   configs/barra/realistic.yaml gets `days: 300` (frank's brief) and `reference_every`; configs/ridge/realistic.yaml
   `reference_sample`. Reason: frank's acceptance check of 2026-12-18 (K sweep, B / R items at large scale, `--out`).
   No contract, threshold or reference change.
+- README.md, quant_engine/README.md: ownership guard (`.quant_engine_owned`), matrix-derived mandatory counts (removed
+  hardcoded "40"), separate research tolerance (`parity_ok`) vs strict same-path bitwise (`bitwise_ok`) release gates,
+  CLI exit-code normalization, rebased `--out` / `results:` paths and fresh evidence isolation. Reason: LTQE-7 final
+  review findings #1, #16-#19, #21, #23. No business contract, threshold or reference change.

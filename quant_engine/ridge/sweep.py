@@ -24,9 +24,10 @@ from ..config import ROOT
 from ..barra.pipeline import blas_env, compare_stores, environment
 
 LANES = ("l1", "plan", "prepare", "fit", "infer")
+SWEEP_NUMERIC_TOL = 1e-9   # Ridge infer tolerance (provisional O1, matching R11)
 ROW_FIELDS = ("k", "n", "days", "scheduler", "workers", "shard_days", "repeat", "wall_ms",
               *(f"{x}_ms" for x in LANES), "fits", "statuses", "polars_threads", "blas", "peak_rss_mb",
-              "peak_rss_children_mb", "parity_semantic", "parity_bitwise", "max_abs_diff")
+              "peak_rss_children_mb", "parity_semantic", "parity_numeric", "parity_bitwise", "max_abs_diff")
 
 
 def cells(cfg) -> list[tuple[str, int, int]]:
@@ -105,7 +106,12 @@ def summarize(rows: list[dict]) -> list[dict]:
                  "wall_ms_p95": round(float(np.percentile(wall, 95)), 1)}
         for lane in LANES:
             entry[f"{lane}_ms_p50"] = round(float(np.median([float(r[f"{lane}_ms"]) for r in rs])), 1)
-        entry["parity"] = all(r["parity_semantic"] in (True, "True", "") for r in rs)
+        sem_ok = all(r["parity_semantic"] in (True, "True", "") for r in rs)
+        num_ok = all(r.get("parity_numeric", True) in (True, "True", "") for r in rs)
+        bit_ok = all(r["parity_bitwise"] in (True, "True", "") for r in rs)
+        entry["parity"] = sem_ok and num_ok
+        entry["parity_numeric"] = num_ok
+        entry["parity_bitwise"] = bit_ok
         out.append(entry)
     return out
 
@@ -157,8 +163,12 @@ def run_sweep(cfg) -> dict:
                         reference = out
                     elif reference is not None:
                         par = compare_stores(out / "alpha", reference / "alpha")
-                        row.update(parity_semantic=par["semantic_exact"] and par["mask_exact"] and par["receipts"] > 0,
-                                   parity_bitwise=par["bitwise_equal"], max_abs_diff=par["max_abs_diff"])
+                        sem_ok = bool(par["semantic_exact"] and par["mask_exact"] and par["receipts"] > 0)
+                        num_ok = bool(sem_ok and par["max_abs_diff"] is not None
+                                      and par["max_abs_diff"] <= SWEEP_NUMERIC_TOL)
+                        row.update(parity_semantic=sem_ok, parity_numeric=num_ok,
+                                   parity_bitwise=bool(par["bitwise_equal"] and num_ok),
+                                   max_abs_diff=par["max_abs_diff"])
                 rows.append(row)
                 if out != reference:
                     shutil.rmtree(out, ignore_errors=True)
@@ -170,18 +180,25 @@ def run_sweep(cfg) -> dict:
     _write(out / "sweep_runs.csv", rows, ROW_FIELDS)
     _write(out / "sweep_summary.csv", summary, list(summary[0]) if summary else ["empty"])
     cross = crossover(summary)
-    manifest = {"config": cfg.source, "config_text": cfg.text, "started": started.isoformat(),
+    from ..acceptance import _git_revision
+    parity_semantic_all = all(r["parity_semantic"] in (True, "") for r in rows)
+    parity_numeric_all = all(r["parity_numeric"] in (True, "") for r in rows)
+    parity_all = parity_semantic_all and parity_numeric_all
+    bitwise_all = all(r["parity_bitwise"] in (True, "") for r in rows)
+    manifest = {"config": cfg.source, "config_text": cfg.text, "git_revision": _git_revision(),
+                "started": started.isoformat(),
                 "finished": datetime.now(timezone.utc).isoformat(), "environment": environment(),
-                "threads_per_process": cfg.threads, "crossover": cross,
-                "parity_all": all(r["parity_semantic"] in (True, "") for r in rows),
-                "bitwise_all": all(r["parity_bitwise"] in (True, "") for r in rows),
+                "threads_per_process": cfg.threads, "numeric_tol": SWEEP_NUMERIC_TOL, "crossover": cross,
+                "parity_semantic_all": parity_semantic_all, "parity_numeric_all": parity_numeric_all,
+                "parity_all": parity_all, "bitwise_all": bitwise_all,
                 "skipped": [f"workers {w} > cpu_count {os.cpu_count()}" for w in cfg.workers
                             if w > (os.cpu_count() or 1)],
                 "notes": "Dask threads share one process: Polars pool pinned to the configured threads for the whole "
                          "process; Dask processes pin each worker. Fits run serially in every arm (date order)."}
     (out / "sweep_manifest.json").write_text(json.dumps(manifest, indent=2, default=str))
     return {"command": "sweep", "out_dir": str(out), "runs": len(rows), "crossover": cross,
-            "parity_all": manifest["parity_all"]}
+            "parity_semantic_all": parity_semantic_all, "parity_numeric_all": parity_numeric_all,
+            "parity_all": parity_all, "bitwise_all": bitwise_all}
 
 
 def _write(path: Path, rows: list[dict], fields) -> None:

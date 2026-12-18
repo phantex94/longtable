@@ -17,8 +17,11 @@ import platform
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .owned import fresh, mark
 
 ROOT = Path(__file__).resolve().parents[1]
 CASE = "Temporal"
@@ -76,8 +79,11 @@ def _correctness(outcomes: list[dict], parity: dict, snapshot: str) -> list[dict
                        notes=f"owner {owner}" if owner else (o["notes"] or item["assertion"]))
             if o["test_id"] == "T-12" and parity:
                 modes = {k: v for k, v in parity.items() if isinstance(v, dict)}
-                row["numeric_pass"] = str(all(v["numeric_tolerance_pass"] for v in modes.values())).lower()
-                row["bitwise_pass"] = str(all(v["bitwise_equal"] for v in modes.values())).lower()
+                num_ok = bool(modes) and all(v["numeric_tolerance_pass"] for v in modes.values())
+                row["numeric_pass"] = str(num_ok).lower()
+                row["bitwise_pass"] = str(bool(modes) and all(v["bitwise_equal"] for v in modes.values())).lower()
+                if not num_ok:
+                    row["actual_status"] = "FAIL"
                 row["evidence"] += " ; results/core/parity.json"
                 row["notes"] = "bitwise on toy operator path only, not a strict production approval (O2)"
             if o["test_id"] == "T-01":
@@ -126,24 +132,34 @@ def main(argv: list[str] | None = None) -> int:
         return main_barra(args.profile, args.config, args.out)
     if args.case == "ridge":
         from .ridge.acceptance import main as ridge_main
-        return ridge_main(args.profile, args.out, timings=not args.no_timings)
+        return ridge_main(args.profile, args.out, timings=not args.no_timings, config_path=args.config)
     args.out = args.out or ROOT / "results" / "core"
     if args.profile not in SUPPORTED_PROFILES:
         print(json.dumps({"refusal": "profile_not_implemented", "profile": args.profile,
                           "supported": SUPPORTED_PROFILES}), file=sys.stderr)
         return 2
     out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    mark(out)
     scratch = out / "scratch"
     scratch.mkdir(parents=True, exist_ok=True)
-    outcomes_path = scratch / "outcomes.json"
+    mark(scratch)
+    run_dir = fresh(scratch / "run")
+    outcomes_path = run_dir / "outcomes.json"
     command = [sys.executable, "-m", "pytest", "tests", "checks", "-v", "-p", "no:cacheprovider"]
-    env = {**os.environ, "QE_EVIDENCE_DIR": str(out), "QE_ACCEPTANCE_OUT": str(outcomes_path)}
+    env = {**os.environ, "QE_EVIDENCE_DIR": str(run_dir), "QE_ACCEPTANCE_OUT": str(outcomes_path)}
     started = datetime.now(timezone.utc)
     done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
     log = (done.stdout + done.stderr).replace(sys.executable, "<python>").replace(str(ROOT), "<repo>")
     (out / "test_log.txt").write_text(log)
+    for name in ("parity.json", "source_plan_sample.json", "fallback_receipt_sample.json"):
+        src, dst = run_dir / name, out / name
+        if src.is_file():
+            shutil.copy2(src, dst)
+        elif dst.is_file():
+            dst.unlink()
     outcomes = json.loads(outcomes_path.read_text()) if outcomes_path.exists() else []
-    parity_path = out / "parity.json"
+    parity_path = run_dir / "parity.json"
     parity = json.loads(parity_path.read_text()) if parity_path.exists() else {}
     snapshot = "mock/generate.py tiny base+timing+invalid, seeds barra 261217 ridge 261218"
     rows = _correctness(outcomes, parity, snapshot)
@@ -152,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         writer.writeheader()
         writer.writerows(rows)
     core = [r for r in rows if f"{r['test_id']}:{r['variant']}" not in DEFERRED]
-    all_pass = bool(core) and all(r["actual_status"] == "PASS" for r in core)
+    all_pass = bool(core) and all(r["actual_status"] == "PASS" and r["numeric_pass"] != "false" for r in core)
     manifest = json.loads((ROOT / "acceptance" / "run_manifest_template.json").read_text())
     lab = json.loads((ROOT / "config" / "lab.json").read_text())
     modes = {k: v for k, v in parity.items() if isinstance(v, dict)}
@@ -181,7 +197,11 @@ def run_acceptance(cfg) -> dict:
     """Every case of one acceptance config, then results/ (correctness, timings, run manifest, REPORT.md)."""
     from .report import write_deliverables
     started = datetime.now(timezone.utc)
+    git_rev = _git_revision()
+    results = Path(cfg.results).resolve()
+    custom_root = results != (ROOT / "results").resolve()
     steps: list[dict] = []
+    active_sources: set[tuple[str, str]] = set()
 
     def step(name, fn, *a):
         t0 = datetime.now(timezone.utc)
@@ -189,44 +209,70 @@ def run_acceptance(cfg) -> dict:
         steps.append({"step": name, "exit_code": code, "started": t0.isoformat(),
                       "finished": datetime.now(timezone.utc).isoformat()})
     if cfg.core:
-        step("core T-01..T-14 (tiny fixtures)", main, ["--case", "core", "--profile", "tiny"])
+        step("core T-01..T-14 (tiny fixtures)", main,
+             ["--case", "core", "--profile", "tiny", "--out", str(results / "core")])
+        active_sources.add(("core", "tiny"))
     if cfg.barra is not None:
         from .barra.acceptance import main_barra
-        step(f"barra {cfg.profile}", main_barra, cfg.profile, cfg.barra)
+        barra_out = (results / "barra" / cfg.profile) if custom_root else None
+        step(f"barra {cfg.profile}", main_barra, cfg.profile, cfg.barra, barra_out)
+        active_sources.add(("barra", cfg.profile))
     if cfg.ridge is not None:
         from .ridge.acceptance import main as ridge_main
-        step(f"ridge {cfg.profile}", lambda: ridge_main(cfg.profile, None, timings=cfg.ridge_timings))
+        ridge_out = results / "ridge" / cfg.profile
+        step(f"ridge {cfg.profile}", lambda: ridge_main(cfg.profile, ridge_out, timings=cfg.ridge_timings,
+                                                        config_path=cfg.ridge))
+        active_sources.add(("ridge", cfg.profile))
     if cfg.access:
         from .access.acceptance import main as access_main
-        step(f"access {cfg.profile}", lambda: access_main(cfg.profile, None, timings=cfg.access_timings,
+        step(f"access {cfg.profile}", lambda: access_main(cfg.profile, results / "access", timings=cfg.access_timings,
                                                           grid=cfg.access_grid, base_rev=cfg.access_base_rev))
+        active_sources.add(("access", "tiny"))
     if cfg.multivalue is not None:
         from .multivalue.acceptance import main as multivalue_main
         step(f"multivalue {cfg.profile}", multivalue_main, cfg.multivalue)
-    s4 = cfg.results / "s4" / cfg.profile
+        active_sources.add(("multivalue", cfg.profile))
+    s4 = results / "s4" / cfg.profile
     if cfg.chain is not None:
         from .config import load
         from .evidence import chain_evidence
-        result = chain_evidence(load(cfg.chain, "pipeline"), s4)
-        steps.append({"step": f"chain {cfg.profile}", "exit_code": 0 if result["parity_semantic_pass"] else 1})
+        chain_cfg = load(cfg.chain, "pipeline")
+        if custom_root:
+            chain_cfg = replace(chain_cfg, work_dir=s4 / "work" / "chain")
+        result = chain_evidence(chain_cfg, s4)
+        chain_ok = (result["parity_semantic_pass"] and result.get("parity_numeric_pass", True)
+                    and result["same_planner"]["pass"]
+                    and result.get("ridge_unchanged", {"pass": True})["pass"]
+                    and result["faults"]["pass"] is not False)
+        steps.append({"step": f"chain {cfg.profile}", "exit_code": 0 if chain_ok else 1})
+        active_sources.add(("s4", cfg.profile))
     if cfg.sweep is not None:
         from .config import load
         from .ridge.sweep import run_sweep
-        result = run_sweep(load(cfg.sweep, "sweep"))
+        sweep_cfg = load(cfg.sweep, "sweep")
+        if custom_root:
+            sweep_out = results / "ridge_sweep" / cfg.profile
+            sweep_cfg = replace(sweep_cfg, out_dir=sweep_out, work_dir=sweep_out / "work")
+        result = run_sweep(sweep_cfg)
         steps.append({"step": f"ridge K sweep {cfg.profile}", "exit_code": 0 if result["parity_all"] else 1})
     if cfg.benchmark is not None:
         from .benchmark import run_benchmark
         from .config import load
-        result = run_benchmark(load(cfg.benchmark, "benchmark"))
+        bench_cfg = load(cfg.benchmark, "benchmark")
+        if custom_root:
+            bench_cfg = replace(bench_cfg, out_dir=s4, work_dir=s4 / "work" / "benchmark")
+        result = run_benchmark(bench_cfg)
         steps.append({"step": f"benchmark {cfg.profile}", "exit_code": 0 if result["parity_ok"] else 1})
-    run = {"profile": cfg.profile, "config": cfg.source, "config_text": cfg.text, "started": started.isoformat(),
-           "finished": datetime.now(timezone.utc).isoformat(), "steps": steps,
+        active_sources.add(("s4", cfg.profile))
+    run = {"profile": cfg.profile, "config": cfg.source, "config_text": cfg.text, "git_revision": git_rev,
+           "started": started.isoformat(), "finished": datetime.now(timezone.utc).isoformat(), "steps": steps,
            "command": f"python -m quant_engine acceptance -c {cfg.source}"}
     s4.mkdir(parents=True, exist_ok=True)
     (s4 / "acceptance_run.json").write_text(json.dumps(run, indent=2))
-    merged = write_deliverables(cfg.results)
-    return {"profile": cfg.profile, "steps": steps, "all_pass": merged["all_mandatory_pass"] and
-            all(s["exit_code"] == 0 for s in steps), "deliverables": merged}
+    merged = write_deliverables(results, active_sources=active_sources, expected_revision=git_rev)
+    return {"profile": cfg.profile, "steps": steps,
+            "all_pass": bool(steps) and merged["all_mandatory_pass"] and all(s["exit_code"] == 0 for s in steps),
+            "deliverables": merged}
 
 
 if __name__ == "__main__":

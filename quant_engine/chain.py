@@ -16,8 +16,10 @@ from datetime import date
 from pathlib import Path
 
 from .api import Calendar, OutputStore, Status
+from .barra.pipeline import current_rss_mb, peak_rss_mb
 from .book import Book, backfill as book_backfill, daily_update
 from .config import ROOT, ConfigError, PipelineConfig
+from .owned import clear, fresh, mark
 from .scale import FAMILIES, ScaleFixture, build as build_scale, complete, write_families
 
 PARTS = "parts"
@@ -77,13 +79,15 @@ def build_fixture(cfg: PipelineConfig) -> Path:
     parts = cfg.work_dir / "fixtures" / PARTS
     ridge_part = parts / f"{fixture_name(cfg)}-ridge"
     if not complete(ridge_part):
-        shutil.rmtree(ridge_part, ignore_errors=True)
+        clear(ridge_part)
         subprocess.run([sys.executable, str(ROOT / "mock" / "generate.py"), "--case", "ridge", "--profile",
                         rc.profile.profile, "--scenario", cfg.scenario, "--out", str(ridge_part)],
                        cwd=ROOT, check=True, capture_output=True)
+        mark(ridge_part)
     if cfg.barra is None:
-        shutil.rmtree(root, ignore_errors=True)
+        clear(root)
         shutil.copytree(ridge_part, root, symlinks=True)
+        mark(root)
         return root
     barra_part = build_scale(scale_fixture(cfg, parts / f"{fixture_name(cfg)}-barra"))
     return merge(root, barra_part, ridge_part, scale_fixture(cfg, root))
@@ -94,8 +98,7 @@ def merge(root: Path, barra_part: Path, ridge_part: Path, fx: ScaleFixture) -> P
     if json.loads((barra_part / "calendar.json").read_text())["sessions"] != \
             json.loads((ridge_part / "calendar.json").read_text())["sessions"]:
         raise ConfigError(f"calendars of {barra_part.name} and {ridge_part.name} differ")
-    shutil.rmtree(root, ignore_errors=True)
-    root.mkdir(parents=True)
+    fresh(root)
     lines = []
     for part in (barra_part, ridge_part):
         for top in sorted(p for p in part.iterdir() if p.is_dir() and p.name != FAMILIES):
@@ -199,6 +202,7 @@ def daily(cfg: PipelineConfig, day: date) -> dict:
     statuses = out["statuses"]
     return {"command": "daily", "date": day.isoformat(), "fixture": fixture_name(cfg), "pid": os.getpid(),
             "wall_ms": (time.perf_counter() - t0) * 1e3, "stages_ms": {k: round(v, 3) for k, v in out["stages"].items()},
+            "peak_rss_mb": round(peak_rss_mb(), 1), "current_rss_mb": round(current_rss_mb(), 1),
             "status_counts": {s.value: sum(v == s.value for v in statuses.values()) for s in Status
                               if any(v == s.value for v in statuses.values())}}
 

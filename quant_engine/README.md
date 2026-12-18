@@ -41,6 +41,7 @@ folder (`<work_dir>/runs/`, `data/runs/`). `--dry-run` validates only. Profiles:
 |---|---|
 | `cli.py`, `__main__.py`, `config.py` | the CLI, YAML loaders of mock / pipeline / benchmark / acceptance configs and shared validation helpers |
 | `profiling.py` | `Stopwatch`: exclusive wall ms per section; one per Engine, shared by catalog, planner and store (`plan`, `preflight`, `read`, `align`, `kernel`, `frame`, `write`, `verify`, `commit`, `fsync`, `receipt_index`, `output_read`) |
+| `owned.py` | ownership guard (`.quant_engine_owned`): refuses to clear or write into non-empty unowned folders |
 | `scale.py` | scale fixture: one exposure/weight basis + many raw-alpha datasets from `mock/generate.py`'s own arrays, seed and manifest format; derived registry `datasets.json` in the fixture |
 | `book.py` | alpha book: one Barra L1 output group per raw-alpha dataset on one Engine (shared basis cache); `daily_update`, `update_dask` (per-group or per-worker tasks), `backfill` (date shards) |
 | `chain.py` | combined chain fixture (Barra + Ridge parts merged into one catalog root) and `run` / `daily` / `backfill` of one `PipelineConfig`; Ridge's `RidgeLab(book=...)` adds the Barra groups to its DAG |
@@ -53,8 +54,11 @@ opened once per engine (rings) and, with `read_mode: shared_day` (default), `Eng
 and one axis for every L1 group of the day before the groups run. `shared_rings` skips the day-level scan;
 `independent` gives every group a fresh access layer (its own reads and key joins); on a layout with one alpha per
 group (e.g. 1000x1) that is the per-alpha baseline. The same `read_mode` drives the L1 lanes of the combined chain
-(`pipeline`, `daily`, `backfill`). The benchmark runs all three on every layout (outputs must be bitwise equal; the
-mode changes speed only); Dask and fresh-process runs use `shared_day`.
+(`pipeline`, `daily`, `backfill`). The benchmark runs all three on every layout; Dask and fresh-process runs use
+`shared_day`. Research and strict gates are tracked separately: `parity_ok` checks semantic + mask exactness and
+ACCEPTANCE §A relative tolerance (`<= 1e-8`) across every comparison (including cross-layout and B0 reference arms),
+while `bitwise_ok` separately checks same-layout / same-kernel (`daily_*`, `backfill_*`) bitwise equality on this
+machine; strict production release stays `NOT_APPROVED` until O2 and D1 are closed.
 
 ## Flow for one output group and one use_day (DI)
 
@@ -142,13 +146,18 @@ pipeline functions (`configs/barra/*.yaml`), `python -m quant_engine.acceptance 
 ## Acceptance
 `python -m quant_engine acceptance -c configs/acceptance/<profile>.yaml` (same as
 `python -m quant_engine.acceptance --profile <profile>`) runs, as the config lists: the core T items
-(`pytest tests checks` on tiny fixtures → `results/core/`), the Access case (A01..A13, LT003-S5 → `results/access/`;
-A12 reruns the before/after parity against `access_base_rev`), the Barra case (→ `results/barra/<profile>/`), the Ridge
-case (→ `results/ridge/<profile>/`), the combined-chain evidence and the benchmark (→ `results/s4/<profile>/`), then
-merges every profile found on disk into `results/correctness.csv`, `timings.csv`, `run_manifest.json` and
-`REPORT.md`. Exit 0 = every mandatory row PASS, 1 = a failure, 2 = refused (unknown profile, invalid config, or
-called from inside an acceptance test run). One case only: `--case core|barra|ridge|access --profile tiny|dev|realistic [--out <dir>]` (`--out`: every file of
-the case, fixtures and stores included, goes under `<dir>`). At `realistic` the B suite runs on Barra 300 days
+(`pytest tests checks` on tiny fixtures → `<results>/core/`), the Access case (A01..A13, LT003-S5 → `<results>/access/`;
+A12 reruns the before/after parity against `access_base_rev` and checks its exit code and revisions; A13 rebases its grid
+data/output/scratch beneath `<results>/access/`), the Barra case (→ `<results>/barra/<profile>/`), the Ridge
+case (→ `<results>/ridge/<profile>/`, using the configured Ridge YAML), the combined-chain evidence and the benchmark
+(→ `<results>/s4/<profile>/`), then merges current-run and revision-verified profiles into `<results>/correctness.csv`,
+`timings.csv`, `run_manifest.json` and `REPORT.md` (historical or unverified CSVs are separated and never satisfy current
+mandatory pass). Mandatory ID counts are derived from `acceptance/test_matrix.csv`. Exit 0 = every step and every
+mandatory row PASS (both semantic and per-case numeric tolerance), 1 = any failure (also for `benchmark`, `sweep`,
+`barra evaluate` and `access grid`), 2 = refused (unknown profile, invalid config, non-empty unowned target folder, or
+called from inside an acceptance test run). Research tolerance and strict bitwise release gates are reported separately;
+strict production remains `NOT_APPROVED` (O2, D1). One case only: `--case core|barra|ridge|access --profile tiny|dev|realistic [--config <yaml>] [--out <dir>]` (`--out`: every file of
+the case, fixtures and stores included, goes under `<dir>`, and non-empty unowned folders are refused). At `realistic` the B suite runs on Barra 300 days
 (`configs/barra/realistic.yaml` `days`, oracle checks on the days `reference_every` names) and the R suite on Ridge
 2520 days (`configs/ridge/realistic.yaml` `reference_sample`); engine runs, statuses and fallbacks use every day.
 Fixtures with another day count or K come from `scale.generate_profile` (mock/generate.py's own day writers).

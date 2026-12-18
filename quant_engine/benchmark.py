@@ -28,9 +28,11 @@ NUMERIC_BUDGET = 1e-8   # Barra weighted / raw forward budget (config/lab.json),
 ROW_FIELDS = ("profile", "layout", "groups", "alphas", "history_days", "day", "mode", "workers", "tasks",
               "read_mode", "repeat", "wall_ms", "per_group_ms", "scheduling_ms", "cluster_start_ms",
               *(f"{s}_ms" for s in STAGES), "other_ms", "fresh", "not_fresh", "commits", "partition_reads", "bytes_read",
-              "integrity_checks", "basis_builds", "peak_rss_mb", "threads", "notes")
+              "integrity_checks", "basis_builds", "driver_peak_rss_mb", "child_peak_rss_mb", "worker_peak_rss_mb",
+              "aggregate_rss_mb", "threads", "notes")
 BACKFILL_FIELDS = ("profile", "layout", "groups", "days", "mode", "workers", "shard_days", "repeat", "wall_ms",
                    "cluster_start_ms", "group_days", "per_group_day_ms", "commits", "fresh", "not_fresh",
+                   "driver_peak_rss_mb", "worker_peak_rss_mb", "aggregate_rss_mb",
                    "parity_semantic", "parity_bitwise", "notes")
 
 
@@ -66,6 +68,17 @@ def _row(cfg, layout, history, day, mode, rep, res, *, workers=1, tasks="", read
     wall = res["wall_ms"]
     statuses = list(res.get("statuses", {}).values())
     groups = layout.datasets
+    driver_rss = round(res.get("driver_peak_rss_mb", peak_rss_mb()), 1)
+    child_rss = round(res["child_peak_rss_mb"], 1) if res.get("child_peak_rss_mb") is not None else ""
+    if mode == "dask":
+        worker_rss = round(res["worker_peak_rss_mb"], 1) if res.get("worker_peak_rss_mb") is not None else ""
+        agg_rss = round(res["simultaneous_aggregate_rss_mb"], 1) if res.get("simultaneous_aggregate_rss_mb") is not None else ""
+    elif mode == "fresh_process":
+        worker_rss = child_rss
+        agg_rss = child_rss
+    else:
+        worker_rss = round(res.get("worker_peak_rss_mb", driver_rss), 1)
+        agg_rss = round(res.get("simultaneous_aggregate_rss_mb", driver_rss), 1)
     row.update(profile=cfg.profile, layout=_layout_name(layout), groups=groups,
                alphas=layout.datasets * layout.alphas_per_dataset, history_days=history, day=day.isoformat(),
                mode=mode, workers=workers, tasks=tasks, read_mode=read_mode, repeat=rep, wall_ms=round(wall, 3),
@@ -73,8 +86,10 @@ def _row(cfg, layout, history, day, mode, rep, res, *, workers=1, tasks="", read
                if "scheduling_ms" in res else "",
                other_ms=round(wall - sum(stages.get(s, 0.0) for s in STAGES), 3) if mode == "single" else "",
                fresh=statuses.count("FRESH"), not_fresh=len(statuses) - statuses.count("FRESH"),
-               commits=res.get("commits", ""), bytes_read=res.get("bytes_read", ""), basis_builds=res.get("basis_builds", ""), peak_rss_mb=round(
-                   peak_rss_mb(), 1), threads=cfg.threads, notes=notes,
+               commits=res.get("commits", ""), bytes_read=res.get("bytes_read", ""),
+               basis_builds=res.get("basis_builds", ""), driver_peak_rss_mb=driver_rss,
+               child_peak_rss_mb=child_rss, worker_peak_rss_mb=worker_rss, aggregate_rss_mb=agg_rss,
+               threads=cfg.threads, notes=notes,
                **(_counts(res["opens"]) if "opens" in res else {}))
     for s in STAGES:
         row[f"{s}_ms"] = round(stages.get(s, 0.0), 3)
@@ -124,7 +139,8 @@ def _fresh_process(cfg, layout, base, history, day, label) -> list[dict]:
         if done.returncode != 0:
             raise RuntimeError(f"daily CLI failed: {done.stderr[-2000:]}")
         out = json.loads(done.stdout)
-        res = {"wall_ms": wall, "stages": out["stages_ms"],
+        res = {"wall_ms": wall, "stages": out["stages_ms"], "child_peak_rss_mb": out.get("peak_rss_mb"),
+               "driver_peak_rss_mb": peak_rss_mb(),
                "statuses": {str(i): s for i, s in enumerate(
                    [k for k, n in out["status_counts"].items() for _ in range(n)])}}
         rows.append(_row(cfg, layout, history, day, "fresh_process", rep, res, read_mode=base.read_mode,
@@ -201,7 +217,10 @@ def _backfill(cfg, layout, days) -> tuple[list[dict], dict]:
                    mode=mode, workers=workers, shard_days=shard, repeat=rep, wall_ms=round(res["wall_ms"], 3),
                    cluster_start_ms=start_ms, group_days=gd, per_group_day_ms=round(res["wall_ms"] / gd, 4),
                    commits=res["commits"], fresh=res["status_counts"]["FRESH"],
-                   not_fresh=gd - res["status_counts"]["FRESH"])
+                   not_fresh=gd - res["status_counts"]["FRESH"],
+                   driver_peak_rss_mb=round(res["driver_peak_rss_mb"], 1),
+                   worker_peak_rss_mb=round(res["worker_peak_rss_mb"], 1),
+                   aggregate_rss_mb=round(res["simultaneous_aggregate_rss_mb"], 1))
         return row, run
 
     reference = None
@@ -420,22 +439,37 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict:
     write_csv(out / "daily_summary.csv", summary, summary[0].keys() if summary else ["empty"])
     write_csv(out / "backfill_scaling.csv", backfill_rows, BACKFILL_FIELDS)
     (out / "parity.json").write_text(json.dumps(parity, indent=2))
-    result = {"config": cfg.source, "config_text": cfg.text, "profile": cfg.profile, "started": started.isoformat(),
+    from .acceptance import _git_revision
+    par_ok, bit_ok = parity_ok(parity), bitwise_ok(parity)
+    result = {"config": cfg.source, "config_text": cfg.text, "git_revision": _git_revision(),
+              "profile": cfg.profile, "started": started.isoformat(),
               "finished": datetime.now(timezone.utc).isoformat(), "environment": environment(),
               "threads": cfg.threads, "fixture_days": days, "headline_layout": _layout_name(head),
               "fixed_costs": fixed_costs(summary, cfg.history_days[0]), "parity": parity,
+              "parity_ok": par_ok, "bitwise_ok": bit_ok, "strict_release_approved": False,
               "timed_rows": len(rows), "backfill_rows": len(backfill_rows),
               "skipped": [f"dask workers {w} > cpu_count {os.cpu_count()}" for w in cfg.dask_workers
                           if w > (os.cpu_count() or 1)]}
     (out / "bench_manifest.json").write_text(json.dumps(result, indent=2, default=str))
     return {"command": "benchmark", "profile": cfg.profile, "out_dir": str(out), "timed_rows": len(rows),
-            "fixed_costs": result["fixed_costs"], "parity_ok": parity_ok(parity)}
+            "fixed_costs": result["fixed_costs"], "parity_ok": par_ok, "bitwise_ok": bit_ok,
+            "strict_release_approved": False}
 
 
 def parity_ok(parity: dict) -> bool:
-    """Every comparison that ran is semantic + mask exact on a non-empty store and within the Barra forward budget
-    (raw and weighted relative 1e-8 per column, ACCEPTANCE §A); bitwise reported apart; skipped ones do not count."""
+    """Research tolerance gate: every comparison that ran is semantic + mask exact on a non-empty store and
+    within the Barra forward budget (raw and weighted relative 1e-8 per column, ACCEPTANCE §A); skipped entries
+    do not count. Same-path bitwise parity is checked separately by `bitwise_ok`."""
     ran = [v for v in parity.values() if "semantic_exact" in v]
     return bool(ran) and all(v["semantic_exact"] and v["mask_exact"] and v["receipts"] > 0
                              and v.get("max_rel_raw") is not None and v["max_rel_raw"] <= NUMERIC_BUDGET
                              and v["max_rel_weighted"] <= NUMERIC_BUDGET for v in ran)
+
+
+def bitwise_ok(parity: dict) -> bool:
+    """Strict same-path bitwise gate (this machine only; not cross-machine release approval O2): every
+    same-layout / same-kernel comparison (`daily_*`, `backfill_*`) is bitwise equal on a non-empty store.
+    Cross-layout (`layout_*`) and independent reference (`reference_B0_*`) comparisons are tolerance-only."""
+    same_path = [v for k, v in parity.items() if "semantic_exact" in v and k.startswith(("daily_", "backfill_"))]
+    return bool(same_path) and all(v["semantic_exact"] and v["mask_exact"] and v["receipts"] > 0
+                                   and bool(v.get("bitwise_equal")) for v in same_path)

@@ -43,7 +43,7 @@ python mock/generate.py --case barra --profile tiny --out data/barra_tiny
 python mock/generate.py --case ridge --profile tiny --out data/ridge_tiny
 ```
 
-`--dry-run` 不需要 Polars、不写数据；正常生成需要 Polars。输出必须写进一个**尚不存在的或空的**目录，防止覆盖版本。小样本通过后 `--profile dev`，需要时 `--profile realistic`；`full_scale` 或大体量必须先记录可用磁盘/内存。Ridge mock 产生 Raw L1 上游输入、标签与权重，**不预先生产 L1/L2**；本地 Agent 必须通过真实时间 resolver 生成 L1，再进入 Ridge。Barra mock 对 Raw Alpha 使用相同日期契约。数据路径与字段详见 mock/README.md。
+`--dry-run` 不需要 Polars、不写数据；正常生成需要 Polars。输出必须写进一个**尚不存在的或空的**目录（引擎仅允许重建带有 `.quant_engine_owned` 标记的自建目录，拒绝清空或覆盖非空的外部用户路径），防止覆盖版本。小样本通过后 `--profile dev`，需要时 `--profile realistic`；`full_scale` 或大体量必须先记录可用磁盘/内存。Ridge mock 产生 Raw L1 上游输入、标签与权重，**不预先生产 L1/L2**；本地 Agent 必须通过真实时间 resolver 生成 L1，再进入 Ridge。Barra mock 对 Raw Alpha 使用相同日期契约。数据路径与字段详见 mock/README.md。
 
 ## 引擎 CLI（已实现，quant_engine/）
 
@@ -59,8 +59,12 @@ python -m quant_engine backfill -c configs/pipeline/tiny.yaml              # Das
 python -m quant_engine benchmark -c configs/benchmark/tiny.yaml            # 单日更新延迟与分阶段开销
 python -m quant_engine multivalue run -c configs/multivalue/tiny.yaml      # TC04 多值分析师 EPS（分段块）
 python -m quant_engine multivalue latency -c configs/multivalue/tiny.yaml  # TC04 单日增量延迟（分阶段）
-python -m quant_engine acceptance -c configs/acceptance/tiny.yaml          # 全部 40 项 + results/ 交付物
+python -m quant_engine acceptance -c configs/acceptance/tiny.yaml          # acceptance/test_matrix.csv 全部必选项 + results/ 交付物
 ```
+
+验收门禁分为两级并分别报告：
+- **研究级容差门禁（research gate）**：语义/key/mask 精确且满足各案例数值容差（Barra 1e-8，Ridge 1e-9 等），由 `acceptance`、`benchmark`（`parity_ok`）、`sweep`（`parity_all`）和 `barra evaluate` 统一检查并在未通过时返回非零退出码（exit 1）；必选项数量从 `acceptance/test_matrix.csv` 动态推导，不写死。
+- **严格生产发布门禁（strict release gate）**：要求同路径逐位一致（`bitwise_ok`）、跨机/多线程证明（O2）以及已设定的 `max_fallback_depth`（D1）；当前标记为 `NOT_APPROVED`，不以研究级容差代替严格发布批准。
 
 可选故障场景：
 ```bash

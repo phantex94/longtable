@@ -17,6 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .owned import clear, mark, owned
+
 ROOT = Path(__file__).resolve().parents[1]
 EXPOSURE, WEIGHT, RAW_ALPHA = "barra/exposure", "barra/weight", "barra/raw_alpha"
 FAMILIES = "families"   # Data Family folder inside the fixture (LT-003 registry)
@@ -80,7 +82,8 @@ def registry(fx: ScaleFixture) -> dict:
 def write_families(root: Path, fx: ScaleFixture) -> Path:
     """`<root>/families`: config/families plus a copy of the barra/raw_alpha family per derived dataset."""
     folder = Path(root) / FAMILIES
-    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        shutil.rmtree(folder) if owned(root) else clear(folder)
     shutil.copytree(ROOT / "config" / "families", folder)
     family = (ROOT / "config" / "families" / f"{RAW_ALPHA}.json").read_text()
     for g in range(fx.datasets):
@@ -100,7 +103,7 @@ def build(fx: ScaleFixture, *, reuse: bool = True) -> Path:
     root = Path(fx.root)
     if reuse and complete(root) and (root / FAMILIES).is_dir() and json.loads((root / "run_manifest.json").read_text()).get("spec") == _spec(fx):
         return root
-    shutil.rmtree(root, ignore_errors=True)
+    clear(root)                                  # only an engine-made (or empty) folder is ever replaced
     gen = generator()
     reg = registry(fx)
     for name, spec in reg.items():
@@ -108,6 +111,7 @@ def build(fx: ScaleFixture, *, reuse: bool = True) -> Path:
     shape, seed = fx.shape, fx.seed
     cal = gen.trading_calendar(fx.days + gen.LAB["mock"]["extra_calendar_sessions"], gen.LAB["mock"]["start_date"])
     archive = gen.Archive(root, cal, fx.scenario, False)
+    mark(root)
     try:
         for i in range(fx.days):
             ids, x, w, y = gen.barra_arrays(i, shape["n"], shape["p"], fx.alphas, shape["mask_groups"],
@@ -146,12 +150,13 @@ def generate_mock(cfg) -> dict:
         if complete(f.out):
             out.append({"out": str(f.out), "status": "kept (complete)"})
             continue
-        shutil.rmtree(f.out, ignore_errors=True)
+        clear(f.out)                             # a user folder that the engine did not make is refused
         cmd = [sys.executable, str(ROOT / "mock" / "generate.py"), "--case", f.case, "--profile", f.profile,
                "--scenario", f.scenario, "--out", str(f.out)]
         if f.case == "barra":
             cmd += ["--mask-case", f.mask_case] + (["--coverage", str(f.coverage)] if f.coverage is not None else [])
         subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True)
+        mark(f.out)
         out.append({"out": str(f.out), "status": "generated"})
     return {"command": "mock", "fixtures": out}
 
@@ -169,10 +174,11 @@ def generate_profile(case: str, params: dict, out: Path, *, scenario: str = "bas
         if (done.get("profile_params"), done.get("scenario"), done.get("mask_case"), done.get("coverage")) == \
                 (params, scenario, mask_case, cov):
             return out
-    shutil.rmtree(out, ignore_errors=True)
+    clear(out)
     days = params["days"]
     cal = gen.trading_calendar(days + gen.LAB["mock"]["extra_calendar_sessions"], gen.LAB["mock"]["start_date"])
     archive = gen.Archive(out, cal, scenario, False)
+    mark(out)
     try:
         for i in range(days):
             if case == "barra":
