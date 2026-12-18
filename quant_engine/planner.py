@@ -52,11 +52,13 @@ class Planner:
     """
 
     def __init__(self, catalog: Catalog, calendar: Calendar, dag: Dag, *, max_fallback_depth: int | None = None,
-                 verify: Callable[[DayPlan], DayPlan] | None = None, watch: Stopwatch | None = None):
+                 verify: Callable[[DayPlan], DayPlan] | None = None,
+                 committed: Callable[[DayPlan], DayPlan | None] | None = None, watch: Stopwatch | None = None):
         self.catalog, self.calendar, self.dag = catalog, calendar, dag
         self.watch = watch or Stopwatch()
         self.max_fallback_depth = max_fallback_depth
         self.verify = verify
+        self.committed = committed
         self._memo: dict[tuple[str, date], DayPlan] = {}
 
     def _source_need(self, spec: SourceSpec, data_day: date, cutoff) -> SourceNeed:
@@ -84,8 +86,13 @@ class Planner:
             chosen.append(ref)
         return SourceNeed(spec, days, tuple(chosen), True, None)
 
+    def resolve_one(self, name: str, di: date) -> DayPlan:
+        """Single-day manifest plan without walking predecessors (used by preflight and origin checks)."""
+        with self.watch.section("plan"):
+            return self._resolve_one(name, di)
+
     def resolve(self, name: str, di: date) -> DayPlan:
-        """Walk back only to a settled plan, then link pending days oldest first."""
+        """Walk back only to a settled plan or verified predecessor receipt, then link pending days oldest first."""
         pending: list[DayPlan] = []
         day = di
         while (name, day) not in self._memo:
@@ -94,6 +101,10 @@ class Planner:
             if self.verify is not None:
                 if plan.status == Status.FRESH:
                     plan = self.verify(plan)
+                elif self.committed is not None:
+                    settled = self.committed(plan)
+                    if settled is not None:
+                        plan = settled
                 plan = replace(plan, effective=True)
             if plan.status != Status.FALLBACK or plan.resolved_di is not None:
                 self._memo[name, day] = plan

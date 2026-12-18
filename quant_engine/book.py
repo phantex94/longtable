@@ -17,6 +17,7 @@ from .barra.basis import Policy
 from .barra.operator import BarraRunner, barra_spec
 from .barra.pipeline import cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
 from .access import FamilyRegistry
+from .runtime import partition_blocks
 from .scale import FAMILIES, ScaleFixture
 
 READ_MODES = ("shared_day", "shared_rings", "independent")
@@ -66,23 +67,38 @@ def open_engine(book: Book, store: Path) -> tuple[Engine, BarraRunner, float]:
     return eng, runner, (time.perf_counter() - t0) * 1e3
 
 
-def run_groups(eng: Engine, groups, day: date, *, read_mode: str = "shared_day") -> dict:
-    """Run the given groups at one use_day; statuses and exclusive stage ms of this call."""
+def run_groups(eng: Engine, groups, day: date, *, read_mode: str = "shared_day", release: bool = True) -> dict:
+    """Run the given groups at one use_day with atomic commit_batch; statuses and exclusive stage ms."""
     if read_mode not in READ_MODES:
         raise ValueError(f"read_mode {read_mode!r} not in {READ_MODES}")
     before = eng.watch.snapshot()
     calls, logged, scanned = dict(eng.watch.calls), len(eng.catalog.read_log), _scan_opens(eng)
+    commits_before = eng.store.commit_count
     t0 = time.perf_counter()
     if read_mode == "shared_day":
         eng.prepare_day(day)
     statuses = {}
-    for g in groups:
-        if read_mode == "independent":
-            _retire_access(eng)
-        statuses[g] = eng.run(g, day).status.value
+    staged_groups = []
+    staged_items = []
+    try:
+        for g in groups:
+            if read_mode == "independent":
+                _retire_access(eng)
+            existing, staged = eng.stage_group(g, day, fast=True)
+            if existing is not None:
+                statuses[g] = existing.status.value
+            elif staged is not None:
+                staged_groups.append(g)
+                staged_items.append(staged)
+        if staged_items:
+            for g, rec in zip(staged_groups, eng.store.commit_batch(staged_items)):
+                statuses[g] = rec.status.value
+    finally:
+        if release:
+            eng.release_day(day)
     wall = (time.perf_counter() - t0) * 1e3
     return {"wall_ms": wall, "stages": eng.watch.since(before), "statuses": statuses, "pid": os.getpid(),
-            **_counts(eng, calls, logged, scanned)}
+            **_counts(eng, calls, logged, scanned, commits_before)}
 
 
 def daily_update(book: Book, store: Path, day: date) -> dict:
@@ -113,7 +129,8 @@ def _scan_opens(eng: Engine) -> tuple[int, int]:
     return (eng.access.scan.opens, eng.access.scan.bytes_read + retired) if eng.access is not None else (0, retired)
 
 
-def _counts(eng: Engine, calls: dict, logged: int, scanned: tuple[int, int] = (0, 0)) -> dict:
+def _counts(eng: Engine, calls: dict, logged: int, scanned: tuple[int, int] = (0, 0),
+            commits_before: int = 0) -> dict:
     """Partition opens by purpose (core and access-layer reads both log to the catalog), access bytes read,
     commits and fsyncs since a mark."""
     opens: dict[str, int] = {}
@@ -121,7 +138,7 @@ def _counts(eng: Engine, calls: dict, logged: int, scanned: tuple[int, int] = (0
         opens[purpose] = opens.get(purpose, 0) + 1
     scan = _scan_opens(eng)
     return {"opens": opens, "bytes_read": scan[1] - scanned[1],
-            "commits": eng.watch.calls.get("commit", 0) - calls.get("commit", 0),
+            "commits": eng.store.commit_count - commits_before,
             "fsyncs": eng.watch.calls.get("fsync", 0) - calls.get("fsync", 0)}
 
 
@@ -185,33 +202,61 @@ def update_dask(client, book: Book, store: Path, day: date, *, chunks: int | Non
             "worker_peaks_sum_mb": sum(worker_peaks.values()), "simultaneous_aggregate_rss_mb": sim_agg}
 
 
-def _block_task(book: Book, store: str, days: list[str]) -> dict:
+def _block_task(book: Book, store: str, days: list[str], block_days: int | None = None) -> dict:
     eng, runner, open_ms = open_engine(book, Path(store))
     calls, logged, scanned = dict(eng.watch.calls), len(eng.catalog.read_log), _scan_opens(eng)
+    commits_before = eng.store.commit_count
     t0 = time.perf_counter()
     statuses = {}
-    for d in days:
-        statuses.update({f"{g}:{d}": s for g, s in
-                         run_groups(eng, book.groups, date.fromisoformat(d), read_mode=book.read_mode)["statuses"].items()})
+    parsed_days = [date.fromisoformat(d) for d in days]
+    for blk in partition_blocks(parsed_days, block_days):
+        if book.read_mode != "independent" and len(blk) > 1:
+            eng.prepare_block(blk, book.groups)
+        staged_keys: list[str] = []
+        staged_items = []
+        try:
+            for d in blk:
+                d_iso = d.isoformat()
+                if book.read_mode == "shared_day":
+                    eng.prepare_day(d)
+                try:
+                    for g in book.groups:
+                        if book.read_mode == "independent":
+                            _retire_access(eng)
+                        existing, staged = eng.stage_group(g, d, fast=True, keep_block_frame=True)
+                        if existing is not None:
+                            statuses[f"{g}:{d_iso}"] = existing.status.value
+                        elif staged is not None:
+                            staged_keys.append(f"{g}:{d_iso}")
+                            staged_items.append(staged)
+                finally:
+                    eng.release_day(d)
+            if staged_items:
+                for key, rec in zip(staged_keys, eng.store.commit_batch(staged_items)):
+                    statuses[key] = rec.status.value
+        finally:
+            eng.release_block()
     return {"days": days, "elapsed_ms": (time.perf_counter() - t0) * 1e3 + open_ms,
             "stages": {"open": open_ms, **eng.watch.snapshot()}, "statuses": statuses, "pid": os.getpid(),
             "worker_peak_rss_mb": peak_rss_mb(), "worker_current_rss_mb": current_rss_mb(),
-            **_counts(eng, calls, logged, scanned)}
+            **_counts(eng, calls, logged, scanned, commits_before)}
 
 
-def backfill(book: Book, store: Path, days: list[date], *, client=None, shard_days: int = 20) -> dict:
-    """Backfill `days` in date shards: in process when client is None, else one Dask task per shard."""
+def backfill(book: Book, store: Path, days: list[date], *, client=None, shard_days: int = 20,
+             block_days: int | None = None) -> dict:
+    """Backfill `days` in date shards with monthly/block preloading and atomic commit_batch."""
     names = [d.isoformat() for d in days]
     blocks = [names[i:i + shard_days] for i in range(0, len(names), shard_days)]
     t0 = time.perf_counter()
     if client is None:
-        results = [_block_task(book, str(store), b) for b in blocks]
+        results = [_block_task(book, str(store), b, block_days) for b in blocks]
         wall = (time.perf_counter() - t0) * 1e3
         driver_peak = peak_rss_mb()
         worker_peak = driver_peak
         sim_agg = current_rss_mb()
     else:
-        results = client.gather([client.submit(_block_task, book, str(store), b, pure=False) for b in blocks])
+        results = client.gather([client.submit(_block_task, book, str(store), b, block_days, pure=False)
+                                 for b in blocks])
         wall = (time.perf_counter() - t0) * 1e3
         driver_peak = peak_rss_mb()
         worker_peaks: dict[int, float] = {}

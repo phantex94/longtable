@@ -5,11 +5,12 @@ axis and gather maps are cached in rings keyed by snapshot and layout names.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 import polars as pl
@@ -19,7 +20,7 @@ from ..segmented import SEGMENT_POS, is_segmented
 from ..temporal import known_ns as _known_ns, to_ns
 from .family import DataFamily, FamilyRegistry
 from .ring import Ring
-from .scan import ScanStats, read_projected
+from .scan import ScanStats, block_file_stats, read_projected, scan_block_parquet
 from .series import AlignedSeries, Axis, align
 from .symbols import SymbolMaster
 
@@ -104,7 +105,9 @@ class DataAccess:
         self.stats = AccessStats()
         self.universe = None if universe is None else np.unique(np.asarray(universe, dtype=np.int64))
         self._axes: list[Axis] = []
-        self._day_axis: dict[date, Axis] = {}
+        self._day_axis: OrderedDict[date, Axis] = OrderedDict()
+        self._day_axis_layouts: dict[date, set[str]] = {}
+        self._day_axis_limit = 64
 
     def _projected(self, *args, **kwargs) -> pl.DataFrame:
         """Physical projected read, timed as the engine's `read` stage (when the catalog carries a ledger)."""
@@ -151,12 +154,128 @@ class DataAccess:
                                stats=self.scan, key_filter=key_filter)
         self.catalog.read_log.append((ref.snapshot_id, purpose))
         self.stats.ms["scan"] += (time.perf_counter() - t0) * 1e3
+        was_evicted = ("keys", ref.snapshot_id, token) in self.raw._evicted
         self.raw.put(("keys", ref.snapshot_id, token), self._decode_keys(family, ref, frame))
         for c in missing:
             self.raw.put(("col", ref.snapshot_id, token, c), _column(frame[c], family.name, c))
         self.raw.stats.builds += 1
-        if ("keys", ref.snapshot_id, token) in self.raw._evicted:
+        if was_evicted:
             self.raw.stats.rebuilds += 1
+
+    def preload_refs(
+        self,
+        requests: Sequence[tuple[DataFamily, PartitionRef, tuple[str, ...], str]],
+        *,
+        tolerant: bool = True,
+    ) -> int:
+        """Batch-preload planned partitions into the raw ring via Polars scan_parquet (projection + pushdown)."""
+        if not self.cache or self.raw.budget_bytes <= 0 or not requests:
+            return 0
+        merged: dict[tuple[str, str], tuple[DataFamily, PartitionRef, list[str], str]] = {}
+        for fam, ref, cols, purpose in requests:
+            token, _ = self._filter(fam, ref)
+            slot = merged.get((ref.snapshot_id, token))
+            if slot is None:
+                merged[(ref.snapshot_id, token)] = (fam, ref, list(cols), purpose)
+            else:
+                slot[2].extend(cols)
+        # Group uncached refs by (family, token, exact projected columns) to avoid over-reading columns.
+        groups: dict[tuple[str, str, tuple[str, ...]], list[tuple[DataFamily, PartitionRef, tuple[str, ...], str, tuple[str, frozenset] | None]]] = {}
+        for (_, token), (fam, ref, col_list, purpose) in merged.items():
+            uniq_cols = tuple(dict.fromkeys(col_list))
+            need_keys = ("keys", ref.snapshot_id, token) not in self.raw
+            missing = tuple(c for c in uniq_cols if ("col", ref.snapshot_id, token, c) not in self.raw)
+            if not need_keys and not missing:
+                continue
+            if fam.fields is not None:
+                unknown = [c for c in missing if c not in fam.fields]
+                if unknown:
+                    if tolerant:
+                        continue
+                    raise Refusal(Reason.INVALID_INPUT, {"family": fam.name, "undeclared_fields": unknown})
+            _, key_filter = self._filter(fam, ref)
+            proj = tuple(dict.fromkeys(_key_columns(fam) + missing))
+            gkey = (fam.name, token, proj)
+            groups.setdefault(gkey, []).append((fam, ref, missing, purpose, key_filter))
+        loaded = 0
+        for (_, token, proj), items in groups.items():
+            if len(items) == 1:
+                fam, ref, missing, purpose, _ = items[0]
+                try:
+                    self.ensure(fam, ref, missing, purpose)
+                    loaded += 1
+                except Refusal:
+                    if not tolerant:
+                        raise
+                continue
+            # Symbol-master universe filters vary by file_day; keep identical key_filters together.
+            subgroups: dict[tuple[str, frozenset] | None, list] = {}
+            for item in items:
+                subgroups.setdefault(item[4], []).append(item)
+            for key_filter, sub in subgroups.items():
+                paths = [self.catalog.path(ref) for _, ref, _, _, _ in sub]
+                t0 = time.perf_counter()
+                try:
+                    watch = getattr(self.catalog, "watch", None)
+                    if watch is not None:
+                        with watch.section("read"):
+                            frames = scan_block_parquet(paths, proj, key_filter=key_filter)
+                    else:
+                        frames = scan_block_parquet(paths, proj, key_filter=key_filter)
+                except Exception:
+                    for fam, ref, missing, purpose, _ in sub:
+                        try:
+                            self.ensure(fam, ref, missing, purpose)
+                            loaded += 1
+                        except Refusal:
+                            if not tolerant:
+                                raise
+                    continue
+                self.stats.ms["scan"] += (time.perf_counter() - t0) * 1e3
+                stats_by_path: dict[Path, object] = {}
+                for (fam, ref, missing, purpose, _), p in zip(sub, paths):
+                    frame = frames[str(p)]
+                    bfs = stats_by_path.get(p)
+                    if bfs is None:
+                        bfs = block_file_stats(p, proj, key_filter=key_filter)
+                        stats_by_path[p] = bfs
+                    self.scan.add(ref.snapshot_id, purpose, proj, bfs.bytes_read, bfs.size,
+                                  bfs.column_chunks, bfs.row_groups_skipped, frame.height)
+                    self.catalog.read_log.append((ref.snapshot_id, purpose))
+                    self.raw.stats.misses += 1
+                    try:
+                        decoded_keys = self._decode_keys(fam, ref, frame)
+                        decoded_cols = [(c, _column(frame[c], fam.name, c)) for c in missing]
+                    except Refusal:
+                        if not tolerant:
+                            raise
+                        continue
+                    was_evicted = ("keys", ref.snapshot_id, token) in self.raw._evicted
+                    self.raw.put(("keys", ref.snapshot_id, token), decoded_keys)
+                    for c, col_obj in decoded_cols:
+                        self.raw.put(("col", ref.snapshot_id, token, c), col_obj)
+                    self.raw.stats.builds += 1
+                    if was_evicted:
+                        self.raw.stats.rebuilds += 1
+                    loaded += 1
+        return loaded
+
+    def preload_plans(self, plans: Sequence[DayPlan], *, tolerant: bool = True) -> int:
+        """Batch-preload all raw partitions needed by a block of manifest-FRESH L1 plans into the raw ring."""
+        reqs = []
+        for plan in plans:
+            if plan.status.value != "FRESH" or plan.level != "L1":
+                continue
+            for need in plan.needs:
+                fam = self.registry[need.spec.dataset]
+                for ref in need.chosen:
+                    reqs.append((fam, ref, need.spec.columns, "read"))
+        return self.preload_refs(reqs, tolerant=tolerant)
+
+    def release_day(self, di: date) -> None:
+        """Release cached shared day axis metadata once a use_day finishes."""
+        self._day_axis.pop(di, None)
+        self._day_axis_layouts.pop(di, None)
 
     def _decode_keys(self, family: DataFamily, ref: PartitionRef, frame: pl.DataFrame) -> PartitionKeys:
         try:
@@ -319,6 +438,11 @@ class DataAccess:
                 pass
         axis = self.axis(np.concatenate(ids) if ids else np.zeros(0, np.int64), f"day={di.isoformat()}")
         self._day_axis[di] = axis
+        self._day_axis.move_to_end(di)
+        self._day_axis_layouts[di] = set(layouts)
+        while len(self._day_axis) > self._day_axis_limit:
+            old_day, _ = self._day_axis.popitem(last=False)
+            self._day_axis_layouts.pop(old_day, None)
         return axis
 
     def context(self, plan: DayPlan, alpha=None, parents: Mapping[str, pl.DataFrame] | None = None, *,
@@ -366,13 +490,19 @@ class AlphaContext:
         self._frames = {f.name: f for f in frames}
         self._layouts: dict[str, Layout] = access.prefetch(inputs, cutoff)
         self._frame_ids = {name: _frame_ids(f.frame, name) for name, f in self._frames.items()}
-        own = [lay.ids for lay in self._layouts.values()] + list(self._frame_ids.values()) + self._anchor_ids()
-        own_ids = np.unique(np.concatenate(own)) if own else np.zeros(0, np.int64)
-        if shared_axis is not None and np.isin(own_ids, shared_axis.ids).all():
+        day_sids = access._day_axis_layouts.get(plan.requested_di) if plan is not None else None
+        has_anchor = bool(getattr(self.meta, "anchor", None))
+        if (shared_axis is not None and day_sids is not None and not self._frames and not has_anchor
+                and set(self._layouts) <= day_sids):
             self.axis = shared_axis
         else:
-            scope = f"use_day={plan.requested_di.isoformat()}" if plan is not None else "context"
-            self.axis = access.axis(own_ids, scope)
+            own = [lay.ids for lay in self._layouts.values()] + list(self._frame_ids.values()) + self._anchor_ids()
+            own_ids = np.unique(np.concatenate(own)) if own else np.zeros(0, np.int64)
+            if shared_axis is not None and np.isin(own_ids, shared_axis.ids).all():
+                self.axis = shared_axis
+            else:
+                scope = f"use_day={plan.requested_di.isoformat()}" if plan is not None else "context"
+                self.axis = access.axis(own_ids, scope)
         self._emitted: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
         self._rows: tuple[np.ndarray, np.ndarray, dict] | None = None
 
@@ -496,8 +626,13 @@ class AlphaContext:
         missing = [f for f in fields if f not in inp.frame.columns]
         if missing:
             raise Refusal(Reason.INVALID_INPUT, {"source": inp.name, "missing_columns": missing})
-        mat = inp.frame.select([pl.col(f).cast(pl.Float64) for f in fields]).to_numpy() if fields else \
-            np.zeros((inp.frame.height, 0))
+        if not fields:
+            mat = np.zeros((inp.frame.height, 0))
+        elif all(inp.frame[f].dtype == pl.Float64 for f in fields):
+            mat = np.column_stack([inp.frame[f].to_numpy() for f in fields]) if inp.frame.height else \
+                np.zeros((0, len(fields)))
+        else:
+            mat = inp.frame.select([pl.col(f).cast(pl.Float64) for f in fields]).to_numpy()
         _check_finite(mat, inp.name)
         src_ids = self._frame_ids[inp.name]
         key = ("frame", self.axis.label, inp.lineage)
@@ -608,10 +743,17 @@ def _days(series: pl.Series, source: str) -> np.ndarray:
     if dt == pl.Date:
         s = series
     elif dt == pl.String:
+        if series.len() >= 1 and (series.len() == 1 or (series == series[0]).all()):
+            val = day_number(date.fromisoformat(series[0]))
+            return np.full(series.len(), val, dtype=np.int64)
         s = series.str.to_date("%Y-%m-%d")
     elif isinstance(dt, pl.Datetime):
         s = series.dt.date()
     elif dt.is_integer():
+        if series.len() >= 1 and (series.len() == 1 or (series == series[0]).all()):
+            v = int(series[0])
+            val = day_number(date(v // 10000, (v // 100) % 100, v % 100))
+            return np.full(series.len(), val, dtype=np.int64)
         s = series.cast(pl.String).str.to_date("%Y%m%d")
     else:
         raise Refusal(Reason.INVALID_INPUT, {"source": source, "di_dtype": str(dt)})
@@ -623,7 +765,12 @@ def _column(series: pl.Series, source: str, name: str) -> Column:
     if not (dt.is_numeric() or dt == pl.Boolean):
         raise Refusal(Reason.INVALID_INPUT, {"source": source, "field": name, "non_numeric_dtype": str(dt)})
     try:
-        values = np.ascontiguousarray(series.cast(pl.Float64).fill_null(np.nan).to_numpy(), dtype=np.float64)
+        if dt == pl.Float64:
+            values = np.ascontiguousarray(series.to_numpy(), dtype=np.float64)
+        elif dt.is_integer() and series.null_count() == 0:
+            values = np.ascontiguousarray(series.to_numpy(), dtype=np.float64)
+        else:
+            values = np.ascontiguousarray(series.cast(pl.Float64).fill_null(np.nan).to_numpy(), dtype=np.float64)
     except (pl.exceptions.PolarsError, ValueError) as exc:
         raise Refusal(Reason.INVALID_INPUT, {"source": source, "field": name, "decode_error": str(exc)}) from exc
     return Column(values, str(dt).lower())
@@ -701,6 +848,13 @@ def _legal_rows(family: DataFamily, ref: PartitionRef, keys: PartitionKeys, visi
         raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "di_mismatch_rows": int((econ != day_number(
             ref.file_day)).sum()), "file_day": ref.file_day.isoformat(), "di_index": family.di_index})
     extra = keys.extra[rows]
+    if extra.shape[1] == 0 and family.grain != SPARSE_EVENT:
+        if ids.size > 1 and not (ids[1:] > ids[:-1]).all():
+            srt = np.sort(ids)
+            if (np.diff(srt) == 0).any():
+                dup = np.unique(srt[1:][np.diff(srt) == 0]).tolist()[:10]
+                raise Refusal(Reason.INVALID_INPUT, {"source": family.name, "duplicate_ids": dup})
+        return Layout(token, rows, ids, econ, late)
     order = np.lexsort(tuple(extra[:, j] for j in reversed(range(extra.shape[1]))) + (ids, econ))
     rows, ids, econ, extra = rows[order], ids[order], econ[order], extra[order]
     same_key = (np.diff(econ) == 0) & (np.diff(ids) == 0)

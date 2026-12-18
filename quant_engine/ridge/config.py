@@ -31,6 +31,7 @@ class RunOptions:
     shard_days: int
     scheduler: str
     seed: int
+    block_days: int | None = None
 
 
 @dataclass(frozen=True)
@@ -139,13 +140,16 @@ def _series(raw: Any, where: str) -> tuple[SeriesSpec, ...]:
 def _run(raw: Any, where: str) -> RunOptions:
     if not isinstance(raw, dict):
         raise ConfigError(f"{where}: must be a mapping")
-    _reject_unknown(raw, {"mode", "workers", "shard_days", "scheduler", "seed"}, where)
+    _reject_unknown(raw, {"mode", "workers", "shard_days", "scheduler", "seed", "block_days"}, where)
+    bd_raw = raw.get("block_days")
+    block_days = None if bd_raw is None else _get(raw, "block_days", int, where, check=lambda v: v >= 1)
     return RunOptions(_get(raw, "mode", str, where, check=lambda v: v in RUN_MODES, hint=f"one of {RUN_MODES}"),
                       _get(raw, "workers", int, where, default=1, check=lambda v: v >= 1),
                       _get(raw, "shard_days", int, where, default=20, check=lambda v: v >= 1),
                       _get(raw, "scheduler", str, where, default="threads", check=lambda v: v in SCHEDULERS,
                            hint=f"one of {SCHEDULERS}"),
-                      _get(raw, "seed", int, where, default=0))
+                      _get(raw, "seed", int, where, default=0),
+                      block_days=block_days)
 
 
 def _bench(raw: Any, where: str) -> BenchOptions:

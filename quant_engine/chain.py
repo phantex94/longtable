@@ -153,16 +153,16 @@ def run(cfg: PipelineConfig) -> dict:
         from .ridge.lab import run_full, run_incremental, run_sharded
         lab = lab_of(cfg)
         if cfg.run.mode == "full":
-            run_full(lab, days)
+            run_full(lab, days, block_days=cfg.run.block_days)
         elif cfg.run.mode == "incremental":
             run_incremental(lab, days)
         else:
             run_sharded(lab, days, workers=cfg.run.workers, shard_days=cfg.run.shard_days, seed=cfg.run.seed,
-                        scheduler=cfg.run.scheduler)
+                        scheduler=cfg.run.scheduler, block_days=cfg.run.block_days)
     else:
         book, store = book_of(cfg), store_root(cfg) / "alpha"
         if cfg.run.mode == "full":
-            book_backfill(book, store, days, shard_days=len(days))
+            book_backfill(book, store, days, shard_days=len(days), block_days=cfg.run.block_days)
         elif cfg.run.mode == "incremental":
             for d in days:
                 daily_update(book, store, d)
@@ -175,7 +175,8 @@ def run(cfg: PipelineConfig) -> dict:
 def _book_sharded(cfg, book, store, days) -> dict:
     cluster, client = _cluster(cfg.run.workers)
     try:
-        return book_backfill(book, store, days, client=client, shard_days=cfg.run.shard_days)
+        return book_backfill(book, store, days, client=client, shard_days=cfg.run.shard_days,
+                             block_days=cfg.run.block_days)
     finally:
         client.close()
         cluster.close()
@@ -217,7 +218,7 @@ def backfill(cfg: PipelineConfig, start: date | None, end: date | None) -> dict:
     if cfg.ridge is not None:
         from .ridge.lab import run_sharded
         run_sharded(lab_of(cfg), days, workers=cfg.run.workers, shard_days=cfg.run.shard_days, seed=cfg.run.seed,
-                    scheduler=cfg.run.scheduler)
+                    scheduler=cfg.run.scheduler, block_days=cfg.run.block_days)
     else:
         _book_sharded(cfg, book_of(cfg), store_root(cfg) / "alpha", days)
     return {"command": "backfill", "first": days[0].isoformat(), "last": days[-1].isoformat(), "use_days": len(days),
