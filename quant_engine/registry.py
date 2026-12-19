@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from argparse import Namespace
+from argparse import ArgumentParser, Namespace
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,8 +27,14 @@ def _shared_config(args):
 class Command:
     help: str
     execute: Callable[[Namespace, object], dict]
-    configure: Callable[[Namespace], tuple[object, Path]] = _shared_config
+    configure: Callable[[Namespace], tuple[object, Path | None]] = _shared_config
     actions: tuple[str, ...] = ()
+    epilogue: str = ""
+    needs_config: bool = True
+    add_args: Callable[[ArgumentParser], None] | None = None
+
+
+_HINT = "Next: use --dry-run to validate YAML, `guide` for index/sizing, or .agents/skills/longtable-ops/SKILL.md."
 
 
 def _mock(args, cfg):
@@ -159,25 +165,55 @@ def _acceptance(args, cfg):
     return run_acceptance(cfg)
 
 
+def _guide_config(args):
+    return None, None
+
+
+def _guide_args(p: ArgumentParser) -> None:
+    from .eval.guide import add_sizing_args
+    add_sizing_args(p)
+
+
+def _guide(args, cfg):
+    from .eval.guide import run_guide
+    return run_guide(args, COMMANDS)
+
+
 COMMANDS = {
+    "guide": Command("read-only index: commands | configs | layers | sizing (no -c required)",
+                     _guide, _guide_config, ("commands", "configs", "layers", "sizing"),
+                     epilogue=f"Examples: guide commands | guide configs | guide layers | guide sizing --ram-gb 32\n{_HINT}",
+                     needs_config=False, add_args=_guide_args),
     "alpha": Command("check alpha PIT, equivalence, output quality and performance",
-                     _alpha, _alpha_config, ("check",)),
-    "mock": Command("generate mock fixtures (mock/generate.py) listed in a mock config", _mock),
+                     _alpha, _alpha_config, ("check",),
+                     epilogue=f"Config: configs/alpha/check_tiny.yaml (keys: fixture, start, end, raw_budget_mb, alpha)\n{_HINT}"),
+    "mock": Command("generate mock fixtures (mock/generate.py) listed in a mock config", _mock,
+                    epilogue=f"Config: configs/mock/tiny.yaml (keys: fixtures)\n{_HINT}"),
     "barra": Command("Barra case: residualize | dump | evaluate (configs/barra/*.yaml)",
-                     _barra, _barra_config, ("residualize", "dump", "evaluate")),
+                     _barra, _barra_config, ("residualize", "dump", "evaluate"),
+                     epilogue=f"Config: configs/barra/tiny.yaml (keys: out_dir, work_dir, run.variant, run.path)\n{_HINT}"),
     "ridge": Command("Ridge case: fit | infer | run (configs/ridge/*.yaml)",
-                     _ridge, _ridge_config, ("fit", "infer", "run")),
+                     _ridge, _ridge_config, ("fit", "infer", "run"),
+                     epilogue=f"Config: configs/ridge/tiny.yaml (keys: fixture, out, inputs, run.mode)\n{_HINT}"),
     "pipeline": Command("combined chain Barra + Ridge L1 -> L2 -> L3 over every use_day (configs/pipeline/*.yaml)",
-                        _chain),
-    "daily": Command("single-day incremental update of the chain (configs/pipeline/*.yaml, --date)", _chain),
+                        _chain,
+                        epilogue=f"Config: configs/pipeline/tiny.yaml (keys: work_dir, run.mode, run.read_mode)\n{_HINT}"),
+    "daily": Command("single-day incremental update of the chain (configs/pipeline/*.yaml, --date)", _chain,
+                     epilogue=f"Config: configs/pipeline/tiny.yaml with --date YYYY-MM-DD (single-process shared_day)\n{_HINT}"),
     "backfill": Command("date range of the chain in Dask date shards (configs/pipeline/*.yaml, --start/--end)",
-                        _chain),
-    "benchmark": Command("daily-update latency and Dask scaling at scale (configs/benchmark/*.yaml)", _benchmark),
-    "sweep": Command("Ridge K sweep: single process vs Dask threads / processes per K (configs/sweep/*.yaml)", _sweep),
-    "acceptance": Command("all test_matrix items + results/ deliverables (configs/acceptance/*.yaml)", _acceptance),
-    "access": Command("LT-003 data access: grid = A13 scale grid, workload = Issue #5 TC-B1..B5 (configs/access/*.yaml)",
-                      _access, _access_config, ("grid", "workload")),
+                        _chain,
+                        epilogue=f"Config: configs/pipeline/tiny.yaml (keys: run.workers, run.topology=contiguous)\n{_HINT}"),
+    "benchmark": Command("daily-update latency and Dask scaling at scale (configs/benchmark/*.yaml)", _benchmark,
+                         epilogue=f"Config: configs/benchmark/tiny.yaml (keys: layouts, workers, topology)\n{_HINT}"),
+    "sweep": Command("Ridge K sweep: single process vs Dask threads / processes per K (configs/sweep/*.yaml)", _sweep,
+                     epilogue=f"Config: configs/sweep/tiny.yaml (keys: k_sweep, workers, work_dir)\n{_HINT}"),
+    "acceptance": Command("all test_matrix items + results/ deliverables (configs/acceptance/*.yaml)", _acceptance,
+                          epilogue=f"Config: configs/acceptance/tiny.yaml (61/61 mandatory IDs; writes results/)\n{_HINT}"),
+    "access": Command("LT-003 data access: grid = A13 scale grid, workload = Issue #5 TC-B1..B6 (configs/access/*.yaml)",
+                      _access, _access_config, ("grid", "workload"),
+                      epilogue=f"Configs: configs/access/grid_smoke.yaml | configs/access/workload_tiny.yaml\n{_HINT}"),
     "multivalue": Command("TC04 analyst EPS multi-value case: prepare | run | daily (--date) | latency "
                           "(configs/multivalue/*.yaml)", _multivalue, _multivalue_config,
-                          ("prepare", "run", "daily", "latency")),
+                          ("prepare", "run", "daily", "latency"),
+                          epilogue=f"Config: configs/multivalue/tiny.yaml (daily needs --date YYYY-MM-DD)\n{_HINT}"),
 }

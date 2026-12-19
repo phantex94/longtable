@@ -21,14 +21,35 @@ ACTIONS = {name: spec.actions for name, spec in REGISTRY.items() if spec.actions
 
 
 def parser() -> argparse.ArgumentParser:
-    top = argparse.ArgumentParser(prog="python -m quant_engine", description=__doc__.splitlines()[0])
+    epilog = (
+        "Agent hints: run `python -m quant_engine guide [commands|configs|layers|sizing]`, "
+        "use --dry-run to validate YAML, and see .agents/skills/longtable-ops/SKILL.md."
+    )
+    top = argparse.ArgumentParser(
+        prog="python -m quant_engine",
+        description=__doc__.splitlines()[0],
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     sub = top.add_subparsers(dest="command", required=True)
-    for name, text in COMMANDS.items():
-        p = sub.add_parser(name, help=text, description=text)
-        if name in ACTIONS:
-            p.add_argument("action", choices=ACTIONS[name])
-        p.add_argument("-c", "--config", required=True, type=Path, help="YAML config")
-        p.add_argument("--dry-run", action="store_true", help="validate the config and print it, run nothing")
+    for name, spec in REGISTRY.items():
+        p = sub.add_parser(
+            name,
+            help=spec.help,
+            description=spec.help,
+            epilog=spec.epilogue or epilog,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        if spec.actions:
+            if spec.needs_config:
+                p.add_argument("action", choices=spec.actions)
+            else:
+                p.add_argument("action", nargs="?", default=spec.actions[0], choices=spec.actions)
+        if spec.needs_config:
+            p.add_argument("-c", "--config", required=True, type=Path, help="YAML config")
+        p.add_argument("--dry-run", action="store_true", help="validate the config/args and run nothing")
+        if spec.add_args is not None:
+            spec.add_args(p)
         if name == "multivalue":
             p.add_argument("--date", type=date.fromisoformat, help="daily: use_day to update (YYYY-MM-DD)")
         if name == "daily":
@@ -39,8 +60,8 @@ def parser() -> argparse.ArgumentParser:
     return top
 
 
-def configure(args) -> tuple[object, Path]:
-    """Validated config object and the folder its run records go to."""
+def configure(args) -> tuple[object, Path | None]:
+    """Validated config object and the folder its run records go to (None for read-only commands)."""
     return REGISTRY[args.command].configure(args)
 
 
@@ -82,8 +103,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"refusal": "invalid_config", "error": str(exc)}), file=sys.stderr)
         return 2
     if args.dry_run:
-        print(json.dumps({"command": args.command, "action": getattr(args, "action", None), "valid": True,
-                          "config": str(args.config)}, indent=2))
+        payload = {"command": args.command, "action": getattr(args, "action", None), "valid": True}
+        if getattr(args, "config", None) is not None:
+            payload["config"] = str(args.config)
+        print(json.dumps(payload, indent=2))
         return 0
     started = datetime.now(timezone.utc)
     try:
@@ -95,6 +118,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"refusal": "not_owned", "error": str(exc)}), file=sys.stderr)
         return 2
     summary = summary if isinstance(summary, dict) else {"result": summary}
+    if folder is None:
+        print(json.dumps(summary, indent=2, default=str))
+        return 0 if _succeeded(args.command, getattr(args, "action", None), summary) else 1
     path = record(folder, args, argv, summary, started)
     print(json.dumps({**summary, "run_record": str(path)}, indent=2, default=str))
     return 0 if _succeeded(args.command, getattr(args, "action", None), summary) else 1

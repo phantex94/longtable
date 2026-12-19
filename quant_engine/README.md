@@ -32,6 +32,7 @@ python -m quant_engine <command> [<action>] -c <yaml> [--date D | --start D --en
 | `multivalue prepare\|run\|latency -c configs/multivalue/tiny.yaml` | `multivalue` | TC04 analyst EPS: mock fixture, every use_day of the four groups in `run.mode`, M-07 single-day latency per stage → `results/multivalue/<profile>/daily_latency.csv` |
 | `multivalue daily -c configs/multivalue/tiny.yaml --date 2021-01-04` | `multivalue` | one incremental use_day of the TC04 groups on the existing store, stage ledger |
 | `acceptance -c configs/acceptance/tiny.yaml` | `acceptance` | every test_matrix item + `results/` deliverables (also `python -m quant_engine.acceptance --profile tiny`) |
+| `guide [commands\|configs\|layers\|sizing]` | none (read-only) | compact JSON index of commands, shipped YAML configs, 4-layer rules, and SOP worker/cache sizing (`--tickers`, `--days`, `--backdays`, `--alphas`, `--daily-fields`, `--kernel-ms`, `--ram-gb`) |
 
 YAML files are validated on load (unknown, missing or mistyped fields name the file and the dotted field; exit 2).
 Every run prints a JSON summary and writes a run record (argv, YAML text, summary) under the config's work
