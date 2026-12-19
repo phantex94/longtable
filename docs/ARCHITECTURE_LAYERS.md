@@ -4,7 +4,7 @@ An import points from the caller to its dependency. A higher layer can use any l
 
 | Layer | Owns | May use |
 |---|---|---|
-| 0 · Backbone | `api`, records, calendar and PIT, catalog, alignment, planner, runtime, storage, profiling, owned directories, segmented blocks, `access/` and `utils/` | Backbone |
+| 0 · Backbone | `api`, records, calendar and PIT, catalog, alignment, planner, runtime, storage, projection, profiling, owned directories, segmented blocks, `access/` and `utils/` | Backbone |
 | 1 · Lifecycle | `lifecycle/` owns sample selection, refits, candidates, pins, inference and execution order | Backbone and lifecycle |
 | 2 · Operators | `operators/barra/` and `operators/multivalue/` | Backbone and the operator's own package |
 | 2 · Models | `models/ridge/` and future model packages | Backbone, lifecycle and the model's own package |

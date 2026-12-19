@@ -1,0 +1,23 @@
+# python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml
+case: alpha_check
+work_dir: data/alpha/check_tiny
+fixture:
+  workload: configs/access/workload_tiny.yaml
+start: "2023-02-13"
+end: "2023-02-17"
+raw_budget_mb: 128
+alpha:
+  module: quant_engine.eval.access.workload_alphas
+  class: MultiOutputVecAlpha
+  meta:
+    name: check_signals
+    version: "1"
+    level: L1
+    outputs: [sig_00, sig_01, sig_02, sig_03, sig_04, sig_05, sig_06, sig_07, sig_08, sig_09]
+    reads:
+      - {family: mkt/ohlcv, fields: [close, open, volume], lookback: 20}
+      - {family: mkt/microstructure, fields: [spread, imbalance, signed_vol, trade_vol], lookback: 20}
+      - {family: mkt/valuation, fields: [pe, pb, mkt_cap], lookback: 20}
+      - {family: fund/events, fields: [eps, rev_growth], lookback: 20}
+      - {family: alt/sentiment, fields: [sentiment, buzz], lookback: 20}
+    params: {backdays: 20, allow_inf: true}

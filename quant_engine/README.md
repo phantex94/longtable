@@ -26,6 +26,7 @@ python -m quant_engine <command> [<action>] -c <yaml> [--date D | --start D --en
 | `backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09` | `pipeline` | date range in P contiguous date ranges by default (`run.workers`, `run.topology`) |
 | `benchmark -c configs/benchmark/tiny.yaml` | `benchmark` | daily-update latency per stage, single vs Dask, backfill scaling |
 | `sweep -c configs/sweep/tiny.yaml` | `sweep` | Ridge K sweep (K from lab.json `k_sweep`): single process vs Dask threads / processes per K, lanes L1 / plan / J_t prepare / fits / infer, BLAS + Polars pinned per process (`quant_engine/eval/ridge/sweep.py`) |
+| `alpha check -c configs/alpha/check_tiny.yaml` | `alpha_check` | PIT, mode parity, per-field diagnostics and cache sizing |
 | `access grid -c configs/access/grid_smoke.yaml` | access bench YAML | LT-003 A13 scale grid (`quant_engine/eval/access/bench.py`) |
 | `access workload -c configs/access/workload_tiny.yaml` | `access_workload` | Issue #5 realistic rolling-window, multi-output & alpha-parallel workload benchmark TC-B1..B6 (`quant_engine/eval/access/workload.py`) |
 | `multivalue prepare\|run\|latency -c configs/multivalue/tiny.yaml` | `multivalue` | TC04 analyst EPS: mock fixture, every use_day of the four groups in `run.mode`, M-07 single-day latency per stage → `results/multivalue/<profile>/daily_latency.csv` |
@@ -36,6 +37,75 @@ YAML files are validated on load (unknown, missing or mistyped fields name the f
 Every run prints a JSON summary and writes a run record (argv, YAML text, summary) under the config's work
 folder (`<work_dir>/runs/`, `data/runs/`). `--dry-run` validates only. Profiles: `configs/*/{tiny,dev}.yaml`
 (+ `realistic` where run). `tests/test_docs_cli.py` checks every command shown in the docs and config comments.
+
+## Check an alpha and inspect its output
+
+```bash
+python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml --dry-run
+python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml
+```
+
+The [example](../configs/alpha/check_tiny.yaml) builds a synthetic fixture on first use.
+To use an existing fixture, set `fixture` to its directory with `calendar.json`, `families/` and
+the partition manifest. Supply an inclusive `start` and `end` and optionally a `snapshot`.
+Use an importable `module`, `class` and inline `meta` as shown, or set `alpha` to the JSON path
+of a trusted Alpha with a sibling Python file. Supply parent definitions in the `upstream`
+list for L2/L3. Paths are relative to the repository root unless absolute.
+
+The CLI writes `work_dir/alpha_check.json` and prints a summary. Each invocation uses fresh stores
+under `store` (default `work_dir/stores`). The full run preloads date blocks. Incremental execution
+opens a fresh engine each day. The independent run gives each group its own reads. The check
+compares receipts, keys, masks, numerical differences, daily cross-sectional Spearman correlations
+between runs and bit patterns. Any non-FRESH target day or failed research parity fails the check.
+Bitwise parity is reported separately. A passing check does not authorize production release.
+
+- The PIT ledger counts late rows once per partition per decision cutoff. Timings in milliseconds
+  cover incremental days, including projected reads and commits.
+- Coverage is emitted rows divided by the day's PIT axis, pooled over fresh days. Observed means
+  finite and neither filled nor structurally absent. Observed, filled, absent and NaN percentages
+  use emitted rows. A filled cell can also be absent. Missing marks yield unknown rates.
+- Outliers exceed five daily standard deviations among finite values. Lag-1 averages Pearson
+  correlations on common finite instrument IDs across adjacent fresh sessions.
+- The `raw_budget_mb` recommendation estimates two daily panel windows, masks, raw fields and
+  decoded keys. It excludes sparse history, other caches and process overhead. A warning leaves
+  the configured budget unchanged.
+
+After running the Tiny example, inspect the same PIT window interactively.
+
+```python
+from pathlib import Path
+from quant_engine.access import xs_demean
+from quant_engine.api import open_context, project_panel
+from quant_engine.eval.alpha_check import load_config
+import json
+
+cfg = load_config("configs/alpha/check_tiny.yaml")
+with open_context(cfg, cfg.alpha, cfg.start) as ctx:
+    close = ctx.read("mkt/ohlcv.close", lookback=20)
+    pe = ctx.read("mkt/valuation.pe", lookback=20)
+    prices, ratios = ctx.align(close, pe, coverage="intersection")
+    print(xs_demean(prices).values.shape)
+
+report = json.loads((cfg.work_dir / "alpha_check.json").read_text())
+store = Path(report["store"]) / "full"
+days = [row["day"] for row in report["pit"]]
+panel = project_panel(store, cfg.alpha.meta.name, days, [5, 1, 9999],
+                      fields=["sig_03", "sig_00"], include_masks=True)
+print(panel.values.shape, panel.present.sum())
+```
+
+`open_context` also accepts a fixture directory and an Alpha JSON path. Call `ctx.close()` when
+working outside a `with` block. L2/L3 contexts require a configuration whose `store` points to the
+committed same-day parent store. A non-fresh input refuses the live context.
+
+`project_panel` reads only committed FRESH scalar outputs. It accepts an OutputStore or its root.
+Specify `snapshot` when a group has multiple snapshots. Caller order and repeated permanent IDs
+are preserved. A future listing cannot enter a computed cross-section through this grid.
+Missing rows and degraded days have NaN values, false presence and true absence. Unmarked
+emitted rows carry false flags. The default result is a contiguous float64 array [T, N, C].
+Pass `dtype` for another floating dtype, `mmap_path` for a new memory-mapped file, or `squeeze=True`
+to drop the last values dimension for one field. With `include_masks=True`, the result also contains
+`days`, `tickers`, `fields`, `present[T,N]`, `filled[T,N,C]` and `absent[T,N,C]`.
 
 ## S4 modules
 

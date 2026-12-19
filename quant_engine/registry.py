@@ -81,6 +81,17 @@ def _ridge(args, cfg):
     return {"command": "ridge infer", "book_reads": len(out["book_reads"]), "opens": out["opens"]}
 
 
+def _alpha_config(args):
+    from .eval.alpha_check import load_config
+    cfg = load_config(args.config)
+    return cfg, cfg.work_dir / "runs"
+
+
+def _alpha(args, cfg):
+    from .eval.alpha_check import run_check
+    return run_check(cfg)
+
+
 def _access_config(args):
     if args.action == "workload":
         from .eval.access.workload import load_config
@@ -149,6 +160,8 @@ def _acceptance(args, cfg):
 
 
 COMMANDS = {
+    "alpha": Command("check alpha PIT, equivalence, output quality and performance",
+                     _alpha, _alpha_config, ("check",)),
     "mock": Command("generate mock fixtures (mock/generate.py) listed in a mock config", _mock),
     "barra": Command("Barra case: residualize | dump | evaluate (configs/barra/*.yaml)",
                      _barra, _barra_config, ("residualize", "dump", "evaluate")),
