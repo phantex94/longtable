@@ -106,3 +106,11 @@ Edits here never change the business contract, acceptance thresholds or referenc
   outputs without importing evaluation code. The live context also uses the backbone.
 - Documented the Layer 3 alpha check, diagnostic denominators and working-set estimate in
   quant_engine/README.md. The check reuses the Engine and keeps its three runs isolated.
+
+## 2026-12-20 — repository cleanup (docs)
+- Removed obsolete delivery files (`MANIFEST.sha256`, `START_ASTRA.md`, `QA_REPORT.md`,
+  `IMPLEMENTATION_PLAN.md`) and the internal `docs/intent/` YAMLs. Moved the historical math contracts
+  from `references/` to `docs/archive/references/`, so only `reference/oracles.py` keeps that name.
+- Updated LT-003 status, TC01 / TC02 module paths and CLI examples, the open-items summary in
+  `results/DECISIONS.md`, and the sub-directory READMEs for the `operators/`, `models/`, `lifecycle/` and
+  `eval/` layout. Reason: stale paths and prose; no business contract, threshold or reference changed.

@@ -1,5 +1,16 @@
 # Decisions, assumptions and open items
 
+## Active OPEN items (2026-12-20)
+
+| # | Open question | Blocks |
+|---|---|---|
+| D1 | Business value for `max_fallback_depth` (null in `config/lab.json`; every receipt carries `release_gate: ["max_fallback_depth_unset"]`) | strict production release |
+| O2 | Cross-machine and multi-thread bitwise proof; bitwise equality is measured on one machine with one BLAS thread only (B12, R10) | strict production release (`NOT_APPROVED`) |
+| M1 | Default `staleness_days` for multi-value alphas (90 calendar days, provisional) | default number only |
+| S8 | Whether to reduce the fixed publication overhead (staging write, read-back verify, commit, three fsyncs) | performance only |
+
+Closed since first logged: P15, P18 and R14 (see their rows). The tables below are the historical log.
+
 Shared log: LTQE-1 (core) writes the first entries; LTQE-2 / LTQE-3 / D append below.
 
 ## LTQE-1 — S0 + S1 core (2026-12-17)
@@ -22,10 +33,10 @@ Shared log: LTQE-1 (core) writes the first entries; LTQE-2 / LTQE-3 / D append b
 | P12 | Parent quarantined at runtime | Child falls back with `parent_degraded` exactly like a planned parent degradation: the chain continues (depth + 1) through earlier fallbacks; UNAVAILABLE only if there is no legal predecessor | assumption |
 | P13 | Training day whose L1 feature day is not FRESH (fallback, unavailable or quarantined) | `EXCLUDED` / `feature_degraded`; every required L1 is checked, the list is mandatory; the calendar slot stays, no row is reused | follows lab.json `training_fallback_policy` |
 | P14 | Snapshot label and idempotency | The snapshot label defaults to the fixture folder name and must be unique per frozen manifest within one store; a committed receipt is reused only with the same operator version (else `content_conflict`) | assumption |
-| P15 | Engine cache | A day computed to confirm its status is kept in memory until committed; fine at tiny/dev, to be bounded before realistic scale (D) | open for D |
+| P15 | Engine cache | A day computed to confirm its status is kept in memory until committed; fine at tiny/dev, to be bounded before realistic scale (D) | closed 2026-12-19: computed frames are dropped at commit and day / block frames on release |
 | P16 | Effective vs manifest-level plans | `resolve_day` / a bare `Planner` give manifest-level plans; only `Engine.planner` confirms FRESH days by content (quarantine, runtime parent degradation) and marks plans `effective`. `resolve_training_day` refuses non-effective feature plans | assumption |
 | P17 | Label absent at fit cutoff | `label_not_mature` only when a committed label exists but is not yet available; missing/corrupt keep their own reason so a fit can refuse on a data fault | assumption |
-| P18 | Receipt lookup cost | `OutputStore.receipt()` re-reads receipts.jsonl on every call; fine at tiny, to be indexed before realistic scale (D) | open for D |
+| P18 | Receipt lookup cost | `OutputStore.receipt()` re-reads receipts.jsonl on every call; fine at tiny, to be indexed before realistic scale (D) | closed: R12, then the O(1) receipts index (2026-12-19) |
 
 ## LTQE-2 — S2 Barra residualization (2026-12-17)
 
@@ -66,7 +77,7 @@ Shared log: LTQE-1 (core) writes the first entries; LTQE-2 / LTQE-3 / D append b
 | R11 | Infer tolerance | atol = rtol = 1e-9 vs oracle features × reference β, reported as provisional (O1) | per O1 |
 | R12 | Core change: receipts index | `OutputStore.receipts()` parses only newly appended lines and `receipt()` is a dict lookup; dev scale was quadratic (closes P18 for the store side) | done, T-01..T-14 green |
 | R13 | Core change: operator provenance and `MODEL_NOT_READY` | An operator may return `(ids, values, provenance)`; `provenance["model_ref"]` is written to the receipt (fallbacks carry the resolved day's model id). `Reason.MODEL_NOT_READY` from an operator is a runtime whole-group fallback like `PARENT_DEGRADED` | done, T-01..T-14 green |
-| R14 | Core change: long fallback chains | `Planner.fallback` resolves unmemoised predecessors oldest-first; 512 warm-up days of `model_not_ready` exceeded Python's recursion limit at dev. Cost: a fresh engine whose first day falls back walks back to the calendar start (or the first memoised day), confirming each earlier day from its receipt or by computing it. Measured at dev: a 20-day L2/L3 block from use-day 520 with no earlier L2 committed took 1.05 s (57 kernel runs, the block's own); the same block inside warm-up 0.26 s. Also applies to Barra shards; bounding the walk at the first committed receipt is open for D | done, T-01..T-14 green; cost open for D |
+| R14 | Core change: long fallback chains | `Planner.fallback` resolves unmemoised predecessors oldest-first; 512 warm-up days of `model_not_ready` exceeded Python's recursion limit at dev. Cost: a fresh engine whose first day falls back walks back to the calendar start (or the first memoised day), confirming each earlier day from its receipt or by computing it. Measured at dev: a 20-day L2/L3 block from use-day 520 with no earlier L2 committed took 1.05 s (57 kernel runs, the block's own); the same block inside warm-up 0.26 s. Also applies to Barra shards; bounding the walk at the first committed receipt is open for D | done, T-01..T-14 green; cost closed 2026-12-19: fallback walks stop at the first verified committed predecessor receipt |
 | R15 | Dask | Thread and process schedulers (`dask.compute`), workers 1/4/8; `distributed.LocalCluster` also starts on this Mac but is not needed for these sizes | decided |
 | R16 | Scale | Tiny and dev only; realistic/full_scale (3000 × 100 × 2520) belong to stage D (O3) | per roadmap |
 

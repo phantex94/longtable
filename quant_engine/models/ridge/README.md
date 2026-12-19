@@ -25,7 +25,9 @@ summary = run_pipeline(cfg)                       # run.mode: full | incremental
 `run_sharded` (Dask date shards in random order for order-invariance tests: parallel block-preloaded
 L1 and `J_t` prepare with `commit_batch`, sequential fits in date order, parallel block-preloaded L2/L3 infer
 with cached verified `ModelBook` pins) call the same kernels; their outputs are compared in R11. Every lane
-returns its measured I/O (`io_counts`).
+returns its measured I/O (`io_counts`). The lane and run functions live in `quant_engine.lifecycle.execution`
+(shared by every model); `quant_engine.models.ridge` re-exports `run_full`, `run_incremental`, `run_backfill`,
+`run_sharded` and adds `run_pipeline`.
 
 ## Rules the code enforces
 - **Reads** go through the LT-003 access layer: L1/L2/L3 are `Alpha` subclasses (`L1Passthrough`, `L2Infer`,

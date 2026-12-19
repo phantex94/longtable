@@ -6,7 +6,7 @@
 
 这个案例非常合适。因为 Barra 正交涉及的核心计算不是时序计算，而是同一个横截面上，大量不同 Coverage 的 Alpha 共享同一组风险暴露矩阵。
 
-我回顾了之前的 Barra WLS 缓存设计，以及 12 月 4 日更新的 [WLS Solver 工程实施契约](../references/WLS_Solver_Implementation_Contract.md)。这套算法可以基本完整地迁移到新的 LongTable 框架中。
+我回顾了之前的 Barra WLS 缓存设计，以及 12 月 4 日更新的 [WLS Solver 工程实施契约](archive/references/WLS_Solver_Implementation_Contract.md)。这套算法可以基本完整地迁移到新的 LongTable 框架中。
 
 而且这个案例恰好能够体现出新架构的核心优势：LongTable 负责数据对齐，Dense Block 负责数值计算，预分解与缓存机制负责消除重复计算。
 
@@ -747,13 +747,14 @@ $$
 
 结果 CSV 字段：scenario, date, seed, n, r, m, coverage, unique_masks, route, workers, shard_days, cold_warm, parquet_reads, bytes_read, scan_ms, align_ms, basis_ms, gram_ms, rhs_ms, solve_ms, verify_ms, write_ms, elapsed_ms, peak_rss_mb, fallback_count, quarantine_count, relative_weighted_err, relative_raw_err, rank_agreement, parity_pass, snapshot_id。每个场景多次重复，记录 P50/P95；失败也计入，不能只报 fast path。
 
-本地交付（已实现，LTQE-2 / LTQE-4）：
+本地实现：
 
 ```txt
-quant_engine/barra/{basis,kernel,operator,evaluate,config,pipeline,acceptance}.py   # B0..B4
-quant_engine/{book,chain,benchmark}.py                # 多组 Alpha、组合链、日更延迟基准
-configs/barra/{tiny,dev,realistic}.yaml               # 全部运行参数（YAML，加载时校验）
-tests/test_barra_{kernel,engine,config}.py
+quant_engine/operators/barra/{basis,kernel,operator,config}.py   # Barra L1 算子：基、路线、B0..B3
+quant_engine/eval/barra/{pipeline,evaluate,acceptance}.py        # B4 Dask 日期块、误差/路线表、计时与验收
+quant_engine/{book,chain,benchmark}.py                           # 多组 Alpha、组合链、日更延迟基准
+configs/barra/{tiny,dev,realistic}.yaml                          # 全部运行参数（YAML，加载时校验）
+tests/test_barra_{kernel,engine,config}.py、tests/barra/
 results/barra/<profile>/ 与 results/{timings.csv, correctness.csv, run_manifest.json, REPORT.md}
 ```
 
@@ -764,7 +765,8 @@ python -m quant_engine mock -c configs/mock/tiny.yaml
 python -m quant_engine barra residualize -c configs/barra/tiny.yaml
 python -m quant_engine barra dump -c configs/barra/tiny.yaml
 python -m quant_engine barra evaluate -c configs/barra/dev.yaml       # 误差表、路线表、B0..B4 计时
-python -m quant_engine.acceptance --case barra --profile dev           # B01..B12
+python -m quant_engine acceptance -c configs/acceptance/dev.yaml     # 全部必选项，含 B01..B12
+python -m quant_engine.acceptance --case barra --profile dev           # 仅 Barra 案例 B01..B12
 python -m quant_engine benchmark -c configs/benchmark/dev.yaml         # 单日增量更新延迟与 Dask 扩展
 ```
 

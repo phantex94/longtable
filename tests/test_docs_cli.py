@@ -18,10 +18,10 @@ import pytest
 from quant_engine import acceptance, cli
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_DIRS = {".venv", "data", "results", "references", ".git", "intent"}   # references/: read-only legacy contracts
+SKIP_DIRS = {".venv", "data", "results", ".git"}
+ARCHIVE = ("docs", "archive")                                               # read-only historical contracts
 HISTORY = {"docs/CHANGELOG.md", "results/DECISIONS.md"}                     # history may name what was removed
-REMOVED = ("generate_mock.py", "benchmark_barra.py", "benchmark_ridge.py", "mock.generate_daily",
-           "quant_engine/cli.py, LTQE-4 负责", "LTQE-4 owns")
+REMOVED = ("generate_mock.py", "benchmark_barra.py", "benchmark_ridge.py", "mock.generate_daily")
 COMMAND = re.compile(r"python3? (?:-m quant_engine(?:\.[\w.]+)?|[\w./-]+\.py)(?:[^`|#\n(]*)")
 PLACEHOLDERS = {"<profile>": "tiny", "tiny|dev": "tiny", "core|barra|ridge": "ridge", "residualize|dump": "residualize",
                 "fit|infer|run": "fit", "full|incremental|sharded": "full"}
@@ -33,7 +33,8 @@ def doc_files() -> list[Path]:
     out = []
     for path in sorted(ROOT.rglob("*")):
         rel = path.relative_to(ROOT)
-        if path.suffix in (".md", ".yaml") and not (set(rel.parts) & SKIP_DIRS) and rel.as_posix() not in HISTORY:
+        skipped = set(rel.parts) & SKIP_DIRS or rel.parts[:2] == ARCHIVE or rel.as_posix() in HISTORY
+        if path.suffix in (".md", ".yaml") and not skipped:
             out.append(path)
     return out
 

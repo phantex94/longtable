@@ -1,8 +1,8 @@
 # LT-003｜Data Access Engine — Data Family、共享 Alignment、Coverage/Fill Policy 与 Ring Buffer
 
-> 版本 v0.2 · 2026-12-17 · 状态：待本地开发 · 类别：Architecture。离线转存自用户的 Notion 设计页（2026-12-18 由 Coordinator 抓取），供 DevKit 本地开发使用，无需访问 Notion。用户声明：本文件优先级高于 DevKit 内其他材料。
+> 版本 v0.2 · 2026-12-17 · 状态：已实施（`quant_engine/access/`） · 类别：Architecture。本文件是数据访问与 `ctx` 的最高优先级契约，与仓库内其他规格冲突时以本文件为准；实现与用法见 [quant_engine/access/README.md](../quant_engine/access/README.md)。
 
-> 本页记录 2026-12-17 对 LongTable Quant Engine 的新增约束与设计修订。它是四篇既有文档的独立补充，不替换原始架构、PIT 合同及两个 Test Case。最新用户约束为强制要求；算法、接口和物理执行建议为待开发设计。TC03 作为新增验收范围，尚未实现或正式验收。
+> 本页记录 2026-12-17 对 LongTable Quant Engine 的新增约束与设计修订。它是四篇既有文档的独立补充，不替换原始架构、PIT 合同及两个 Test Case。用户约束为强制要求；算法、接口和物理执行建议已在 `quant_engine/access/` 实施。TC03 验收项（A01..A13、LT003-S5）列于 [acceptance/test_matrix.csv](../acceptance/test_matrix.csv)，当前仅在合成数据上通过研究级门禁。
 
 ## 1. 修订背景与用户确认的约束
 
@@ -256,7 +256,7 @@ Mock Data：合成 Data Family Registry（差异列名、日历、lag、dtype）
 - 推荐而未强制具体实现：Data Access Engine 模块划分、压缩 bitset、直接地址 Map、按 DI/依赖组批处理、缓存粒度及 warm worker、TC03 实验规模。
 - 在外部接口上，所有 Alpha 通过受控 ctx.read/ctx.align 声明输入，而非直接拼文件路径、Pandas merge 或自由改变时间语义；允许用户自行表达 Coverage、Fill 和 Sample Policy。
 - 不额外要求永久数据副本或所有历史 Dense 化；正确性只依赖合法输入快照和可复现 kernel。严格遵守既有输出声明、多字段一次 I/O 与 L1/L2/L3 依赖。
-- 本说明未实施新代码，也未更新之前发布的离线开发包。后续把本页及 TC03 的配置/夹具/验收条目补入 DevKit 时，需要确保无外部 Notion 依赖。
+- 本契约已由 `quant_engine/access/` 实施。TC03 的夹具生成器（`mock/tc03.py`，同时写出夹具自带的 Data Family JSON）、种子 Data Family（`config/families/`）与验收条目（`acceptance/test_matrix.csv`）均在仓库内，不依赖外部 Notion 页面。
 
 ## 关联文档
 

@@ -1,7 +1,9 @@
-# quant_engine.operators.barra — LT-TC01 Barra residualization (LTQE-2)
+# quant_engine.operators.barra — LT-TC01 Barra residualization
 
 Prepared Barra residualization on the core Engine (`quant_engine.api`). Pure Python: NumPy, Polars, Dask,
 mpmath (80-digit route). Every run parameter comes from one YAML config (`configs/barra/*.yaml`).
+The operator (`basis.py`, `kernel.py`, `operator.py`, `config.py`) lives here; run, evaluate, benchmark,
+dump and acceptance harnesses live in Layer 3 under `quant_engine/eval/barra/`.
 
 ## Interface
 
@@ -23,17 +25,16 @@ summary = run_barra(load_config("configs/barra/tiny.yaml"))   # tables + timings
 | `benchmark(config)` | paired timings (warm-up + repetitions, paths interleaved), restart / incremental / Dask parity vs B3 |
 | `run_barra(config)` | all of the above, written to `config.out_dir` |
 
-CLI (all parameters from the YAML; the optional `run:` block names variant, path, store and dump file):
-`python -m quant_engine barra residualize -c configs/barra/tiny.yaml`, `python -m quant_engine barra dump -c configs/barra/tiny.yaml`
-(selects only the requested `output_group`, `snapshot`, and `operator_version`, exports identity columns, and enforces
-`(use_day, instrument_id)` uniqueness), `python -m quant_engine barra evaluate -c configs/barra/tiny.yaml` (= `run_barra`;
-writes `out_dir`). Fixture reuse compares generator, seed, shape, scenario, masks, and Data Family / dataset registry
+CLI actions `barra residualize`, `barra dump` and `barra evaluate` (= `run_barra`, writes `out_dir`) take the
+Barra YAML; its optional `run:` block names variant, path, store and dump file. `dump` selects only the requested
+`output_group`, `snapshot` and `operator_version`, exports identity columns, and enforces `(use_day, instrument_id)`
+uniqueness. Fixture reuse compares generator, seed, shape, scenario, masks, and Data Family / dataset registry
 directly (`fixture_spec.json`) and allocates a sibling snapshot directory on mismatch without overwriting prior fixtures.
 Many Barra groups on one Engine (shared basis, one store) are the alpha book in `quant_engine/book.py`.
 
 Acceptance: `python -m quant_engine.acceptance --profile tiny|dev --case barra [--config ...]` runs
-`tests/test_barra_*.py` at that profile, then `run_barra`, and writes `correctness.csv`, `run_manifest.json`,
-`test_log.txt`.
+`tests/test_barra_kernel.py` and `tests/test_barra_engine.py` at that profile, then `run_barra`, and writes
+`correctness.csv`, `run_manifest.json`, `test_log.txt`.
 
 ## Data flow for one use_day
 1. `barra_spec` is an L1 output group over `barra/exposure`, `barra/weight`, `barra/raw_alpha`

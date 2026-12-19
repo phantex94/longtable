@@ -194,9 +194,9 @@ python -m pytest -q
 | [mock/](mock/README.md)、[reference/oracles.py](reference/oracles.py)、[checks/](checks/)、[tests/](tests/) | 合成数据生成器、独立数值参考、种子检查与测试套件 |
 | [acceptance/ACCEPTANCE.md](acceptance/ACCEPTANCE.md)、[acceptance/test_matrix.csv](acceptance/test_matrix.csv)、[results/REPORT.md](results/REPORT.md)、[results/DECISIONS.md](results/DECISIONS.md) | 验收规范、必选矩阵与已跟踪的 Markdown 报告 |
 
-**文档冲突优先级**：`LT-003` > `LT-002` > `ARCHITECTURE_LAYERS` / `IMPLEMENTATION_PLAN` / `acceptance/ACCEPTANCE` / `config/lab.json` > `LT-001` / `LT-TC01` / `LT-TC02` > `references/`。
+**文档冲突优先级**：`LT-003` > `LT-002` > `ARCHITECTURE_LAYERS` / `acceptance/ACCEPTANCE` / `config/lab.json` > `LT-001` / `LT-TC01` / `LT-TC02` > `docs/archive/references/`。
 
-> **历史追溯材料**：[START_ASTRA.md](START_ASTRA.md)、[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)、[QA_REPORT.md](QA_REPORT.md) 与 [references/](references/) 仅保留作为早期开发规格与数学追溯记录；当前可执行接口与行为一律以 `quant_engine/` 代码、本 `README.md` 与 `guide` 输出为准。
+> **历史追溯材料**：[docs/archive/references/](docs/archive/references/) 仅保留作为早期数学合同的离线追溯记录；当前可执行接口与行为一律以 `quant_engine/` 代码、本 `README.md` 与 `guide` 输出为准。
 
 ## 不包括的范围
 
