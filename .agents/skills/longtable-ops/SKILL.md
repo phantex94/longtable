@@ -1,0 +1,86 @@
+---
+name: longtable-ops
+description: Unified Scenario Analyzer and Router for LongTable Quant Engine operations. Use when running backfills or daily production batches, authoring or refactoring M4 alphas, projecting panels or modeling (Barra/Ridge/Tree/MLP), modifying engine layers or running acceptance checks, or looking up CLI commands and YAML configs.
+---
+
+# LongTable Operations Hub (`longtable-ops`)
+
+Single unified entry point for all `quant_engine` workflows.
+**Do NOT load every reference file.** Extract the intake signals below, apply the sizing formulas, and load **ONLY 1–2 matching sub-spaces** under `references/`.
+
+## 1. Quick Intake Signals (Extract Before Routing)
+
+Capture these 5 signals from the user request (ask only if an omitted signal changes the topology):
+
+1. **Task verb**: backfill / daily production / author alpha / project panel or model / modify engine or accept / inspect CLI or config
+2. **Window length `T`**: short (`1–5d`) vs long (`20d`–`300d`–`10y`)
+3. **Alpha count `A` & co-reading**: `1` or correlated variants vs `50–500` independent alphas
+4. **Per-alpha-day compute `K`**: lightweight (`< 5 ms/alpha-day`) vs heavy (`30–80+ ms/alpha-day`)
+5. **Hardware budget**: physical CPU cores and available RAM `R` (GB)
+
+## 2. Global Golden Rules & Sizing Formulas
+
+Compute parameters explicitly — never guess:
+
+- **Worker cap `P`**:
+  `P = min(cpu_physical_cores, max(1, floor(avail_ram_gb / 2.0)))`
+  (Measured `B5_heavy` worker peak RSS is `1.76 GB`; reserve `2.0 GB`/worker.)
+- **Raw ring cache budget**:
+  `raw_budget_mb = max(256, ceil(2 * backdays * tickers * daily_fields * 8 / 1e6 * 1.35))`
+  (At `N=5000, W=120, C=10`, minimum is `256 MB`; `512–1024 MB` recommended for heterogeneous multi-dataset workloads.)
+- **Task granularity**: **`tasks == P`** — never slice finer than the shared context.
+- **Process & thread pinning**: `processes=True`, **`threads=1`** in every worker:
+  `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `POLARS_MAX_THREADS=1`.
+- **Memory hygiene**: always call `release_engine(eng)` after each shard/task to clear rings and break `Engine <-> Planner` cycles.
+
+Dynamic sizing helper (no config file required):
+
+```bash
+python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
+python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alphas 50 --kernel-ms 80 --ram-gb 32
+```
+
+## 3. Scenario Router (Load ONLY 1–2 Sub-Spaces)
+
+| Intent / Signals | Load Sub-Space | Primary Mode / Live Entry | Measured Anchor / Anti-Pattern |
+|---|---|---|---|
+| Backtest, backfill, history rebuild (`T >= 20d`, `1` or few alphas / correlated variants) | [references/research-backfill.md](references/research-backfill.md) | Scenario 1 Time-Parallel (`topology="contiguous"`, `shards=P`, `block_days=20~30`, `1xK` multi-output) | `TC-B1` `6.73s` / `B3` `7.45s` / `B5_heavy` `17.34s` (`1.76 GB` RSS); avoid cold small shards (`11.25x` halo) |
+| Daily update or short window (`T = 1–5d`, `50–500` alphas) | [references/daily-production.md](references/daily-production.md) | Scenario 2A Alpha-Parallel (`chunks=P`, `read_mode="shared_day"`) if `K >= 5 ms`; Scenario 2B single-process `shared_day` if `K < 5 ms` | `2.47s` 1d / `10.55s` 5d vs `11.12s` / `25.40s` `1-alpha/task` (`50x` I/O) |
+| Write/refactor Alpha, `ReadDecl`, `with_values`, `xs_*`, `±inf` handling | [references/alpha-authoring.md](references/alpha-authoring.md) | Live M4 Pit-of-Success API (`ctx.read`, `ctx.align`, `ctx.emit(series.with_values(...))`, `inf_sanitized`) | Avoid `ctx.emit_rows` and wasteful `np.concatenate` 3D copies |
+| Export `[T, N, C]` / `memmap`, run `alpha check`, `open_context`, Barra, Ridge, Tree/MLP | [references/matrix-projection-and-modeling.md](references/matrix-projection-and-modeling.md) | Live M5 `project_panel(...)`, `alpha check`, `open_context`, Layer 2 Barra/Ridge & `Trainer`/`Predictor` | `project_panel` `110.7 ms` (`300x5000x10`); zero PIT leakage |
+| Modify `quant_engine/`, add module/operator/model, fix bug, run acceptance | [references/engine-maintenance.md](references/engine-maintenance.md) | 4-layer AST guard, sibling isolation, `test_lifecycle.py`, `test_docs_cli.py`, `configs/acceptance/tiny.yaml` | 61/61 mandatory IDs; no upward/sibling imports |
+| Unknown command, YAML schema, `--dry-run`, JSON run record, exit codes | [references/cli-context-map.md](references/cli-context-map.md) | 13 live CLI commands, `guide`, `configs/` map, `--help` epilogues | Use CLI `--dry-run` before reading large modules |
+
+### Common Cross-Scenario Pairings (Max 2 Files)
+- "Write a 120d rolling alpha and backfill 3 years" -> `alpha-authoring.md` + `research-backfill.md`
+- "Run `alpha check` then project 10 outputs into a NumPy panel" -> `matrix-projection-and-modeling.md` + `cli-context-map.md`
+- "Add a new Layer 2 model and verify acceptance" -> `engine-maintenance.md` + `matrix-projection-and-modeling.md`
+- "Optimize a 50-alpha daily job and check flags" -> `daily-production.md` + `cli-context-map.md`
+
+## 4. Fast Context-Compression Loop
+
+Before reading large source files (`config.py`, `benchmark.py`, `workload.py`), query the CLI:
+
+1. `python -m quant_engine guide commands` — live list of all 13 commands and example configs.
+2. `python -m quant_engine guide configs` — shipped YAMLs under `configs/` grouped by command.
+3. `python -m quant_engine guide layers` — 4-layer dependency rules and sibling isolation.
+4. `python -m quant_engine pipeline -c configs/pipeline/tiny.yaml --dry-run` — zero-side-effect YAML check (`exit 2` names `<file>: <dotted.field>`).
+
+## 5. Hard Stop Guardrails
+
+Stop and correct course immediately if any of the following is proposed:
+
+- **Never** submit `1-alpha/task` Dask jobs on shared daily data (measured `50x` I/O amplification; `2.24x` slower than single-process).
+- **Never** split long rolling backfills into cold small shards (measured `11.25x` halo amplification vs `2.06x` contiguous).
+- **Never** bypass the Data Family registry or hand-join Parquet paths / ignore PIT triple gates (`calendar`, `available_time <= cutoff(DI)`, committed manifest).
+- **Never** import upward across layers, import `lifecycle` from `operators/`, or cross-import sibling `operators/*` or `models/*`.
+- **Never** use `ctx.emit_rows` when `ctx.emit(series.with_values(...))` preserves domain and `__filled`/`__absent` masks.
+- **Never** confuse `parity_ok` (research tolerance) with `bitwise_ok` (strict bitwise release gate).
+- **Never** overwrite `results/REPORT.md`, modify seed data / reference oracles / acceptance thresholds, or commit local paths, hostnames, internal IDs, or hashes.
+
+## 6. Authoritative Deep Specs (Read Only When Disputes Arise)
+
+0. `docs/LT-003_Data_Access_Engine.md`
+1. `docs/LT-002_Temporal_Contract.md`
+2. `docs/ARCHITECTURE_LAYERS.md`
+3. `quant_engine/README.md` and `quant_engine/access/README.md`
