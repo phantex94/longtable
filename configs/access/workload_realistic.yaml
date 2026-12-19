@@ -1,4 +1,4 @@
-# Issue #5 realistic workload benchmark config (TC-B1..B5, N=5000, 300 use days + 120d lookback).
+# Issue #5 realistic workload benchmark config (TC-B1..B6, N=5000, 300 use days + 120d lookback).
 # Run: python -m quant_engine access workload -c configs/access/workload_realistic.yaml
 case: access_workload
 profile: realistic
@@ -15,7 +15,7 @@ fixture:
   events_per_day_max: 300
   late_row_rate: 0.035
   d2_zero_vol_days: 3
-cases: [TC-B1, TC-B2, TC-B3, TC-B4, TC-B5]
+cases: [TC-B1, TC-B2, TC-B3, TC-B4, TC-B5, TC-B6]
 b2_alpha_counts: [10, 50]
 access:
   raw_budget_mb: 1024
@@ -24,6 +24,9 @@ access:
 b4:
   raw_budget_mb: 64
   parity_days: 10
+b6:
+  alphas: 50
+  short_days: [1, 5]
 dask:
   workers: 4
   cold_shard_days: 10

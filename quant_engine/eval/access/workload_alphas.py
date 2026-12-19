@@ -1,7 +1,9 @@
-"""Rolling-window single- and multi-output alphas for Issue #5 workload benchmarks (TC-B1..B5).
+"""Rolling-window single-, multi-output, and heavy alphas for Issue #5 workload benchmarks (TC-B1..B6).
 
 All alphas read all 5 heterogeneous datasets over `backdays` through ctx.read / ctx.align.
 TC-B2 (10x1) and TC-B3 (1x10 loop & vectorized) share identical 10-signal math.
+HeavySingleOutputAlpha adds realistic compute-heavy cross-sectional/time-series rank, EW beta,
+and multi-factor OLS residualization math for TC-B5 heavy backfill and TC-B6 alpha-parallel runs.
 """
 from __future__ import annotations
 
@@ -202,3 +204,139 @@ def make_multi_alpha(backdays: int, *, name: str, variant: str = "vec", allow_in
         params={"backdays": backdays, "allow_inf": allow_inf},
     )
     return cls(meta)
+
+
+def _cs_rank_norm(x: np.ndarray) -> np.ndarray:
+    """Cross-sectional rank normalized to [-0.5, 0.5] along axis=1 (instruments)."""
+    order = np.argsort(x, axis=1, kind="mergesort")
+    ranks = np.empty_like(order, dtype=np.float64)
+    idx = np.arange(x.shape[1], dtype=np.float64)
+    np.put_along_axis(ranks, order, idx[None, :], axis=1)
+    return ranks / max(x.shape[1] - 1, 1) - 0.5
+
+
+def _ts_centered_ranks(x: np.ndarray) -> np.ndarray:
+    """Per-instrument mean-centered time-series ranks along axis=0 (rolling window)."""
+    order = np.argsort(x, axis=0, kind="mergesort")
+    ranks = np.empty_like(x, dtype=np.float64)
+    idx = np.arange(x.shape[0], dtype=np.float64)[:, None]
+    np.put_along_axis(ranks, order, idx, axis=0)
+    ranks -= ranks.mean(axis=0, keepdims=True)
+    return ranks
+
+
+def _centered_corr(ra: np.ndarray, rb: np.ndarray) -> np.ndarray:
+    """Per-instrument correlation of two mean-centered [W, N] matrices."""
+    den = np.sqrt((ra * ra).sum(axis=0) * (rb * rb).sum(axis=0)) + 1e-12
+    return (ra * rb).sum(axis=0) / den
+
+
+def _compute_heavy_signal(aligned, dom: np.ndarray, *, half_life: float = 20.0, variant_idx: int = 0) -> np.ndarray:
+    """Compute a realistic 5-dataset rolling EW-beta + rank-corr + OLS-neutralized alpha over `dom`."""
+    n_dom = int(dom.sum())
+    if n_dom == 0:
+        return np.empty(0, dtype=np.float64)
+    if n_dom < 2:
+        return np.zeros(n_dom, dtype=np.float64)
+
+    d1, d2, d3, d4, d5 = aligned
+    close = d1.values[:, dom, 0]
+    spread = np.nan_to_num(d2.values[:, dom, 0], nan=0.0, posinf=0.0, neginf=0.0)
+    imb = np.nan_to_num(d2.values[:, dom, 1], nan=0.0, posinf=0.0, neginf=0.0)
+    signed_v = np.nan_to_num(d2.values[:, dom, 2], nan=0.0, posinf=0.0, neginf=0.0)
+    trade_v = np.nan_to_num(d2.values[:, dom, 3], nan=0.0, posinf=0.0, neginf=0.0)
+    pe = np.nan_to_num(d3.values[:, dom, 0], nan=0.0, posinf=0.0, neginf=0.0)
+    pb = np.nan_to_num(d3.values[:, dom, 1], nan=0.0, posinf=0.0, neginf=0.0)
+    mcap = np.nan_to_num(d3.values[:, dom, 2], nan=0.0, posinf=0.0, neginf=0.0)
+    eps = np.nan_to_num(d4.values[:, dom, 0], nan=0.0, posinf=0.0, neginf=0.0)
+    rev_g = np.nan_to_num(d4.values[:, dom, 1], nan=0.0, posinf=0.0, neginf=0.0)
+    sent = np.nan_to_num(d5.values[:, dom, 0], nan=0.0, posinf=0.0, neginf=0.0)
+    buzz = np.nan_to_num(d5.values[:, dom, 1], nan=0.0, posinf=0.0, neginf=0.0)
+
+    eps_t = 1e-8
+    with np.errstate(all="ignore"):
+        # 1. Rolling log-returns, exponentially-weighted volatility and market beta
+        valid_c = np.isfinite(close) & (close > 1e-6)
+        log_c = np.where(valid_c, np.log(np.where(valid_c, close, 1.0)), 0.0)
+        ret = np.where(valid_c[1:] & valid_c[:-1], np.diff(log_c, axis=0), 0.0)
+        if ret.shape[0] == 0:
+            return np.zeros(n_dom, dtype=np.float64)
+        ew = np.exp(-np.log(2.0) * np.arange(ret.shape[0] - 1, -1, -1) / max(half_life, 1.0))
+        ew = (ew / ew.sum())[:, None]
+        mkt = ret.mean(axis=1, keepdims=True)
+        ew_ret = (ew * ret).sum(axis=0)
+        ew_mkt = float((ew * mkt).sum())
+        r_c = ret - ew_ret[None, :]
+        m_c = mkt - ew_mkt
+        ew_vol = np.sqrt((ew * r_c * r_c).sum(axis=0) + eps_t)
+        ew_cov = (ew * r_c * m_c).sum(axis=0)
+        beta = ew_cov / (float((ew * m_c * m_c).sum()) + eps_t)
+        idio = ret - mkt * beta[None, :]
+
+        # 2. Cross-sectional rank-normalized idiosyncratic return panel across W-1 days
+        flow = signed_v[1:] / (np.abs(trade_v[1:]) + eps_t)
+        sent_w = sent[1:] * np.log1p(np.maximum(buzz[1:], 0.0))
+        r_idio = _cs_rank_norm(idio)
+
+        # 3. Rolling time-series Spearman rank correlations (idiosyncratic return vs flow & sentiment)
+        tr_idio = _ts_centered_ranks(idio)
+        tr_flow = _ts_centered_ranks(flow)
+        tr_sent = _ts_centered_ranks(sent_w)
+        corr_ret_flow = _centered_corr(tr_idio, tr_flow)
+        corr_ret_sent = _centered_corr(tr_idio, tr_sent)
+
+        # 4. Deterministic per-alpha factor mix + multi-factor OLS cross-sectional residualization
+        tilt = 0.04 * ((variant_idx % 7) - 3)
+        ew_r_idio = (ew * r_idio).sum(axis=0)
+        ew_imb = (ew * imb[1:]).sum(axis=0)
+        ew_sent = (ew * sent_w).sum(axis=0)
+        val_z = np.log1p(np.maximum(pe[-1], 0.0)) - np.log1p(np.maximum(pe, 0.0)).mean(axis=0)
+        fund_s = (eps[-1] - eps.mean(axis=0)) + 0.5 * (rev_g[-1] - rev_g.mean(axis=0))
+        raw_sig = ((0.30 + tilt) * ew_r_idio + (0.15 - 0.5 * tilt) * ew_imb + 0.15 * ew_sent
+                   + (0.15 + 0.5 * tilt) * corr_ret_flow + 0.10 * corr_ret_sent
+                   - 0.08 * val_z + 0.07 * fund_s)
+
+        X = np.column_stack([
+            np.ones(n_dom, dtype=np.float64),
+            beta,
+            ew_vol,
+            np.log1p(np.maximum(mcap[-1], 0.0)),
+            np.log1p(np.maximum(pe[-1], 0.0)),
+            pb[-1],
+            spread.mean(axis=0),
+            np.log1p(np.maximum(buzz.mean(axis=0), 0.0)),
+        ])
+        x_mu = X[:, 1:].mean(axis=0, keepdims=True)
+        x_sd = X[:, 1:].std(axis=0, keepdims=True) + eps_t
+        X[:, 1:] = (X[:, 1:] - x_mu) / x_sd
+        xtx = X.T @ X
+        xtx[1:, 1:] += 1e-6 * np.eye(X.shape[1] - 1)
+        coef = np.linalg.solve(xtx, X.T @ raw_sig)
+        resid = raw_sig - X @ coef
+        return (resid - resid.mean()) / (resid.std() + eps_t)
+
+
+class HeavySingleOutputAlpha(Alpha):
+    """Compute-heavy 5-dataset rolling alpha (EW beta, rank correlation, OLS residualization)."""
+
+    def compute(self, ctx) -> None:
+        backdays = int(ctx.params["backdays"])
+        half_life = float(ctx.params["half_life"])
+        variant_idx = int(ctx.params["variant_idx"])
+        aligned, dom = _read_and_align(ctx, backdays)
+        vals = _compute_heavy_signal(aligned, dom, half_life=half_life, variant_idx=variant_idx)
+        ctx.emit_rows(ctx.axis.ids[dom], vals[:, None])
+
+
+def make_heavy_single_alphas(count: int, backdays: int, *, prefix: str = "heavy") -> list[Alpha]:
+    """Build `count` distinct compute-heavy 1-output rolling alphas across all 5 datasets."""
+    reads = workload_reads(backdays)
+    out = []
+    for j in range(count):
+        half_life = float(max(4, min(backdays // 2, 10 + 3 * (j % 10))))
+        meta = AlphaMeta(
+            name=f"{prefix}_{j:03d}", version="1", level="L1", outputs=(f"heavy_{j:02d}",), reads=reads,
+            params={"backdays": backdays, "half_life": half_life, "variant_idx": j},
+        )
+        out.append(HeavySingleOutputAlpha(meta))
+    return out

@@ -1,4 +1,4 @@
-"""Tests for Issue #5 realistic workload benchmark harness (TC-B1..B5)."""
+"""Tests for Issue #5 realistic workload benchmark harness (TC-B1..B6)."""
 from __future__ import annotations
 
 import csv
@@ -126,6 +126,8 @@ def test_workload_invalid_config_refused(tmp_path, capsys):
     bad_cases = (
         ({**base, "extra_key": 1}, "extra_key"),
         ({k: v for k, v in base.items() if k != "b4"}, "b4"),
+        ({k: v for k, v in base.items() if k != "b6"}, "b6"),
+        ({**base, "b6": {"alphas": 4, "short_days": [999]}}, "b6.short_days"),
         ({**base, "case": "pipeline"}, "case"),
         ({**base, "cases": ["TC-B99"]}, "cases"),
         ({**base, "fixture": {**base["fixture"], "start": "not-a-date"}}, "fixture.start"),
@@ -148,7 +150,7 @@ def test_workload_tiny_end_to_end(tmp_path, capsys):
     assert cli.main(["access", "workload", "-c", str(cfg_path)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True
-    assert out["cases_run"] == ["TC-B1", "TC-B2", "TC-B3", "TC-B4", "TC-B5"]
+    assert out["cases_run"] == ["TC-B1", "TC-B2", "TC-B3", "TC-B4", "TC-B5", "TC-B6"]
 
     csv_path = Path(out["metrics_csv"])
     summary_path = Path(out["summary_json"])
@@ -174,6 +176,15 @@ def test_workload_tiny_end_to_end(tmp_path, capsys):
         ("TC-B5", "B3_1x10_vec", "single_process"),
         ("TC-B5", "B3_1x10_vec", "dask_cold_shards"),
         ("TC-B5", "B3_1x10_vec", "dask_contiguous_ranges"),
+        ("TC-B5", "B5_heavy_1x1", "single_process"),
+        ("TC-B5", "B5_heavy_1x1", "dask_cold_shards"),
+        ("TC-B5", "B5_heavy_1x1", "dask_contiguous_ranges"),
+        ("TC-B6", "heavy_12x1_1d", "single_process_shared_day"),
+        ("TC-B6", "heavy_12x1_1d", "dask_1_alpha_per_task"),
+        ("TC-B6", "heavy_12x1_1d", "dask_chunked_shared_day"),
+        ("TC-B6", "heavy_12x1_3d", "single_process_shared_day"),
+        ("TC-B6", "heavy_12x1_3d", "dask_1_alpha_per_task"),
+        ("TC-B6", "heavy_12x1_3d", "dask_chunked_shared_day"),
     }
     assert set(by_key) == expected_keys
 
@@ -193,9 +204,28 @@ def test_workload_tiny_end_to_end(tmp_path, capsys):
     assert int(by_key[("TC-B4", "1x10_stress", "single_process")]["raw_evictions"]) > 0
     assert b4_detail["incremental_parity"]["parity_ok"] is True
 
-    # TC-B5: cold shards have higher halo amplification than contiguous ranges; parity holds
-    b5_cold = by_key[("TC-B5", "B1_1x1", "dask_cold_shards")]
-    b5_contig = by_key[("TC-B5", "B1_1x1", "dask_contiguous_ranges")]
-    assert float(b5_cold["halo_ratio"]) > float(b5_contig["halo_ratio"])
-    assert b5_cold["parity_ok"] == "True"
-    assert b5_contig["parity_ok"] == "True"
+    # TC-B5: cold shards have higher halo amplification than contiguous ranges; parity holds (incl. heavy)
+    for var in ("B1_1x1", "B5_heavy_1x1"):
+        b5_cold = by_key[("TC-B5", var, "dask_cold_shards")]
+        b5_contig = by_key[("TC-B5", var, "dask_contiguous_ranges")]
+        assert float(b5_cold["halo_ratio"]) > float(b5_contig["halo_ratio"])
+        assert b5_cold["parity_ok"] == "True"
+        assert b5_contig["parity_ok"] == "True"
+    assert float(by_key[("TC-B5", "B5_heavy_1x1", "dask_contiguous_ranges")]["max_abs_diff"]) <= 1e-12
+    assert float(by_key[("TC-B5", "B5_heavy_1x1", "dask_contiguous_ranges")]["min_rank_ic"]) >= 0.999999
+
+    # TC-B6: 1d & 3d alpha-parallel parity, I/O sharing, and chunk counts
+    for var, w_days in (("heavy_12x1_1d", 1), ("heavy_12x1_3d", 3)):
+        r_sp = by_key[("TC-B6", var, "single_process_shared_day")]
+        r_fine = by_key[("TC-B6", var, "dask_1_alpha_per_task")]
+        r_chunk = by_key[("TC-B6", var, "dask_chunked_shared_day")]
+        assert int(r_sp["use_days"]) == w_days
+        assert float(r_sp["halo_ratio"]) == 1.0
+        assert int(r_fine["shards"]) == 12
+        assert int(r_chunk["shards"]) == 2
+        assert float(r_fine["halo_ratio"]) > float(r_chunk["halo_ratio"])
+        for arm in (r_fine, r_chunk):
+            assert arm["parity_ok"] == "True"
+            assert float(arm["max_abs_diff"]) <= 1e-12
+            assert float(arm["min_rank_ic"]) >= 0.999999
+            assert int(arm["fresh_group_days"]) == 12 * w_days

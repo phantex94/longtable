@@ -1,4 +1,4 @@
-# Issue #5 realistic workload fast regression config (TC-B1..B5, ~50 physical days).
+# Issue #5 realistic workload fast regression config (TC-B1..B6, ~50 physical days).
 # Run: python -m quant_engine access workload -c configs/access/workload_tiny.yaml
 case: access_workload
 profile: tiny
@@ -15,7 +15,7 @@ fixture:
   events_per_day_max: 80
   late_row_rate: 0.035
   d2_zero_vol_days: 2
-cases: [TC-B1, TC-B2, TC-B3, TC-B4, TC-B5]
+cases: [TC-B1, TC-B2, TC-B3, TC-B4, TC-B5, TC-B6]
 b2_alpha_counts: [10, 50]
 access:
   raw_budget_mb: 128
@@ -24,6 +24,9 @@ access:
 b4:
   raw_budget_mb: 2
   parity_days: 10
+b6:
+  alphas: 12
+  short_days: [1, 3]
 dask:
   workers: 2
   cold_shard_days: 5
