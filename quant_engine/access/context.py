@@ -527,7 +527,7 @@ class DataAccess:
         self._col_dtypes[(ref.snapshot_id, name)] = col.dtype
 
         def build() -> np.ndarray:
-            _check_finite(col.values[layout.rows], family.name)
+            _check_finite(col.values[layout.rows], family.name, (name,))
             out = np.full(axis.size, np.nan)
             hit = gmap >= 0
             out[hit] = col.values[gmap[hit]]
@@ -878,7 +878,7 @@ class AlphaContext:
                 for j, col in enumerate(cols):
                     stacked[offset:offset + m, j] = col.values[lay.rows]
                 offset += m
-        _check_finite(stacked, fam.name)
+        _check_finite(stacked, fam.name, fields)
         gmap = self.access.asof_map(self.axis, fam, refs, layouts, asof_days) if refs else \
             np.full((lookback, self.axis.size), -1, dtype=np.int64)
         cover = gmap >= 0
@@ -904,7 +904,7 @@ class AlphaContext:
                 np.zeros((0, len(fields)))
         else:
             mat = inp.frame.select([pl.col(f).cast(pl.Float64) for f in fields]).to_numpy()
-        _check_finite(mat, inp.name)
+        _check_finite(mat, inp.name, fields)
         src_ids = self._frame_ids[inp.name]
         key = ("frame", self.axis.label, inp.lineage)
 
@@ -984,26 +984,91 @@ class AlphaContext:
         self.access.stats.ms["align"] += (time.perf_counter() - t0) * 1e3
         return out if len(out) > 1 else out[0]
 
-    def emit(self, **outputs: AlignedSeries) -> None:
-        """Emit every declared output at the last decision row; rows = union of the outputs' domains."""
+    def emit(self, series: AlignedSeries | None = None, /, **outputs: AlignedSeries) -> None:
+        """Emit declared outputs at the last decision row (multi-field AlignedSeries or keyword single-field series)."""
+        if series is not None:
+            if outputs:
+                raise Refusal(Reason.INVALID_INPUT, {"emit": "pass either one AlignedSeries or keyword outputs, not both"})
+            if not isinstance(series, AlignedSeries):
+                raise Refusal(Reason.INVALID_INPUT, {"emit": type(series).__name__, "rule": "expected AlignedSeries"})
+            if series.axis.label != self.axis.label:
+                raise Refusal(Reason.INVALID_INPUT, {"emit": series.name, "rule": "series must be on this context axis"})
+            declared = tuple(getattr(self.meta, "outputs", ()) or series.fields)
+            if tuple(series.fields) == declared:
+                col_idx = None
+            elif len(series.fields) == len(declared) and set(series.fields) == set(declared):
+                col_idx = [series.fields.index(o) for o in declared]
+            elif len(declared) == 1 and len(series.fields) == 1:
+                col_idx = None
+            else:
+                raise Refusal(Reason.INVALID_INPUT, {"emit": list(series.fields), "declared": list(declared)})
+            domain = series.domain[-1]
+            vals = series.values[-1][domain]
+            filled_mat = series.filled[-1][domain]
+            absent_mat = series.structural_absent[-1][domain]
+            if col_idx is not None:
+                vals = vals[:, col_idx]
+                filled_mat = filled_mat[:, col_idx]
+                absent_mat = absent_mat[:, col_idx]
+            vals, inf_counts, inf_mask = _sanitize_inf(vals, declared)
+            marks = {}
+            for j, o in enumerate(declared):
+                f_col = filled_mat[:, j]
+                if inf_mask is not None:
+                    f_col = f_col & ~inf_mask[:, j]
+                marks[f"{o}{FILLED_SUFFIX}"] = f_col
+                marks[f"{o}{ABSENT_SUFFIX}"] = absent_mat[:, j]
+            prov: dict[str, Any] = {"marks": marks}
+            if inf_counts:
+                prov["inf_sanitized"] = inf_counts
+                prov["inf_sanitized_total"] = int(sum(inf_counts.values()))
+            self._rows = (self.axis.ids[domain], vals, prov)
+            return
+
         declared = tuple(getattr(self.meta, "outputs", ()) or outputs)
         if set(outputs) != set(declared):
             raise Refusal(Reason.INVALID_INPUT, {"emit": sorted(outputs), "declared": list(declared)})
         domain = np.zeros(self.axis.size, dtype=bool)
         for s in outputs.values():
-            if s.axis.label != self.axis.label or len(s.fields) != 1:
-                raise Refusal(Reason.INVALID_INPUT, {"emit": s.name, "rule": "one-field series on this context"})
+            if not isinstance(s, AlignedSeries) or s.axis.label != self.axis.label or len(s.fields) != 1:
+                raise Refusal(Reason.INVALID_INPUT, {"emit": getattr(s, "name", type(s).__name__),
+                                                     "rule": "one-field series on this context"})
             domain |= s.domain[-1]
         values = np.column_stack([np.where(outputs[o].domain[-1], outputs[o].values[-1][:, 0], np.nan)
                                   for o in declared]) if declared else np.zeros((self.axis.size, 0))
-        marks = {f"{o}{FILLED_SUFFIX}": (outputs[o].filled[-1][:, 0] & outputs[o].domain[-1])[domain]
-                 for o in declared}
-        marks.update({f"{o}{ABSENT_SUFFIX}": outputs[o].structural_absent[-1][:, 0][domain] for o in declared})
-        self._rows = (self.axis.ids[domain], values[domain], {"marks": marks})
+        vals_dom, inf_counts, inf_mask = _sanitize_inf(values[domain], declared)
+        marks = {}
+        for j, o in enumerate(declared):
+            f_col = (outputs[o].filled[-1][:, 0] & outputs[o].domain[-1])[domain]
+            if inf_mask is not None:
+                f_col = f_col & ~inf_mask[:, j]
+            marks[f"{o}{FILLED_SUFFIX}"] = f_col
+            marks[f"{o}{ABSENT_SUFFIX}"] = outputs[o].structural_absent[-1][:, 0][domain]
+        prov = {"marks": marks}
+        if inf_counts:
+            prov["inf_sanitized"] = inf_counts
+            prov["inf_sanitized_total"] = int(sum(inf_counts.values()))
+        self._rows = (self.axis.ids[domain], vals_dom, prov)
 
     def emit_rows(self, ids: np.ndarray, values: np.ndarray, provenance: dict | None = None) -> None:
         """Kernel-level emit: explicit ids and values [n, outputs] (e.g. Barra keeps its own row rule)."""
-        self._rows = (np.asarray(ids, dtype=np.int64), np.asarray(values, dtype=np.float64), dict(provenance or {}))
+        arr = np.asarray(values, dtype=np.float64)
+        prov = dict(provenance or {})
+        if arr.ndim == 2:
+            declared = tuple(getattr(self.meta, "outputs", ()) or ())
+            col_names = declared if len(declared) == arr.shape[1] else tuple(f"col_{j}" for j in range(arr.shape[1]))
+            arr, inf_counts, inf_mask = _sanitize_inf(arr, col_names)
+            if inf_counts:
+                prov["inf_sanitized"] = inf_counts
+                prov["inf_sanitized_total"] = int(sum(inf_counts.values()))
+                if "marks" in prov and inf_mask is not None:
+                    marks = dict(prov["marks"])
+                    for j, o in enumerate(col_names):
+                        k = f"{o}{FILLED_SUFFIX}"
+                        if k in marks:
+                            marks[k] = np.asarray(marks[k], dtype=bool) & ~inf_mask[:, j]
+                    prov["marks"] = marks
+        self._rows = (np.asarray(ids, dtype=np.int64), arr, prov)
 
     def result(self):
         if self._rows is None:
@@ -1100,9 +1165,36 @@ def _extra_ranks(family: DataFamily, frame: pl.DataFrame) -> np.ndarray:
     return np.column_stack(cols).astype(np.int64) if cols else np.zeros((frame.height, 0), np.int64)
 
 
-def _check_finite(values: np.ndarray, source: str) -> None:
+def _sanitize_inf(values: np.ndarray, columns: Sequence[str]) -> tuple[np.ndarray, dict[str, int], np.ndarray | None]:
+    """Sanitize +/-inf cells to NaN and return per-column counts (zero-copy fast path when finite)."""
+    if not values.size:
+        return values, {}, None
+    inf_mask = np.isinf(values)
+    if not inf_mask.any():
+        return values, {}, None
+    clean = np.array(values, dtype=np.float64, copy=True)
+    clean[inf_mask] = np.nan
+    counts = inf_mask.sum(axis=0)
+    per_col = {col: int(cnt) for col, cnt in zip(columns, counts) if cnt}
+    return clean, per_col, inf_mask
+
+
+def _check_finite(values: np.ndarray, source: str, columns: Sequence[str] | None = None) -> None:
     if values.size and np.isinf(values).any():
-        raise Refusal(Reason.INVALID_INPUT, {"source": source, "inf_values": int(np.isinf(values).sum())})
+        mask = np.isinf(values)
+        evidence: dict[str, Any] = {"source": source, "inf_values": int(mask.sum())}
+        if columns is not None:
+            if values.ndim >= 2 and values.shape[-1] == len(columns):
+                counts = mask.reshape(-1, len(columns)).sum(axis=0)
+                bad = {col: int(cnt) for col, cnt in zip(columns, counts) if cnt}
+            elif len(columns) == 1:
+                bad = {columns[0]: int(mask.sum())}
+            else:
+                bad = {}
+            if bad:
+                evidence["inf_columns"] = list(bad)
+                evidence["inf_by_column"] = bad
+        raise Refusal(Reason.INVALID_INPUT, evidence)
 
 
 def _frame_ids(frame: pl.DataFrame, source: str) -> np.ndarray:

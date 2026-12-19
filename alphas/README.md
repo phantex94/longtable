@@ -8,3 +8,4 @@ core `AlphaSpec` the Engine plans, falls back and commits. See `quant_engine/acc
 | Alpha | What it shows |
 |---|---|
 | `example_union_sum` | LT-003 §5: `a + b` over two Data Families with a declared coverage and fill |
+| `example_multi_output` | LT-003 M4: multi-output `ctx.emit(series.with_values(...))` with `xs_demean` and `xs_zscore` |

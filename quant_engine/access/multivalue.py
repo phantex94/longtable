@@ -200,4 +200,12 @@ def _window_block(ctx, inp, fields: tuple[str, ...]) -> SegmentedBlock:
 
 def _finite(block: SegmentedBlock, source: str) -> None:
     if block.values.size and np.isinf(block.values).any():
-        raise Refusal(Reason.INVALID_INPUT, {"source": source, "inf_values": int(np.isinf(block.values).sum())})
+        mask = np.isinf(block.values)
+        evidence = {"source": source, "inf_values": int(mask.sum())}
+        if block.fields and block.values.shape[-1] == len(block.fields):
+            counts = mask.sum(axis=0)
+            bad = {col: int(cnt) for col, cnt in zip(block.fields, counts) if cnt}
+            if bad:
+                evidence["inf_columns"] = list(bad)
+                evidence["inf_by_column"] = bad
+        raise Refusal(Reason.INVALID_INPUT, evidence)
