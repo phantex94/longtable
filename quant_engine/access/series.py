@@ -115,6 +115,39 @@ class AlignedSeries:
             raise Refusal(Reason.INVALID_INPUT, {"sample_policy": policy, "allowed": list(SAMPLE_POLICIES)})
         return replace(self, sample_policy=policy)
 
+    def tail(self, lookback: int) -> AlignedSeries:
+        """Zero-copy view over the last `lookback` decision rows."""
+        w = self.values.shape[0]
+        if not isinstance(lookback, int) or lookback < 1 or lookback > w:
+            raise Refusal(Reason.INVALID_INPUT, {"series": self.name, "tail": lookback, "window": w})
+        if lookback == w:
+            return self
+        s = slice(w - lookback, w)
+        lineage = self.lineage[s] if (self.time_semantics == "daily_exact" and len(self.lineage) == w) else self.lineage
+        return replace(
+            self,
+            dates=self.dates[s],
+            values=self.values[s],
+            key_coverage=self.key_coverage[s],
+            observed_valid=self.observed_valid[s],
+            filled=self.filled[s],
+            domain=self.domain[s],
+            lineage=lineage,
+            file_days=self.file_days[s] if len(self.file_days) == w else self.file_days,
+            raw=None if self.raw is None else self.raw[s],
+            raw_filled=None if self.raw_filled is None else self.raw_filled[s],
+            field_absent=None if self.field_absent is None else self.field_absent[s],
+        )
+
+    def mark_readonly(self) -> AlignedSeries:
+        """Set write=False on every array backing this series so shared caches cannot be mutated."""
+        for name in ("values", "key_coverage", "observed_valid", "filled", "domain",
+                     "raw", "raw_filled", "field_absent"):
+            arr = getattr(self, name)
+            if arr is not None:
+                arr.setflags(write=False)
+        return self
+
     def _combine(self, other, op, symbol: str) -> AlignedSeries:
         """Cell-wise math; a cell is observed only if every operand is and the result is finite."""
         if isinstance(other, AlignedSeries):
