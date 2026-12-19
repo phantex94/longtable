@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Sequence
 
 from .api import AlphaSpec, Calendar, Catalog, Dag, Engine, OutputStore, Status
 from .operators.barra.basis import Policy
@@ -20,7 +21,9 @@ from .runtime import partition_blocks
 from .scale import FAMILIES, ScaleFixture
 from .utils.config import READ_MODES
 from .utils.environment import STAGES, cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
-from .utils.execution import _counts, _retire_access, _scan_opens, run_groups
+from .utils.execution import _counts, _retire_access, _scan_opens, contiguous_ranges, release_engine, run_groups
+
+BACKFILL_TOPOLOGIES = ("contiguous", "cold_shards")
 
 READ_MODE_TEXT = {
     "shared_day": "Engine.prepare_day (one fused scan + one axis for the day) and the engine's shared access rings",
@@ -148,44 +151,61 @@ def _block_task(book: Book, store: str, days: list[str], block_days: int | None 
     t0 = time.perf_counter()
     statuses = {}
     parsed_days = [date.fromisoformat(d) for d in days]
-    for blk in partition_blocks(parsed_days, block_days):
-        if book.read_mode != "independent" and len(blk) > 1:
-            eng.prepare_block(blk, book.groups)
-        staged_keys: list[str] = []
-        staged_items = []
-        try:
-            for d in blk:
-                d_iso = d.isoformat()
-                if book.read_mode == "shared_day":
-                    eng.prepare_day(d)
-                try:
-                    for g in book.groups:
-                        if book.read_mode == "independent":
-                            _retire_access(eng)
-                        existing, staged = eng.stage_group(g, d, fast=True, keep_block_frame=True)
-                        if existing is not None:
-                            statuses[f"{g}:{d_iso}"] = existing.status.value
-                        elif staged is not None:
-                            staged_keys.append(f"{g}:{d_iso}")
-                            staged_items.append(staged)
-                finally:
-                    eng.release_day(d)
-            if staged_items:
-                for key, rec in zip(staged_keys, eng.store.commit_batch(staged_items)):
-                    statuses[key] = rec.status.value
-        finally:
-            eng.release_block()
-    return {"days": days, "elapsed_ms": (time.perf_counter() - t0) * 1e3 + open_ms,
-            "stages": {"open": open_ms, **eng.watch.snapshot()}, "statuses": statuses, "pid": os.getpid(),
-            "worker_peak_rss_mb": peak_rss_mb(), "worker_current_rss_mb": current_rss_mb(),
-            **_counts(eng, calls, logged, scanned, commits_before)}
+    try:
+        for blk in partition_blocks(parsed_days, block_days):
+            if book.read_mode != "independent" and len(blk) > 1:
+                eng.prepare_block(blk, book.groups)
+            staged_keys: list[str] = []
+            staged_items = []
+            try:
+                for d in blk:
+                    d_iso = d.isoformat()
+                    if book.read_mode == "shared_day":
+                        eng.prepare_day(d)
+                    try:
+                        for g in book.groups:
+                            if book.read_mode == "independent":
+                                _retire_access(eng)
+                            existing, staged = eng.stage_group(g, d, fast=True, keep_block_frame=True)
+                            if existing is not None:
+                                statuses[f"{g}:{d_iso}"] = existing.status.value
+                            elif staged is not None:
+                                staged_keys.append(f"{g}:{d_iso}")
+                                staged_items.append(staged)
+                    finally:
+                        eng.release_day(d)
+                if staged_items:
+                    for key, rec in zip(staged_keys, eng.store.commit_batch(staged_items)):
+                        statuses[key] = rec.status.value
+            finally:
+                eng.release_block()
+        return {"days": days, "elapsed_ms": (time.perf_counter() - t0) * 1e3 + open_ms,
+                "stages": {"open": open_ms, **eng.watch.snapshot()}, "statuses": statuses, "pid": os.getpid(),
+                "worker_peak_rss_mb": peak_rss_mb(), "worker_current_rss_mb": current_rss_mb(),
+                **_counts(eng, calls, logged, scanned, commits_before)}
+    finally:
+        release_engine(eng)
 
 
-def backfill(book: Book, store: Path, days: list[date], *, client=None, shard_days: int = 20,
-             block_days: int | None = None) -> dict:
-    """Backfill `days` in date shards with monthly/block preloading and atomic commit_batch."""
+def backfill(book: Book, store: Path, days: Sequence[date], *, client=None, shard_days: int = 20,
+             block_days: int | None = None, topology: str = "contiguous",
+             workers: int | None = None) -> dict:
+    """Backfill `days` in P contiguous date ranges (default) or cold shards, honoring block_days internally."""
+    if topology not in BACKFILL_TOPOLOGIES:
+        raise ValueError(f"topology {topology!r} not in {BACKFILL_TOPOLOGIES}")
+    if workers is not None and (isinstance(workers, bool) or not isinstance(workers, int) or workers < 1):
+        raise ValueError(f"workers must be >= 1, got {workers!r}")
+    if topology == "cold_shards" and (isinstance(shard_days, bool) or not isinstance(shard_days, int) or shard_days < 1):
+        raise ValueError(f"shard_days must be >= 1, got {shard_days!r}")
     names = [d.isoformat() for d in days]
-    blocks = [names[i:i + shard_days] for i in range(0, len(names), shard_days)]
+    if topology == "contiguous":
+        if client is None:
+            n_ranges = 1 if workers is None else workers
+        else:
+            n_ranges = workers if workers is not None else max(1, len(client.scheduler_info().get("workers", {})))
+        blocks = [list(r) for r in contiguous_ranges(names, n_ranges)]
+    else:
+        blocks = [names[i:i + shard_days] for i in range(0, len(names), shard_days)]
     t0 = time.perf_counter()
     if client is None:
         results = [_block_task(book, str(store), b, block_days) for b in blocks]
@@ -194,14 +214,14 @@ def backfill(book: Book, store: Path, days: list[date], *, client=None, shard_da
         worker_peak = driver_peak
         sim_agg = current_rss_mb()
     else:
-        results = client.gather([client.submit(_block_task, book, str(store), b, block_days, pure=False)
-                                 for b in blocks])
+        results = (client.gather([client.submit(_block_task, book, str(store), b, block_days, pure=False)
+                                  for b in blocks]) if blocks else [])
         wall = (time.perf_counter() - t0) * 1e3
         driver_peak = peak_rss_mb()
         worker_peaks: dict[int, float] = {}
         for r in results:
             worker_peaks[r["pid"]] = max(worker_peaks.get(r["pid"], 0.0), r["worker_peak_rss_mb"])
-        worker_peak = max(worker_peaks.values())
+        worker_peak = max(worker_peaks.values(), default=driver_peak)
         sim_agg = cluster_aggregate_rss_mb(client)
     statuses = {k: v for r in results for k, v in r["statuses"].items()}
     stages: dict[str, float] = {}
@@ -209,6 +229,8 @@ def backfill(book: Book, store: Path, days: list[date], *, client=None, shard_da
         for k, v in r["stages"].items():
             stages[k] = stages.get(k, 0.0) + v
     counts = {s.value: sum(v == s.value for v in statuses.values()) for s in Status}
-    return {"wall_ms": wall, "blocks": len(blocks), "stages": stages, "status_counts": counts,
-            "commits": sum(r["commits"] for r in results), "driver_peak_rss_mb": driver_peak,
-            "worker_peak_rss_mb": worker_peak, "simultaneous_aggregate_rss_mb": sim_agg}
+    return {"wall_ms": wall, "topology": topology, "blocks": len(blocks), "stages": stages,
+            "status_counts": counts, "commits": sum(r["commits"] for r in results),
+            "opens": _merge_opens(results), "bytes_read": sum(r["bytes_read"] for r in results),
+            "driver_peak_rss_mb": driver_peak, "worker_peak_rss_mb": worker_peak,
+            "simultaneous_aggregate_rss_mb": sim_agg}

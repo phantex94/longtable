@@ -30,6 +30,7 @@ from ...storage import OutputStore
 from ...temporal import Calendar
 from ...utils.config import ConfigError, list_of, path_of, read_yaml, take, typed
 from ...utils.environment import blas_env, cluster_aggregate_rss_mb, current_rss_mb, environment, peak_rss_mb
+from ...utils.execution import contiguous_ranges, release_engine
 from .workload_alphas import BASE_OUTPUTS, make_multi_alpha, make_single_alphas
 from .workload_fixture import D4_EVENTS, FixtureSpec, build_workload_fixture
 
@@ -216,51 +217,56 @@ def _run_span(fixture_root: Path, store_root: Path, alphas, days: Sequence[date]
     day_stages: list[dict[str, float]] = []
     status_counts = {s.value: 0 for s in Status}
 
-    for blk in partition_blocks(days, block_days):
-        if preload_blocks and len(blk) > 1:
-            eng.prepare_block(blk, names)
-        for d in blk:
-            w0 = eng.watch.snapshot()
-            a0 = eng.data_access().snapshot_stats()
-            t0 = time.perf_counter()
-            eng.prepare_day(d)
-            staged_names, staged_items = [], []
+    try:
+        for blk in partition_blocks(days, block_days):
+            if preload_blocks and len(blk) > 1:
+                eng.prepare_block(blk, names)
             try:
-                for g in names:
-                    existing, staged = eng.stage_group(g, d, fast=True, keep_block_frame=True)
-                    if existing is not None:
-                        status_counts[existing.status.value] += 1
-                    elif staged is not None:
-                        staged_names.append(g)
-                        staged_items.append(staged)
-                if staged_items:
-                    for rec in eng.store.commit_batch(staged_items):
-                        status_counts[rec.status.value] += 1
+                for d in blk:
+                    w0 = eng.watch.snapshot()
+                    a0 = eng.data_access().snapshot_stats()
+                    t0 = time.perf_counter()
+                    eng.prepare_day(d)
+                    staged_names, staged_items = [], []
+                    try:
+                        for g in names:
+                            existing, staged = eng.stage_group(g, d, fast=True, keep_block_frame=True)
+                            if existing is not None:
+                                status_counts[existing.status.value] += 1
+                            elif staged is not None:
+                                staged_names.append(g)
+                                staged_items.append(staged)
+                        if staged_items:
+                            for rec in eng.store.commit_batch(staged_items):
+                                status_counts[rec.status.value] += 1
+                    finally:
+                        eng.release_day(d)
+                    d_wall = (time.perf_counter() - t0) * 1e3
+                    w_delta = eng.watch.since(w0)
+                    a_delta = _access_delta(eng.data_access().snapshot_stats(), a0)
+                    day_walls.append(d_wall)
+                    day_stages.append(_stage_split(w_delta, a_delta, d_wall))
             finally:
-                eng.release_day(d)
-            d_wall = (time.perf_counter() - t0) * 1e3
-            w_delta = eng.watch.since(w0)
-            a_delta = _access_delta(eng.data_access().snapshot_stats(), a0)
-            day_walls.append(d_wall)
-            day_stages.append(_stage_split(w_delta, a_delta, d_wall))
-        eng.release_block()
+                eng.release_block()
 
-    total_wall_ms = (time.perf_counter() - t_total) * 1e3
-    acc_stats = eng.data_access().snapshot_stats()
-    watch_all = eng.watch.snapshot()
-    total_stages = _stage_split(watch_all, acc_stats, total_wall_ms)
-    return {
-        "total_wall_ms": total_wall_ms,
-        "day_walls_ms": day_walls,
-        "day_stages": day_stages,
-        "total_stages": total_stages,
-        "watch_raw": watch_all,
-        "access_stats": acc_stats,
-        "status_counts": status_counts,
-        "pid": os.getpid(),
-        "peak_rss_mb": peak_rss_mb(),
-        "current_rss_mb": current_rss_mb(),
-    }
+        total_wall_ms = (time.perf_counter() - t_total) * 1e3
+        acc_stats = eng.data_access().snapshot_stats()
+        watch_all = eng.watch.snapshot()
+        total_stages = _stage_split(watch_all, acc_stats, total_wall_ms)
+        return {
+            "total_wall_ms": total_wall_ms,
+            "day_walls_ms": day_walls,
+            "day_stages": day_stages,
+            "total_stages": total_stages,
+            "watch_raw": watch_all,
+            "access_stats": acc_stats,
+            "status_counts": status_counts,
+            "pid": os.getpid(),
+            "peak_rss_mb": peak_rss_mb(),
+            "current_rss_mb": current_rss_mb(),
+        }
+    finally:
+        release_engine(eng)
 
 
 def _dask_worker_span(fixture_root: str, store_root: str, kind: str, backdays: int, day_isos: list[str],
@@ -559,7 +565,7 @@ def _run_dask_topology(
         step = cfg.cold_shard_days
         slices = [isos[i:i + step] for i in range(0, len(isos), step)]
     elif topology == "dask_contiguous_ranges":
-        slices = [arr.tolist() for arr in np.array_split(np.array(isos), cfg.dask_workers) if arr.size]
+        slices = [list(r) for r in contiguous_ranges(isos, cfg.dask_workers)]
     else:
         raise ValueError(f"unknown topology {topology}")
 
@@ -759,7 +765,7 @@ def run_workload(cfg: WorkloadConfig) -> dict:
         details["TC-B5"] = {}
         _log(f"[workload] starting LocalCluster(workers={cfg.dask_workers}, processes=True) for TC-B5...")
         cluster = LocalCluster(n_workers=cfg.dask_workers, threads_per_worker=1, processes=True,
-                               dashboard_address=None)
+                               dashboard_address=None, env=blas_env(cfg.threads), silence_logs=40)
         client = Client(cluster)
         client.run(lambda: __import__("quant_engine.eval.access.workload"))
         try:

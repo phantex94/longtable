@@ -4,9 +4,46 @@ from __future__ import annotations
 import os
 import time
 from datetime import date
+from typing import Sequence, TypeVar
 
 from ..api import Engine
 from .config import READ_MODES
+
+T = TypeVar("T")
+
+
+def contiguous_ranges(days: Sequence[T], workers: int) -> list[tuple[T, ...]]:
+    """Split an ordered sequence into min(workers, len(days)) balanced, contiguous ranges."""
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError(f"workers must be >= 1, got {workers!r}")
+    seq = tuple(days)
+    if not seq:
+        return []
+    n = min(workers, len(seq))
+    q, r = divmod(len(seq), n)
+    out: list[tuple[T, ...]] = []
+    start = 0
+    for i in range(n):
+        end = start + q + (1 if i < r else 0)
+        out.append(seq[start:end])
+        start = end
+    return out
+
+
+def release_engine(eng: Engine) -> None:
+    """Release engine caches and break the Engine <-> Planner reference cycle after a task."""
+    eng.release_block()
+    if eng.access is not None:
+        eng.access._reset_day_cache(None)
+        eng.access._day_axis.clear()
+        eng.access._day_axis_layouts.clear()
+        eng.access._panels.clear()
+        eng.access._asof_index.clear()
+        for ring in (eng.access.raw, eng.access.layouts, eng.access.maps, eng.access.blocks):
+            ring.clear()
+        eng.access = None
+    eng.planner.verify = None
+    eng.planner.committed = None
 
 
 def run_groups(eng: Engine, groups, day: date, *, read_mode: str = "shared_day", release: bool = True) -> dict:
