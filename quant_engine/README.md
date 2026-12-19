@@ -27,6 +27,7 @@ python -m quant_engine <command> [<action>] -c <yaml> [--date D | --start D --en
 | `benchmark -c configs/benchmark/tiny.yaml` | `benchmark` | daily-update latency per stage, single vs Dask, backfill scaling |
 | `sweep -c configs/sweep/tiny.yaml` | `sweep` | Ridge K sweep (K from lab.json `k_sweep`): single process vs Dask threads / processes per K, lanes L1 / plan / J_t prepare / fits / infer, BLAS + Polars pinned per process (`quant_engine/eval/ridge/sweep.py`) |
 | `access grid -c configs/access/grid_smoke.yaml` | access bench YAML | LT-003 A13 scale grid (`quant_engine/eval/access/bench.py`) |
+| `access workload -c configs/access/workload_tiny.yaml` | `access_workload` | Issue #5 realistic rolling-window & multi-output workload benchmark TC-B1..B5 (`quant_engine/eval/access/workload.py`) |
 | `multivalue prepare\|run\|latency -c configs/multivalue/tiny.yaml` | `multivalue` | TC04 analyst EPS: mock fixture, every use_day of the four groups in `run.mode`, M-07 single-day latency per stage → `results/multivalue/<profile>/daily_latency.csv` |
 | `multivalue daily -c configs/multivalue/tiny.yaml --date 2021-01-04` | `multivalue` | one incremental use_day of the TC04 groups on the existing store, stage ledger |
 | `acceptance -c configs/acceptance/tiny.yaml` | `acceptance` | every test_matrix item + `results/` deliverables (also `python -m quant_engine.acceptance --profile tiny`) |

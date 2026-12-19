@@ -82,6 +82,10 @@ def _ridge(args, cfg):
 
 
 def _access_config(args):
+    if args.action == "workload":
+        from .eval.access.workload import load_config
+        cfg = load_config(args.config)
+        return cfg, cfg.work_dir / "runs"
     from .eval.access.bench import load_config
     try:
         return load_config(args.config), ROOT / "data" / "runs"
@@ -90,6 +94,9 @@ def _access_config(args):
 
 
 def _access(args, cfg):
+    if args.action == "workload":
+        from .eval.access.workload import run_workload
+        return run_workload(cfg)
     from .eval.access.bench import run_grid
     summary = run_grid(cfg, ["-m", "quant_engine", "access", "grid", "-c", str(args.config)])
     return {k: summary[k] for k in ("rows_by_status", "cells_measured", "outputs_equal_all_measured")
@@ -155,8 +162,8 @@ COMMANDS = {
     "benchmark": Command("daily-update latency and Dask scaling at scale (configs/benchmark/*.yaml)", _benchmark),
     "sweep": Command("Ridge K sweep: single process vs Dask threads / processes per K (configs/sweep/*.yaml)", _sweep),
     "acceptance": Command("all test_matrix items + results/ deliverables (configs/acceptance/*.yaml)", _acceptance),
-    "access": Command("LT-003 data access: grid = A13 scale grid (configs/access/*.yaml)",
-                      _access, _access_config, ("grid",)),
+    "access": Command("LT-003 data access: grid = A13 scale grid, workload = Issue #5 TC-B1..B5 (configs/access/*.yaml)",
+                      _access, _access_config, ("grid", "workload")),
     "multivalue": Command("TC04 analyst EPS multi-value case: prepare | run | daily (--date) | latency "
                           "(configs/multivalue/*.yaml)", _multivalue, _multivalue_config,
                           ("prepare", "run", "daily", "latency")),
