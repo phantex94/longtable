@@ -12,17 +12,25 @@ from typing import Any, Callable
 import numpy as np
 
 
-def nbytes_of(value: Any) -> int:
-    """Approximate held bytes of arrays, tuples and dataclasses of arrays."""
+def _nbytes(value: Any, seen: set[int]) -> int:
     if isinstance(value, np.ndarray):
+        key = id(value)
+        if key in seen:
+            return 0
+        seen.add(key)
         return int(value.nbytes)
     if isinstance(value, (tuple, list)):
-        return sum(nbytes_of(v) for v in value)
+        return sum(_nbytes(v, seen) for v in value)
     if isinstance(value, dict):
-        return sum(nbytes_of(v) for v in value.values())
+        return sum(_nbytes(v, seen) for v in value.values())
     if hasattr(value, "__dataclass_fields__"):
-        return sum(nbytes_of(getattr(value, f)) for f in value.__dataclass_fields__)
+        return sum(_nbytes(getattr(value, f), seen) for f in value.__dataclass_fields__)
     return 0
+
+
+def nbytes_of(value: Any) -> int:
+    """Approximate held bytes of arrays, tuples and dataclasses of arrays (deduplicating shared arrays)."""
+    return _nbytes(value, set())
 
 
 @dataclass
@@ -93,6 +101,15 @@ class Ring:
             self.stats.evictions += 1
             self._remember_evicted(old)
         self.stats.peak_bytes = max(self.stats.peak_bytes, self.stats.held_bytes)
+
+    @property
+    def remaining_bytes(self) -> int:
+        """Free byte headroom before the next insertion would evict an entry."""
+        return max(0, self.budget_bytes - self.stats.held_bytes)
+
+    def size_of(self, key: tuple) -> int:
+        """Held byte size of `key`, or 0 if absent."""
+        return self._sizes.get(key, 0)
 
     def __contains__(self, key: tuple) -> bool:
         return key in self._items

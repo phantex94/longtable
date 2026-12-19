@@ -5,8 +5,9 @@ is <= cutoff and its file is complete; file existence alone proves nothing.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 import json
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from datetime import date, datetime
 from pathlib import Path
 
@@ -63,6 +64,9 @@ def select_version(refs: tuple[PartitionRef, ...], cutoff: datetime) -> tuple[Pa
 class Catalog:
     """One frozen input snapshot: data root + manifest + registry."""
 
+    _RESOLVE_CACHE_LIMIT = 8192
+    _ASOF_CACHE_LIMIT = 2048
+
     def __init__(self, root: Path, registry: DatasetRegistry, *, snapshot: str | None = None,
                  _lines: dict[tuple[str, date], list[PartitionRef]] | None = None,
                  _integrity: dict[str, bool] | None = None):
@@ -72,20 +76,51 @@ class Catalog:
         if _lines is not None:
             self._lines = _lines
         else:
-            self._lines: dict[tuple[str, date], list[PartitionRef]] = defaultdict(list)
-            for text in (self.root / "partitions.jsonl").read_text().splitlines():
-                if text.strip():
-                    ref = _ref(json.loads(text))
-                    self._lines[(ref.dataset, ref.file_day)].append(ref)
+            self._lines = self._load_lines()
         self._integrity: dict[str, bool] = _integrity if _integrity is not None else {}
         self.read_log: list[tuple[str, str]] = []  # (snapshot_id, purpose) per physical open
         self.watch = Stopwatch()  # shared with the Engine's planner and store
+        self.manifest_version: int = 0
+        self._dataset_days: dict[str, tuple[date, ...]] = {}
+        self._indexed_keys: int = -1
+        self._resolve_cache: OrderedDict[tuple[str, date, datetime], tuple[PartitionRef | None, Reason | None]] = OrderedDict()
+        self._asof_cache: OrderedDict[tuple[str, date, datetime], tuple[tuple[PartitionRef, ...], Reason | None]] = OrderedDict()
+        self._rebuild_index()
+
+    def _load_lines(self) -> dict[tuple[str, date], list[PartitionRef]]:
+        lines: dict[tuple[str, date], list[PartitionRef]] = defaultdict(list)
+        for text in (self.root / "partitions.jsonl").read_text().splitlines():
+            if text.strip():
+                ref = _ref(json.loads(text))
+                lines[(ref.dataset, ref.file_day)].append(ref)
+        return lines
+
+    def _rebuild_index(self) -> None:
+        by_ds: dict[str, list[date]] = defaultdict(list)
+        for ds, d in self._lines:
+            by_ds[ds].append(d)
+        self._dataset_days = {ds: tuple(sorted(days)) for ds, days in by_ds.items()}
+        self._indexed_keys = len(self._lines)
+        self._resolve_cache.clear()
+        self._asof_cache.clear()
+
+    def _ensure_index(self) -> None:
+        if len(self._lines) != self._indexed_keys:
+            self._rebuild_index()
+
+    def refresh(self) -> None:
+        """Reload partitions.jsonl and invalidate cached manifest indices and integrity checks."""
+        self._lines = self._load_lines()
+        self._integrity.clear()
+        self.manifest_version += 1
+        self._rebuild_index()
 
     def entries(self, dataset: str, file_day: date) -> tuple[PartitionRef, ...]:
         return tuple(self._lines.get((dataset, file_day), ()))
 
     def file_days(self, dataset: str) -> list[date]:
-        return sorted(d for (ds, d) in self._lines if ds == dataset)
+        self._ensure_index()
+        return list(self._dataset_days.get(dataset, ()))
 
     def path(self, ref: PartitionRef) -> Path:
         return self.root / ref.path
@@ -108,10 +143,21 @@ class Catalog:
 
     def resolve(self, dataset: str, file_day: date, cutoff: datetime) -> tuple[PartitionRef | None, Reason | None]:
         """Legal, complete version of one partition at cutoff, or the reason it is not there."""
+        self._ensure_index()
+        key = (dataset, file_day, cutoff)
+        cached = self._resolve_cache.get(key)
+        if cached is not None:
+            self._resolve_cache.move_to_end(key)
+            return cached
         ref, reason = select_version(self.entries(dataset, file_day), cutoff)
         if ref is not None and not self.complete(ref):
-            return None, Reason.CORRUPT_PARTITION
-        return ref, reason
+            res = (None, Reason.CORRUPT_PARTITION)
+        else:
+            res = (ref, reason)
+        self._resolve_cache[key] = res
+        if len(self._resolve_cache) > self._RESOLVE_CACHE_LIMIT:
+            self._resolve_cache.popitem(last=False)
+        return res
 
     def asof_events(self, dataset: str, through_day: date,
                     cutoff: datetime) -> tuple[tuple[PartitionRef, ...], Reason | None]:
@@ -119,12 +165,25 @@ class Catalog:
 
         Events not yet known are skipped; a known but corrupt event is a reason, not a skip.
         """
+        self._ensure_index()
+        key = (dataset, through_day, cutoff)
+        cached = self._asof_cache.get(key)
+        if cached is not None:
+            self._asof_cache.move_to_end(key)
+            return cached
+        days = self._dataset_days.get(dataset, ())
+        stop = bisect_right(days, through_day)
         out = []
-        for d in self.file_days(dataset):
-            if d <= through_day:
-                ref, reason = self.resolve(dataset, d, cutoff)
-                if reason == Reason.CORRUPT_PARTITION:
-                    return tuple(out), reason
-                if ref is not None:
-                    out.append(ref)
-        return tuple(out), None
+        err: Reason | None = None
+        for d in days[:stop]:
+            ref, reason = self.resolve(dataset, d, cutoff)
+            if reason == Reason.CORRUPT_PARTITION:
+                err = reason
+                break
+            if ref is not None:
+                out.append(ref)
+        res = (tuple(out), err)
+        self._asof_cache[key] = res
+        if len(self._asof_cache) > self._ASOF_CACHE_LIMIT:
+            self._asof_cache.popitem(last=False)
+        return res

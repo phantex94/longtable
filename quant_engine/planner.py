@@ -60,31 +60,48 @@ class Planner:
         self.verify = verify
         self.committed = committed
         self._memo: dict[tuple[str, date], DayPlan] = {}
+        self._need_memo: dict[tuple, tuple[tuple[date, ...], tuple, bool, Reason | None]] = {}
+        self._need_version: int = getattr(catalog, "manifest_version", 0)
 
     def _source_need(self, spec: SourceSpec, data_day: date, cutoff) -> SourceNeed:
+        ver = getattr(self.catalog, "manifest_version", 0)
+        if ver != self._need_version:
+            self._need_memo.clear()
+            self._need_version = ver
+        nkey = (spec.dataset, spec.di_shift_back_days, spec.grain, spec.lookback_sessions, data_day, cutoff)
+        cached = self._need_memo.get(nkey)
+        if cached is not None:
+            return SourceNeed(spec, *cached)
+        res = self._resolve_source_need(spec, data_day, cutoff)
+        if len(self._need_memo) >= 8192:
+            self._need_memo.clear()
+        self._need_memo[nkey] = res
+        return SourceNeed(spec, *res)
+
+    def _resolve_source_need(self, spec: SourceSpec, data_day: date, cutoff):
         try:
             latest = self.calendar.prev_td(data_day, spec.di_shift_back_days)
         except Refusal:
-            return SourceNeed(spec, (), (), False, Reason.HISTORY_WINDOW_INCOMPLETE)
+            return (), (), False, Reason.HISTORY_WINDOW_INCOMPLETE
         if spec.grain == SPARSE_EVENT:
             try:   # an as-of window of lookback_sessions rows must lie inside the calendar
                 self.calendar.prev_td(latest, spec.lookback_sessions)
             except Refusal:
-                return SourceNeed(spec, (), (), False, Reason.HISTORY_WINDOW_INCOMPLETE)
+                return (), (), False, Reason.HISTORY_WINDOW_INCOMPLETE
             chosen, reason = self.catalog.asof_events(spec.dataset, latest, cutoff)
-            return SourceNeed(spec, tuple(r.file_day for r in chosen), chosen, reason is None, reason)
+            return tuple(r.file_day for r in chosen), chosen, reason is None, reason
         try:
             days = tuple(self.calendar.prev_td(latest, k) for k in range(spec.lookback_sessions, -1, -1))
         except Refusal:
-            return SourceNeed(spec, (), (), False, Reason.HISTORY_WINDOW_INCOMPLETE)
+            return (), (), False, Reason.HISTORY_WINDOW_INCOMPLETE
         chosen = []
         for d in days:
             ref, reason = self.catalog.resolve(spec.dataset, d, cutoff)
             if ref is None:
                 why = reason if d == latest else Reason.HISTORY_WINDOW_INCOMPLETE
-                return SourceNeed(spec, days, tuple(chosen), False, why)
+                return days, tuple(chosen), False, why
             chosen.append(ref)
-        return SourceNeed(spec, days, tuple(chosen), True, None)
+        return days, tuple(chosen), True, None
 
     def resolve_one(self, name: str, di: date) -> DayPlan:
         """Single-day manifest plan without walking predecessors (used by preflight and origin checks)."""
