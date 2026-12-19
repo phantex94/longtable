@@ -25,9 +25,8 @@ from mock.tc03 import Writer  # noqa: E402  (partition + manifest writer, unchan
 TZ = timezone(timedelta(hours=8))
 SEED = 261219
 FAMILY = "analyst/eps"
-FAMILY_JSON = ROOT / "config" / "families" / "analyst" / "eps.json"
+FAMILY_JSON = ROOT / "configs" / "families" / "analyst" / "eps.json"
 HOLIDAYS = frozenset({date(2020, 12, 25), date(2021, 1, 1), date(2021, 2, 12), date(2021, 4, 5)})
-SHOWCASE = 1000                  # instrument whose daily publications cycle 3, 5, 0
 FAULTS = ("missing", "not_committed", "late", "corrupt", "empty")
 
 

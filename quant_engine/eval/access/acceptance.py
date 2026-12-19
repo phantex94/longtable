@@ -18,6 +18,8 @@ from pathlib import Path
 import yaml
 
 from ...owned import fresh, mark
+from ...utils.config import read_yaml
+from ...utils.environment import blas_env
 
 ROOT = Path(__file__).resolve().parents[3]
 PROFILES = ("tiny",)
@@ -27,8 +29,6 @@ EVIDENCE = {"A01": "a01_key_mapping.json", "A02": "a02_exact_map.json", "A03": "
             "A04": "a04_coverage.json", "A06": "a06_map_reuse.json", "A07": "a07_scan.json",
             "A08": "a08_shared_scan.json", "A09": "a09_ring.json", "A10": "a10_run_modes.json",
             "A11": "a11_fallback.json", "A12": "case_parity.json", "A13": "a13_stage_timings.json"}
-MODEL_NOTE = ("claude-fable-5-2 ran this evidence (declared by the host session); "
-              "code by claude-opus-5-5 and claude-fable-5-2")
 SCOPE_NOTE = ("TC03 on synthetic mock Data Families (mock/tc03.py, seed 261218) and the seed Barra/Ridge fixtures. "
               "Bitwise equality is measured on this machine only; it is not a strict production approval (O2). "
               "Grid timings are single-machine measurements, not production guarantees.")
@@ -140,9 +140,9 @@ def correctness_rows(outcomes: list[dict], out: Path, grid_exit: int | None = No
 
 def _rebased_grid_yaml(grid_src: Path, out: Path, scratch: Path, run_dir: Path) -> tuple[Path, Path]:
     """Validate `grid_src` and write a copy whose data_dir, out_dir and scratch_dir are rebased under `out`."""
-    from .bench import load_config as load_grid, parse_config
-    load_grid(grid_src)   # validate source YAML before rebasing
-    raw = yaml.safe_load(grid_src.read_text())
+    from .bench import parse_config
+    raw, _ = read_yaml(grid_src)
+    parse_config(raw, str(grid_src))
     grid_out = out
     raw["out_dir"] = str(grid_out)
     raw["data_dir"] = str(scratch / "grid_data")
@@ -169,8 +169,8 @@ def main(profile: str, out: Path | None = None, *, timings: bool = True, grid: P
     run_dir = fresh(scratch / "run")
     outcomes_path = run_dir / "outcomes.json"
     command = [sys.executable, "-m", "pytest", "tests/access", "-v", "-p", "no:cacheprovider"]
-    env = {**os.environ, "QE_ACCESS_EVIDENCE_DIR": str(run_dir), "QE_ACCEPTANCE_OUT": str(outcomes_path),
-           "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1"}
+    threads = blas_env(1)
+    env = {**os.environ, **threads, "QE_ACCESS_EVIDENCE_DIR": str(run_dir), "QE_ACCEPTANCE_OUT": str(outcomes_path)}
     started = datetime.now(timezone.utc)
     done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
     log = (done.stdout + done.stderr).replace(sys.executable, "<python>").replace(str(ROOT), "<repo>")
@@ -227,11 +227,9 @@ def main(profile: str, out: Path | None = None, *, timings: bool = True, grid: P
     rel = out.relative_to(ROOT) if out.is_relative_to(ROOT) else out
     manifest.update(
         run_id=f"access-acceptance-{profile}-{started.strftime('%Y%m%dT%H%M%SZ')}", timestamp=started.isoformat(),
-        model_used_if_host_verified=MODEL_NOTE, git_revision=git_rev,
-        environment={**_environment(), "worker_threads": {k: env[k] for k in ("OPENBLAS_NUM_THREADS",
-                                                                               "OMP_NUM_THREADS")}},
+        git_revision=git_rev, environment={**_environment(), "worker_threads": threads},
         seed={"tc03": 261218, "barra": 261217, "ridge": 261218}, scenario=["tc03", "s5_hand_example"],
-        profile=profile, config_ref=["config/families", "alphas/", grid_ref],
+        profile=profile, config_ref=["configs/families", "alphas/", grid_ref],
         input_snapshot_ref="mock/tc03.py --seed 261218 (generated per test session)",
         commands=[f"python -m quant_engine.acceptance --case access --profile {profile}"
                   + (f" --base-rev {base_rev}" if base_rev else "") + ("" if timings else " --no-timings"),

@@ -1,4 +1,4 @@
-# Mock fixtures, tiny: the raw seed archives of mock/generate.py (seeds from config/lab.json, never edited).
+# Mock fixtures, tiny: the raw seed archives of mock/generate.py (seeds from configs/lab.json, never edited).
 # python -m quant_engine mock -c configs/mock/tiny.yaml   (complete fixtures are kept, never overwritten)
 case: mock
 fixtures:

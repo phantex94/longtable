@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,12 @@ from quant_engine.eval.access import bench
 
 SMOKE = Path(__file__).resolve().parents[2] / "configs" / "access" / "grid_smoke.yaml"
 SHARED = ("shared_map", "shared_block", "shared_ring")
+
+
+def test_worker_config_round_trip():
+    cfg = bench.load_config(SMOKE.with_name("grid.yaml"))
+    payload = json.dumps(bench.config_to_json(cfg))
+    assert bench.config_from_json(json.loads(payload)) == cfg
 
 
 @pytest.fixture(scope="module")

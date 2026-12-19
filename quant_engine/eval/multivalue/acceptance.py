@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ...utils.config import ROOT
+from ...utils.environment import blas_env
 from ...operators.multivalue.config import load_config
 
 CASE = "Multivalue"
@@ -117,9 +118,9 @@ def main(config: Path | str, *, timings: bool = True) -> int:
     outcomes_path = scratch / "outcomes.json"
     _clear_stale_outputs(out, outcomes_path, clear_latency=timings)
     command = [sys.executable, "-m", "pytest", "tests/multivalue", "-v", "-p", "no:cacheprovider"]
-    env = {**os.environ, "QE_MULTIVALUE_EVIDENCE_DIR": str(out), "QE_ACCEPTANCE_OUT": str(outcomes_path),
-           "QE_MULTIVALUE_CONFIG": str(Path(config).resolve()), "OPENBLAS_NUM_THREADS": "1",
-           "OMP_NUM_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1"}
+    threads = blas_env(1)
+    env = {**os.environ, **threads, "QE_MULTIVALUE_EVIDENCE_DIR": str(out),
+           "QE_ACCEPTANCE_OUT": str(outcomes_path), "QE_MULTIVALUE_CONFIG": str(Path(config).resolve())}
     started = datetime.now(timezone.utc)
     done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
     (out / "test_log.txt").write_text((done.stdout + done.stderr).replace(sys.executable, "<python>")
@@ -153,9 +154,9 @@ def main(config: Path | str, *, timings: bool = True) -> int:
     manifest.update(
         run_id=f"multivalue-acceptance-{cfg.profile}-{started.strftime('%Y%m%dT%H%M%SZ')}",
         timestamp=started.isoformat(), git_revision=_git_revision(),
-        environment={**_environment(), "worker_threads": {k: env[k] for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS")}},
+        environment={**_environment(), "worker_threads": threads},
         seed={"tc04": cfg.mock.seed}, scenario=["base", "per-test faults (mock.tc04.apply_fault)"],
-        profile=cfg.profile, config_ref=[str(rel), "config/families/analyst/eps.json", "alphas/multivalue"],
+        profile=cfg.profile, config_ref=[str(rel), "configs/families/analyst/eps.json", "alphas/multivalue"],
         input_snapshot_ref=f"mock/tc04.py --profile {cfg.mock.profile} --seed {cfg.mock.seed} (generated per run)",
         commands=[f"python -m quant_engine multivalue latency -c {rel}", " ".join(["python", *command[1:]]),
                   f"QE_MULTIVALUE_CONFIG={rel}"],

@@ -47,13 +47,6 @@ class Refusal(Exception):
         super().__init__(f"{self.reason.value}: {self.evidence}")
 
 
-# Readiness reasons that make a required partition "not there" (fallback),
-# as opposed to INVALID_INPUT (quarantine).
-DATA_GAP_REASONS = frozenset({
-    Reason.MISSING_PARTITION, Reason.NOT_COMMITTED, Reason.NOT_AVAILABLE_AT_CUTOFF,
-    Reason.CORRUPT_PARTITION, Reason.HISTORY_WINDOW_INCOMPLETE,
-})
-
 FULL_SNAPSHOT = "full_snapshot"
 SPARSE_EVENT = "sparse_event"
 TRAINING_ONLY = "sample_day_training_only"

@@ -191,11 +191,11 @@ python -m pytest -q tests/test_docs_cli.py tests/test_cli.py tests/test_agent_op
 | [docs/ARCHITECTURE_LAYERS.md](docs/ARCHITECTURE_LAYERS.md) | 四层包边界、模型扩展契约与 AST 守卫 |
 | [docs/LT-001_Architecture.md](docs/LT-001_Architecture.md)、[docs/LT-TC01_Barra_Residualization.md](docs/LT-TC01_Barra_Residualization.md)、[docs/LT-TC02_Rolling_WLS_Ridge.md](docs/LT-TC02_Rolling_WLS_Ridge.md) | 总体架构与 Barra / Ridge 案例规格 |
 | [quant_engine/access/README.md](quant_engine/access/README.md)、[quant_engine/operators/barra/README.md](quant_engine/operators/barra/README.md)、[quant_engine/operators/multivalue/README.md](quant_engine/operators/multivalue/README.md)、[quant_engine/models/ridge/README.md](quant_engine/models/ridge/README.md) | 各子系统说明 |
-| [alphas/README.md](alphas/README.md)、[configs/](configs/)、[config/families/](config/families/)、[config/lab.json](config/lab.json) | Alpha 示例、YAML 配置、Data Family 定义与实验参数 |
+| [alphas/README.md](alphas/README.md)、[configs/](configs/)、[configs/families/](configs/families/)、[configs/lab.json](configs/lab.json) | Alpha 示例、YAML 配置、Data Family 定义与实验参数 |
 | [mock/](mock/README.md)、[reference/oracles.py](reference/oracles.py)、[tests/](tests/) | 合成数据生成器、独立数值参考、种子检查与测试套件 |
 | [acceptance/ACCEPTANCE.md](acceptance/ACCEPTANCE.md)、[acceptance/test_matrix.csv](acceptance/test_matrix.csv)、[results/REPORT.md](results/REPORT.md)、[results/DECISIONS.md](results/DECISIONS.md) | 验收规范、必选矩阵与已跟踪的 Markdown 报告 |
 
-**文档冲突优先级**：`LT-003` > `LT-002` > `ARCHITECTURE_LAYERS` / `acceptance/ACCEPTANCE` / `config/lab.json` > `LT-001` / `LT-TC01` / `LT-TC02` > `docs/archive/references/`。
+**文档冲突优先级**：`LT-003` > `LT-002` > `ARCHITECTURE_LAYERS` / `acceptance/ACCEPTANCE` / `configs/lab.json` > `LT-001` / `LT-TC01` / `LT-TC02` > `docs/archive/references/`。
 
 > **历史追溯材料**：[docs/archive/references/](docs/archive/references/) 仅保留作为早期数学合同的离线追溯记录；当前可执行接口与行为一律以 `quant_engine/` 代码、本 `README.md` 与 `guide` 输出为准。
 

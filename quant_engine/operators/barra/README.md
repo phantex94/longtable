@@ -38,7 +38,7 @@ the full `tests/barra/` directory, including the safety regressions, at that pro
 
 ## Data flow for one use_day
 1. `barra_spec` is an L1 output group over `barra/exposure`, `barra/weight`, `barra/raw_alpha`
-   (alpha_offset 1, shift from the Data Families in `config/families`). `BarraAlpha` reads them through
+   (alpha_offset 1, shift from the Data Families in `configs/families`). `BarraAlpha` reads them through
    `ctx.read` / `ctx.align(coverage="union")` (LT-003); the context axis is the union of their ids.
    Missing / late / uncommitted latest partition of any of the three → whole group FALLBACK (core planner).
 2. Visible negative weights in `barra/weight` (even on instruments absent from `barra/exposure`) are rejected before

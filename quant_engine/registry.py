@@ -104,10 +104,7 @@ def _access_config(args):
         cfg = load_config(args.config)
         return cfg, cfg.work_dir / "runs"
     from .eval.access.bench import load_config
-    try:
-        return load_config(args.config), ROOT / "data" / "runs"
-    except (ValueError, KeyError, TypeError) as exc:
-        raise ConfigError(f"{args.config}: {exc}") from exc
+    return load_config(args.config), ROOT / "data" / "runs"
 
 
 def _access(args, cfg):

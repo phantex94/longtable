@@ -256,7 +256,7 @@ Mock Data：合成 Data Family Registry（差异列名、日历、lag、dtype）
 - 推荐而未强制具体实现：Data Access Engine 模块划分、压缩 bitset、直接地址 Map、按 DI/依赖组批处理、缓存粒度及 warm worker、TC03 实验规模。
 - 在外部接口上，所有 Alpha 通过受控 ctx.read/ctx.align 声明输入，而非直接拼文件路径、Pandas merge 或自由改变时间语义；允许用户自行表达 Coverage、Fill 和 Sample Policy。
 - 不额外要求永久数据副本或所有历史 Dense 化；正确性只依赖合法输入快照和可复现 kernel。严格遵守既有输出声明、多字段一次 I/O 与 L1/L2/L3 依赖。
-- 本契约已由 `quant_engine/access/` 实施。TC03 的夹具生成器（`mock/tc03.py`，同时写出夹具自带的 Data Family JSON）、种子 Data Family（`config/families/`）与验收条目（`acceptance/test_matrix.csv`）均在仓库内，不依赖外部 Notion 页面。
+- 本契约已由 `quant_engine/access/` 实施。TC03 的夹具生成器（`mock/tc03.py`，同时写出夹具自带的 Data Family JSON）、种子 Data Family（`configs/families/`）与验收条目（`acceptance/test_matrix.csv`）均在仓库内，不依赖外部 Notion 页面。
 
 ## 关联文档
 

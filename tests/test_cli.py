@@ -60,6 +60,30 @@ def test_invalid_configs_name_file_and_field(tmp_path, capsys):
         assert "invalid_config" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("field,value", [
+    ("grid.windows", [True]),
+    ("access.independent_cache", "false"),
+    ("budget.per_cell_s", 0),
+    ("dask.shards", True),
+])
+def test_grid_refuses_invalid_nested_fields(tmp_path, capsys, field, value):
+    raw = yaml.safe_load((ROOT / "configs/access/grid_smoke.yaml").read_text())
+    section, key = field.split(".")
+    raw[section][key] = value
+    path = _write(tmp_path, raw)
+    assert cli.main(["access", "grid", "-c", str(path), "--dry-run"]) == 2
+    error = json.loads(capsys.readouterr().err)
+    assert error["refusal"] == "invalid_config"
+    assert str(path) in error["error"] and field in error["error"]
+
+
+def test_grid_refuses_invalid_yaml(tmp_path, capsys):
+    path = tmp_path / "broken.yaml"
+    path.write_text("grid: [")
+    assert cli.main(["access", "grid", "-c", str(path), "--dry-run"]) == 2
+    assert str(path) in json.loads(capsys.readouterr().err)["error"]
+
+
 def test_wrong_case_for_command_is_refused(capsys):
     assert cli.main(["daily", "-c", str(ROOT / "configs/benchmark/tiny.yaml"), "--date", "2020-01-03"]) == 2
     assert "'case' must be 'pipeline'" in capsys.readouterr().err

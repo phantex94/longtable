@@ -32,12 +32,12 @@ class UnionSum(Alpha):
 `python mock/tc03.py --example --out <dir>` writes the §5 fixture (families `example/a`, `example/b`, symbol
 master, calendar); then `load_alpha("alphas/example_union_sum.json").spec(FamilyRegistry.load("<dir>/families"))`
 gives the core `AlphaSpec` (the registry is the folder holding the families the alpha reads; the seed cases
-use `config/families`); the Engine plans, falls back and commits it like any output group (LT-002 unchanged). L2/L3
+use `configs/families`); the Engine plans, falls back and commits it like any output group (LT-002 unchanged). L2/L3
 alphas declare `{"alpha": "<upstream>", "fields": [...]}` reads and read upstream outputs with the same
 `ctx.read("<upstream>.<field>")` at the same use_day. A read wider than declared (family, field or
 lookback) is refused, so the planner always sees every input.
 
-## Data Family JSON (`config/families/<group>/<name>.json` is family `<group>/<name>`)
+## Data Family JSON (`configs/families/<group>/<name>.json` is family `<group>/<name>`)
 
 | Member | Default | Meaning |
 |---|---|---|
@@ -55,7 +55,7 @@ is refused; inf is refused (quarantine); null/NaN is an observed-invalid cell, n
 
 ## Multi-value families
 
-`grain: multi_value` (e.g. `config/families/analyst/eps.json`): each session partition holds the records
+`grain: multi_value` (e.g. `configs/families/analyst/eps.json`): each session partition holds the records
 published that day, several per instrument; it is planned like a daily window of the declared `lookback`
 (missing / not committed / late latest partition → whole-output fallback; a hole further back →
 `history_window_incomplete`; a committed 0-row partition is a legal empty). `ctx.read` refuses it;

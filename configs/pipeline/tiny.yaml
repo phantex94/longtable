@@ -7,7 +7,7 @@ days: 16                              # use days; must equal the ridge profile d
 scenario: base                        # base | timing (mock faults on the alpha and ridge sources)
 read_mode: shared_day                 # shared_day | shared_rings | independent (how groups share reads; speed only)
 barra:
-  barra_profile: tiny                 # n, p, mask_groups, coverage from config/lab.json
+  barra_profile: tiny                 # n, p, mask_groups, coverage from configs/lab.json
   datasets: 2                         # raw-alpha datasets = Barra L1 output groups
   alphas_per_dataset: 3
   path: B3

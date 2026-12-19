@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import os
 import time
+from contextlib import contextmanager
 from datetime import date
 from typing import Callable, Sequence, TypeVar
 
@@ -11,10 +12,23 @@ from ..api import Engine
 from ..records import Status
 from ..runtime import partition_blocks
 from .config import READ_MODES
-from .environment import cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
+from .environment import blas_env, cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
 from . import fallback_logging
 
 T = TypeVar("T")
+
+
+@contextmanager
+def local_client(workers: int, threads: int = 1, *, set_as_default: bool = True,
+                 dashboard_address: str | None = None):
+    """Start isolated Dask processes with thread limits in place before worker imports."""
+    from distributed import Client, LocalCluster
+
+    with LocalCluster(n_workers=workers, threads_per_worker=1, processes=True,
+                      dashboard_address=dashboard_address, env=blas_env(threads), silence_logs=40) as cluster:
+        with Client(cluster, set_as_default=set_as_default) as client:
+            client.wait_for_workers(workers)
+            yield client
 
 
 def contiguous_ranges(days: Sequence[T], workers: int) -> list[tuple[T, ...]]:

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ...models.ridge.config import load_config
 from ...owned import clear, ensure_target, fresh, mark
-from ...utils.config import ROOT
+from ...utils.config import ROOT, lab as load_lab
 from ...utils.environment import _environment, _git_revision, blas_env
 from .bench import bench, summary
 
@@ -232,7 +232,7 @@ def main(profile: str, out: Path | None, *, timings: bool = True, config_path: P
             shutil.copy2(run_ev / name, dst)
         elif dst.is_file():
             dst.unlink()
-    lab = json.loads((ROOT / "config" / "lab.json").read_text())
+    lab = load_lab()
     snapshot = f"mock/generate.py ridge {profile}, seed {lab['ridge']['seed']}"
     rows = _rows(outcomes, run_ev, snapshot)
     _write_csv(out / "correctness.csv", rows)
@@ -264,9 +264,9 @@ def main(profile: str, out: Path | None, *, timings: bool = True, config_path: P
     cfg_ref = str(cfg_path.relative_to(ROOT)) if cfg_path.is_absolute() and cfg_path.is_relative_to(ROOT) else str(cfg_path)
     manifest.update(
         run_id=f"ridge-acceptance-{profile}-{started.strftime('%Y%m%dT%H%M%SZ')}", timestamp=started.isoformat(),
-        model_used_if_host_verified="claude-opus-5-5 (declared by the host session)", git_revision=git_rev,
+        git_revision=git_rev,
         environment=_environment(), seed={"ridge": lab["ridge"]["seed"]}, scenario=["base", "timing", "invalid"],
-        profile=profile, config_ref=[cfg_ref, "config/datasets.json"], config_text=cfg_text,
+        profile=profile, config_ref=[cfg_ref, "configs/datasets.json"], config_text=cfg_text,
         input_snapshot_ref=snapshot,
         commands=[f"python -m quant_engine.acceptance --case ridge --profile {profile}", " ".join(command[1:])],
         correctness_csv=f"{rel}/correctness.csv",

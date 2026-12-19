@@ -151,8 +151,8 @@ def test_a01_family_json_validation_and_seed_conversion():
         parse_family("x/y", {"di_index": "d", "ii_index": "t", "di_shift_back_days": 0, "lag": 1}, "x/y.json")
     with pytest.raises(FamilyError, match="tie_breaker"):
         parse_family("x/y", {"di_index": "d", "ii_index": "t", "di_shift_back_days": 0, "tie_breaker": "seq"}, "x/y.json")
-    seed = json.loads((ROOT / "config" / "datasets.json").read_text())["datasets"]
-    families = FamilyRegistry.load(ROOT / "config" / "families")
+    seed = json.loads((ROOT / "configs" / "datasets.json").read_text())["datasets"]
+    families = FamilyRegistry.load(ROOT / "configs" / "families")
     assert set(families.families) == set(seed) | NON_SEED_FAMILIES
     for name, old in seed.items():
         fam = families[name]

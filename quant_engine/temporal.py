@@ -122,9 +122,6 @@ class Calendar:
             raise Refusal(Reason.OUTSIDE_CALENDAR, {"date": d.isoformat()})
         return self._index[d]
 
-    def is_session(self, d: date) -> bool:
-        return d in self._index
-
     def prev_td(self, d: date, k: int) -> date:
         """k-th previous session of session d; k=0 returns d."""
         if k < 0:

@@ -23,7 +23,7 @@ class ConstantMean:
 
 @pytest.fixture
 def config():
-    inputs = TrainingInputs(fixtures.ROOT / "config/families", "ridge/label", "ridge/weight")
+    inputs = TrainingInputs(fixtures.ROOT / "configs/families", "ridge/label", "ridge/weight")
     group = FeatureGroup("features", "ridge/raw/pv", ("alpha_000",))
     return TrainingConfig(inputs, (group,), days=8, warmup=4, gap=2, rolling_l=4, refit_every=4)
 

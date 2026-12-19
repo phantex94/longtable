@@ -55,12 +55,7 @@ def pytest_sessionfinish(session, exitstatus):
 @pytest.fixture(scope="session")
 def dask_client():
     """Two process workers for explicit-client tests, isolated from the default scheduler."""
-    from distributed import Client, LocalCluster
+    from quant_engine.utils.execution import local_client
 
-    from quant_engine.utils.environment import blas_env
-
-    with LocalCluster(n_workers=2, threads_per_worker=1, processes=True, env=blas_env(1),
-                      dashboard_address=":0", silence_logs=40) as cluster:
-        with Client(cluster, set_as_default=False) as client:
-            client.wait_for_workers(2)
-            yield client
+    with local_client(2, set_as_default=False, dashboard_address=":0") as client:
+        yield client

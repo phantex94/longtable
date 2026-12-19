@@ -15,8 +15,6 @@ from .basis import EPS, Basis, Policy, mp_left_basis, rank_verdict
 
 PATHS = ("B1", "B2", "B3")
 ROUTES = ("DIRECT", "COMPLEMENT", "SVD", "HIGH_PRECISION", "EMPTY", "EXACT_ZERO", "QUARANTINE")
-CERTIFICATE_MODEL = ("bound = (|Q_I^T r| + g|r|)/sigma_floor + g(|z| + |c|), g = 4 sqrt(n) eps; "
-                     "SVD adds an eps*sigma_max/gap subspace term; sqrt(n) rounding model, not interval arithmetic")
 
 
 @dataclass

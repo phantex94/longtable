@@ -1,5 +1,7 @@
 # Sub-Space 6: CLI Context-Compression Map (13 Live Commands, 24 Call Paths)
 
+The guide lists only YAML profiles. Shared settings and seed metadata live in `configs/lab.json` and `configs/datasets.json`, with Data Families under `configs/families/`.
+
 Use the CLI itself as the cheapest, always-current source of schema and routing truth — avoid reading large Python modules (`config.py`, `benchmark.py`, `workload.py`) to guess flags.
 
 ## 1. Zero-Cost Context-Compression Commands

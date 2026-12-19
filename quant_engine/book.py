@@ -19,7 +19,6 @@ from .operators.barra.operator import BarraRunner, barra_spec
 from .access import FamilyRegistry
 from .runtime import partition_blocks
 from .scale import FAMILIES, ScaleFixture
-from .utils.config import READ_MODES
 from .utils.environment import STAGES, cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
 from .utils.execution import _counts, _retire_access, _scan_opens, contiguous_ranges, release_engine, run_groups
 from .utils import fallback_logging

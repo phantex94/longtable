@@ -51,7 +51,6 @@ def run_cases(code_root: Path, out_root: Path, fixtures: Path) -> dict:
     from quant_engine.records import TrainingNeed
     out_root.mkdir(parents=True, exist_ok=True)
     (out_root / "schema.json").write_text(json.dumps({"bindings": hasattr(TrainingNeed, "cutoff_key")}))
-    lab = json.loads((code_root / "config" / "lab.json").read_text())
     seconds = {}
     for profile in ("tiny", "dev"):
         cfg = barra_cfg(code_root / "configs" / "barra" / f"{profile}.yaml")
@@ -61,7 +60,7 @@ def run_cases(code_root: Path, out_root: Path, fixtures: Path) -> dict:
             for path in ("B3", "B2"):
                 t0 = time.perf_counter()
                 run_days(fx, out_root / "barra" / profile / v.name / path, use_days(fx), path=path,
-                         policy=cfg.policy, shape=lab["barra"]["profiles"][profile])
+                         policy=cfg.policy, shape=cfg.shape)
                 seconds[f"barra/{profile}/{v.name}/{path}"] = round(time.perf_counter() - t0, 3)
     for profile, scenarios, modes in (("tiny", ("base", "timing", "invalid"), ("full", "incremental", "sharded")),
                                       ("dev", ("base",), ("full",))):
@@ -157,7 +156,7 @@ def main(argv=None) -> int:
     git = lambda *a: subprocess.run(["git", *a], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
     base_rev = git("rev-parse", args.base_rev)
     head = git("rev-parse", "HEAD")
-    code_dirty = git("status", "--porcelain", "--", "quant_engine", "config", "configs", "mock", "reference")
+    code_dirty = git("status", "--porcelain", "--", "quant_engine", "configs", "mock", "reference")
     base = work / "code_before"
     marker = base / "REVISION"
     if not marker.is_file() or marker.read_text().strip() != base_rev:   # never reuse another revision's tree
@@ -166,7 +165,8 @@ def main(argv=None) -> int:
         archive = subprocess.run(["git", "archive", base_rev], cwd=ROOT, check=True, capture_output=True).stdout
         subprocess.run(["tar", "-x", "-C", str(base)], input=archive, check=True)
         marker.write_text(base_rev + "\n")
-    env_note = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1"}
+    from ...utils.environment import blas_env
+    env_note = blas_env(1)
     env = {**os.environ, **env_note}
     for side, root in (("before", base), ("after", ROOT)):    # both sides always run fresh (fixtures reused)
         shutil.rmtree(work / f"runs_{side}", ignore_errors=True)

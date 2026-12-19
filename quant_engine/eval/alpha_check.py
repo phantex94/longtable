@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from ..access import Alpha, load_alpha, parse_meta
-from ..access.interactive import fixture_access, open_context
+from ..access.interactive import fixture_access
 from ..api import Dag, Engine, OutputStore, Refusal, Status
 from ..records import FULL_SNAPSHOT
 from ..runtime import partition_blocks

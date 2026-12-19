@@ -6,7 +6,6 @@ per-group / per-day fixed costs come from a least-squares fit over measured layo
 """
 from __future__ import annotations
 
-import csv
 import json
 import os
 import shutil
@@ -22,10 +21,12 @@ import numpy as np
 from . import chain
 from .utils.comparison import compare_stores
 from .utils.environment import blas_env, environment, peak_rss_mb
+from .utils.execution import local_client
+from .utils.tables import write_csv
 from .book import STAGES, backfill as book_backfill, daily_update, update_dask
 from .config import DEFAULT_MODE, ROOT, BarraPart, BenchmarkConfig, Layout, PipelineConfig, RunPart
 
-NUMERIC_BUDGET = 1e-8   # Barra weighted / raw forward budget (config/lab.json), relative per column
+NUMERIC_BUDGET = 1e-8   # Barra weighted / raw forward budget (configs/lab.json), relative per column
 ROW_FIELDS = ("profile", "layout", "groups", "alphas", "history_days", "day", "mode", "workers", "tasks",
               "read_mode", "repeat", "wall_ms", "per_group_ms", "scheduling_ms", "cluster_start_ms",
               *(f"{s}_ms" for s in STAGES), "other_ms", "fresh", "not_fresh", "commits", "partition_reads", "bytes_read",
@@ -161,23 +162,14 @@ def _pipeline_yaml(run: PipelineConfig, cfg: BenchmarkConfig) -> str:
             f"scheduler: threads, seed: 0}}\n")
 
 
-def _cluster(workers: int, threads: int):
-    from distributed import Client, LocalCluster
-    t0 = time.perf_counter()
-    cluster = LocalCluster(n_workers=workers, threads_per_worker=1, processes=True, dashboard_address=None,
-                           env=blas_env(threads), silence_logs=40)
-    client = Client(cluster)
-    client.wait_for_workers(workers)
-    return cluster, client, (time.perf_counter() - t0) * 1e3
-
-
 def _dask_daily(cfg, layout, base, history, day, label) -> list[dict]:
     rows = []
     for workers in cfg.dask_workers:
         if workers > (os.cpu_count() or 1):
             continue
-        cluster, client, start_ms = _cluster(workers, cfg.threads)
-        try:
+        started = time.perf_counter()
+        with local_client(workers, cfg.threads) as client:
+            start_ms = (time.perf_counter() - started) * 1e3
             for tasks in cfg.dask_daily_tasks:
                 for rep in _runs(cfg):
                     run = _rep_dir(cfg, base, f"{label}-w{workers}-{tasks}-{rep}")
@@ -191,9 +183,6 @@ def _dask_daily(cfg, layout, base, history, day, label) -> list[dict]:
                     rows.append(row)
                     if rep != "timed1":
                         shutil.rmtree(run.work_dir)
-        finally:
-            client.close()
-            cluster.close()
     return rows
 
 
@@ -238,8 +227,9 @@ def _backfill(cfg, layout, days) -> tuple[list[dict], dict]:
         if workers > (os.cpu_count() or 1):
             parity[f"backfill_w{workers}"] = {"skipped": f"workers {workers} > cpu_count {os.cpu_count()}"}
             continue
-        cluster, client, start_ms = _cluster(workers, cfg.threads)
-        try:
+        started = time.perf_counter()
+        with local_client(workers, cfg.threads) as client:
+            start_ms = (time.perf_counter() - started) * 1e3
             arms: list[tuple[str, str | int, str, str]] = []
             if cfg.backfill_topology == "contiguous":
                 arms.append(("dask_contiguous", "contiguous", "contiguous", f"backfill_w{workers}_contiguous"))
@@ -255,9 +245,6 @@ def _backfill(cfg, layout, days) -> tuple[list[dict], dict]:
                                    parity_bitwise=par["bitwise_equal"])
                     rows.append(row)
                     shutil.rmtree(run.work_dir)
-        finally:
-            client.close()
-            cluster.close()
     return rows, parity
 
 
@@ -395,14 +382,6 @@ def fixed_costs(summary: list[dict], history: int) -> dict:
     return out
 
 
-def write_csv(path: Path, rows: list[dict], fields) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(fields), extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows)
-
-
 def run_benchmark(cfg: BenchmarkConfig) -> dict:
     """All timed runs of one benchmark config; tables + manifest in out_dir (stores in work_dir, deleted)."""
     from threadpoolctl import threadpool_limits
@@ -445,9 +424,9 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict:
     parity.update(backfill_parity)
     summary = summarize(rows)
     out = cfg.out_dir
-    write_csv(out / "daily_latency.csv", rows, ROW_FIELDS)
-    write_csv(out / "daily_summary.csv", summary, summary[0].keys() if summary else ["empty"])
-    write_csv(out / "backfill_scaling.csv", backfill_rows, BACKFILL_FIELDS)
+    write_csv(out / "daily_latency.csv", rows, ROW_FIELDS, extrasaction="ignore")
+    write_csv(out / "daily_summary.csv", summary, extrasaction="ignore")
+    write_csv(out / "backfill_scaling.csv", backfill_rows, BACKFILL_FIELDS, extrasaction="ignore")
     (out / "parity.json").write_text(json.dumps(parity, indent=2))
     from .utils.environment import _git_revision
     par_ok, bit_ok = parity_ok(parity), bitwise_ok(parity)

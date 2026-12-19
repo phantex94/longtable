@@ -1,4 +1,4 @@
-# Barra evidence run, tiny profile (shape from config/lab.json barra.profiles.tiny).
+# Barra evidence run, tiny profile (shape from configs/lab.json barra.profiles.tiny).
 case: barra
 profile: tiny
 seed: 261217

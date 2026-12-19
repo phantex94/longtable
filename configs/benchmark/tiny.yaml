@@ -4,7 +4,7 @@ case: benchmark
 profile: tiny
 work_dir: data/benchmark/tiny          # fixtures, base stores, repetition copies (gitignored, deleted)
 out_dir: results/s4/tiny
-barra_profile: tiny                    # n, p, mask_groups, coverage from config/lab.json
+barra_profile: tiny                    # n, p, mask_groups, coverage from configs/lab.json
 path: B3
 policy_from: configs/barra/tiny.yaml   # numerical policy of the Barra kernel
 layouts:                               # raw-alpha datasets x alphas each (= output groups x outputs); first = headline

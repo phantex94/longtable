@@ -77,7 +77,7 @@ def test_aggregators_against_statistics_with_empty_and_null_segments():
 
 
 def test_multi_value_family_contract():
-    raw = json.loads(open("config/families/analyst/eps.json").read())
+    raw = json.loads(open("configs/families/analyst/eps.json").read())
     fam = parse_family("analyst/eps", raw)
     assert fam.record_key == KEY and fam.revision == "revision_id" and fam.event_key
     with pytest.raises(FamilyError, match="key"):

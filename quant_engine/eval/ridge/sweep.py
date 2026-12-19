@@ -1,4 +1,4 @@
-"""Ridge K sweep: K from config/lab.json k_sweep at N=3000, single process vs Dask threads vs Dask processes.
+"""Ridge K sweep: K from configs/lab.json k_sweep at N=3000, single process vs Dask threads vs Dask processes.
 
 Every cell runs in a fresh interpreter with BLAS / Polars threads pinned before import
 (threadpool info recorded per cell); lanes L1, plan, J_t prepare, fits, infer are timed
@@ -20,8 +20,9 @@ from pathlib import Path
 import numpy as np
 
 from ...utils.comparison import compare_stores
-from ...utils.config import ROOT
-from ...utils.environment import _git_revision, blas_env, children_peak_rss_mb, environment, peak_rss_mb
+from ...utils.config import ROOT, lab as load_lab
+from ...utils.environment import (_git_revision, blas_env, children_peak_rss_mb, current_thread_env,
+                                  environment, peak_rss_mb)
 from ...utils.fixtures import generate_profile
 
 LANES = ("l1", "plan", "prepare", "fit", "infer")
@@ -43,7 +44,7 @@ def cells(cfg) -> list[tuple[str, int, int]]:
 
 
 def shape(cfg, k: int) -> dict:
-    lab = json.loads((ROOT / "config" / "lab.json").read_text())["ridge"]["profiles"][cfg.profile]
+    lab = load_lab()["ridge"]["profiles"][cfg.profile]
     return {**lab, "k": k, "days": cfg.days}
 
 
@@ -74,8 +75,7 @@ def run_cell(spec: dict) -> dict:
             "polars_threads": pl.thread_pool_size(),
             "blas": {"numpy_blas": np.__config__.CONFIG["Build Dependencies"]["blas"].get("name"),
                      "threadpoolctl": [(p.get("internal_api"), p.get("num_threads")) for p in threadpool_info()]},
-            "env": {k: os.environ.get(k) for k in ("POLARS_MAX_THREADS", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
-                                                    "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS")},
+            "env": current_thread_env(),
             "peak_rss_mb": peak_rss_mb(),
             "peak_rss_children_mb": children_peak_rss_mb()}
 

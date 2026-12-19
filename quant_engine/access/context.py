@@ -18,6 +18,7 @@ import polars as pl
 from ..records import FULL_SNAPSHOT, MULTI_VALUE, SPARSE_EVENT, DayPlan, PartitionRef, Reason, Refusal, SourceNeed
 from ..segmented import SEGMENT_POS, is_segmented
 from ..temporal import known_ns as _known_ns, to_ns
+from ..utils.validation import check_finite
 from .family import DataFamily, FamilyRegistry
 from .panel import RollingDailyPanel
 from .ring import Ring, nbytes_of
@@ -111,7 +112,7 @@ class DataAccess:
         self.catalog, self.calendar = catalog, calendar
         self.registry = registry if registry is not None else catalog.registry
         if not isinstance(self.registry, FamilyRegistry):
-            raise Refusal(Reason.INVALID_INPUT, {"access": "needs a FamilyRegistry (config/families)"})
+            raise Refusal(Reason.INVALID_INPUT, {"access": "needs a FamilyRegistry (configs/families)"})
         master = Path(catalog.root) / SYMBOL_MASTER_FILE
         self.symbols = symbols if symbols is not None else (SymbolMaster.load(master) if master.is_file() else None)
         self.cache = cache
@@ -527,7 +528,7 @@ class DataAccess:
         self._col_dtypes[(ref.snapshot_id, name)] = col.dtype
 
         def build() -> np.ndarray:
-            _check_finite(col.values[layout.rows], family.name, (name,))
+            check_finite(col.values[layout.rows], family.name, (name,))
             out = np.full(axis.size, np.nan)
             hit = gmap >= 0
             out[hit] = col.values[gmap[hit]]
@@ -878,7 +879,7 @@ class AlphaContext:
                 for j, col in enumerate(cols):
                     stacked[offset:offset + m, j] = col.values[lay.rows]
                 offset += m
-        _check_finite(stacked, fam.name, fields)
+        check_finite(stacked, fam.name, fields)
         gmap = self.access.asof_map(self.axis, fam, refs, layouts, asof_days) if refs else \
             np.full((lookback, self.axis.size), -1, dtype=np.int64)
         cover = gmap >= 0
@@ -904,7 +905,7 @@ class AlphaContext:
                 np.zeros((0, len(fields)))
         else:
             mat = inp.frame.select([pl.col(f).cast(pl.Float64) for f in fields]).to_numpy()
-        _check_finite(mat, inp.name, fields)
+        check_finite(mat, inp.name, fields)
         src_ids = self._frame_ids[inp.name]
         key = ("frame", self.axis.label, inp.lineage)
 
@@ -1177,24 +1178,6 @@ def _sanitize_inf(values: np.ndarray, columns: Sequence[str]) -> tuple[np.ndarra
     counts = inf_mask.sum(axis=0)
     per_col = {col: int(cnt) for col, cnt in zip(columns, counts) if cnt}
     return clean, per_col, inf_mask
-
-
-def _check_finite(values: np.ndarray, source: str, columns: Sequence[str] | None = None) -> None:
-    if values.size and np.isinf(values).any():
-        mask = np.isinf(values)
-        evidence: dict[str, Any] = {"source": source, "inf_values": int(mask.sum())}
-        if columns is not None:
-            if values.ndim >= 2 and values.shape[-1] == len(columns):
-                counts = mask.reshape(-1, len(columns)).sum(axis=0)
-                bad = {col: int(cnt) for col, cnt in zip(columns, counts) if cnt}
-            elif len(columns) == 1:
-                bad = {columns[0]: int(mask.sum())}
-            else:
-                bad = {}
-            if bad:
-                evidence["inf_columns"] = list(bad)
-                evidence["inf_by_column"] = bad
-        raise Refusal(Reason.INVALID_INPUT, evidence)
 
 
 def _frame_ids(frame: pl.DataFrame, source: str) -> np.ndarray:

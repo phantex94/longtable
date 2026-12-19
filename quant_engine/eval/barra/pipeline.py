@@ -27,12 +27,13 @@ from ...owned import mark
 from ...runtime import partition_blocks
 from ...utils.comparison import compare_stores
 from ...utils.config import ROOT, lab
-from ...utils.environment import blas_env, cluster_aggregate_rss_mb, current_rss_mb, environment, peak_rss_mb
-from ...utils.fixtures import generator, is_empty_target
+from ...utils.environment import cluster_aggregate_rss_mb, current_rss_mb, environment, peak_rss_mb
+from ...utils.execution import local_client
+from ...utils.fixtures import FIXTURE_SPEC_FILE, FixtureSpec, allocate_snapshot, generator
+from ...utils.tables import write_csv
 from .evaluate import ERROR_FIELDS, evaluate_day
 
 GROUP = "barra_residual"
-FIXTURE_SPEC_FILE = "fixture_spec.json"
 # Stable generator identity used by existing fixture snapshots.
 CUSTOM_GENERATOR = "mock/generate.py day writers via quant_engine/barra/pipeline.py"
 BARRA_DATASETS = (EXPOSURE, WEIGHT, ALPHA)
@@ -68,10 +69,10 @@ def _effective_coverage(config: BarraConfig, variant: Variant) -> float:
     return float(default if variant.coverage is None else variant.coverage)
 
 
-def expected_fixture_spec(config: BarraConfig, variant: Variant) -> dict:
+def expected_fixture_spec(config: BarraConfig, variant: Variant) -> FixtureSpec:
     """Logical identity of one Barra mock fixture: generator, seed, shape, scenario, masks and registry."""
-    datasets = json.loads((ROOT / "config" / "datasets.json").read_text())["datasets"]
-    families = {name: json.loads((ROOT / "config" / "families" / f"{name}.json").read_text())
+    datasets = json.loads((ROOT / "configs" / "datasets.json").read_text())["datasets"]
+    families = {name: json.loads((ROOT / "configs" / "families" / f"{name}.json").read_text())
                 for name in BARRA_DATASETS}
     return {
         "generator": CUSTOM_GENERATOR if config.days else "mock/generate.py",
@@ -86,68 +87,23 @@ def expected_fixture_spec(config: BarraConfig, variant: Variant) -> dict:
     }
 
 
-def _fixture_base_name(config: BarraConfig, variant: Variant) -> str:
-    return f"{config.profile}-{config.days}d-{variant.name}" if config.days else f"{config.profile}-{variant.name}"
+def _barra_matches(_path: Path, spec: FixtureSpec, manifest: dict, calendar: dict) -> bool:
+    days = calendar.get("output_use_days")
+    return (manifest.get("profile_params") == spec["shape"]
+            and manifest.get("scenario") == spec["scenario"]
+            and manifest.get("mask_case") == spec["masks"]["mask_case"]
+            and manifest.get("coverage") == spec["masks"]["coverage"]
+            and (spec["generator"] == CUSTOM_GENERATOR or manifest.get("profile") == spec["profile"])
+            and isinstance(days, list) and len(days) == spec["shape"]["days"])
 
 
-def _fixture_matches(path: Path, config: BarraConfig, variant: Variant) -> bool:
-    """Direct content check: reuse only when generator, seed, shape, scenario, masks and registry match."""
-    spec = expected_fixture_spec(config, variant)
-    req = (path / "run_manifest.json", path / "calendar.json", path / "partitions.jsonl", path / FIXTURE_SPEC_FILE)
-    if not all(f.is_file() for f in req):
-        return False
-    try:
-        manifest = json.loads(req[0].read_text())
-        cal = json.loads(req[1].read_text())
-        saved = json.loads(req[3].read_text())
-    except (OSError, json.JSONDecodeError):
-        return False
-    if saved != spec:
-        return False
-    shape = spec["shape"]
-    if (manifest.get("status") != "complete" or manifest.get("case") != "barra"
-            or manifest.get("seed") != spec["seed"] or manifest.get("profile_params") != shape
-            or manifest.get("scenario") != spec["scenario"]
-            or manifest.get("mask_case") != spec["masks"]["mask_case"]
-            or manifest.get("coverage") != spec["masks"]["coverage"]):
-        return False
-    if not config.days and manifest.get("profile") != spec["profile"]:
-        return False
-    if len(cal.get("output_use_days") or []) != shape["days"]:
-        return False
-    return True
-
-
-def _snapshot_candidates(config: BarraConfig, variant: Variant):
-    base_name = _fixture_base_name(config, variant)
-    root = config.work_dir / "fixtures"
-    yield root / base_name
+def _snapshot(config: BarraConfig, variant: Variant, spec: FixtureSpec, *,
+              lookup_only: bool = False) -> tuple[Path, bool]:
+    days = f"-{config.days}d" if config.days else ""
+    base = config.work_dir / "fixtures" / f"{config.profile}{days}-{variant.name}"
     cov_tag = f"-cov{_effective_coverage(config, variant):g}" if variant.coverage is not None else ""
-    cand_base = f"{base_name}-{variant.scenario}-{variant.mask_case}{cov_tag}-seed{config.seed}"
-    seq = 1
-    while True:
-        yield root / (cand_base if seq == 1 else f"{cand_base}-{seq}")
-        seq += 1
-
-
-def _resolve_existing_fixture(config: BarraConfig, variant: Variant) -> Path | None:
-    """Find an already generated snapshot matching (generator, seed, shape, scenario, masks, registry)."""
-    for i, cand in enumerate(_snapshot_candidates(config, variant)):
-        if _fixture_matches(cand, config, variant):
-            return cand
-        if i > 0 and is_empty_target(cand):
-            return None
-    return None
-
-
-def _allocate_snapshot(config: BarraConfig, variant: Variant) -> tuple[Path, bool]:
-    """Return (snapshot_dir, reused); never overwrite a mismatched fixture, allocate a sibling snapshot."""
-    for cand in _snapshot_candidates(config, variant):
-        if is_empty_target(cand):
-            return cand, False
-        if _fixture_matches(cand, config, variant):
-            return cand, True
-    raise RuntimeError("unreachable")
+    suffix = f"-{variant.scenario}-{variant.mask_case}{cov_tag}-seed{config.seed}"
+    return allocate_snapshot(base, suffix, spec, _barra_matches, lookup_only=lookup_only)
 
 
 def _generate_custom_days(out: Path, config: BarraConfig, variant: Variant, cov: float) -> None:
@@ -177,7 +133,8 @@ def _generate_custom_days(out: Path, config: BarraConfig, variant: Variant, cov:
 
 def fixture(config: BarraConfig, variant: Variant) -> Path:
     """Reuse an identical fixture or generate into a clean snapshot directory without overwriting mismatches."""
-    target, reused = _allocate_snapshot(config, variant)
+    spec = expected_fixture_spec(config, variant)
+    target, reused = _snapshot(config, variant, spec)
     if reused:
         return target
     if config.days:
@@ -189,13 +146,13 @@ def fixture(config: BarraConfig, variant: Variant) -> Path:
         if variant.coverage is not None:
             cmd += ["--coverage", str(variant.coverage)]
         subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True)
-    (target / FIXTURE_SPEC_FILE).write_text(json.dumps(expected_fixture_spec(config, variant), indent=2))
+    (target / FIXTURE_SPEC_FILE).write_text(json.dumps(spec, indent=2))
     mark(target)
     return target
 
 
 def engine_for(fixture_root: Path, store: Path, runner: BarraRunner, shape: dict) -> Engine:
-    reg = FamilyRegistry.load(ROOT / "config" / "families")
+    reg = FamilyRegistry.load(ROOT / "configs" / "families")
     spec = barra_spec(reg, runner, p=shape["p"], m=shape["m"], name=GROUP)
     return Engine(Catalog(fixture_root, reg), Calendar.from_json(fixture_root / "calendar.json"), Dag((spec,)),
                   OutputStore(store))
@@ -301,14 +258,6 @@ def run_block(fixture_root: str, store: str, days: list[str], path: str, policy:
             "reads": res.reads, "logical_bytes": res.logical_bytes, "peak_rss_mb": res.peak_rss_mb,
             "current_rss_mb": current_rss_mb(), "basis_builds": res.basis_builds, "counts": counts,
             "pid": os.getpid()}
-
-
-def start_cluster(workers: int, threads: int):
-    """Local process cluster with BLAS / Polars threads pinned before workers import numpy."""
-    from distributed import Client, LocalCluster
-    cluster = LocalCluster(n_workers=workers, threads_per_worker=1, processes=True, dashboard_address=None,
-                           env=blas_env(threads), silence_logs=40)
-    return cluster, Client(cluster)
 
 
 def run_dask(client, fixture_root: Path, store: Path, *, shard_days: int, policy: Policy, shape: dict,
@@ -471,8 +420,7 @@ def benchmark(config: BarraConfig) -> tuple[list[dict], dict]:
         if workers > (os.cpu_count() or 1):
             parity[f"dask_w{workers}"] = {"skipped": f"workers {workers} > cpu_count {os.cpu_count()}"}
             continue
-        cluster, client = start_cluster(workers, config.dask.threads_per_worker)
-        try:
+        with local_client(workers, config.dask.threads_per_worker) as client:
             for shard in config.dask.shard_days:
                 for kind, i in runs:
                     store = stores / f"dask-{config.profile}-w{workers}-s{shard}-{kind}{i}"
@@ -485,9 +433,6 @@ def benchmark(config: BarraConfig) -> tuple[list[dict], dict]:
                     rows.append(_timing_row(config, path="B4", mode="dask", repeat=f"{kind}{i}", workers=workers,
                                             shard_days=shard, cold_warm="cold_process_cache_os_cache_warm",
                                             blocks=blocks, elapsed_ms=wall, parity=par))
-        finally:
-            client.close()
-            cluster.close()
     return rows, parity
 
 
@@ -527,15 +472,6 @@ def summarize(rows: list[dict]) -> list[dict]:
         entry["peak_rss_aggregate_mb_max"] = max(float(r["peak_rss_aggregate_mb"]) for r in rs)
         out.append(entry)
     return out
-
-
-def write_csv(path: Path, rows: list[dict], fields_: tuple | list | None = None) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fields_ = list(fields_ or (rows[0].keys() if rows else ["empty"]))
-    with path.open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields_)
-        writer.writeheader()
-        writer.writerows(rows)
 
 
 def evaluate_gates(errors: list[dict], policy: Policy) -> dict:
@@ -619,8 +555,8 @@ def dump(config: BarraConfig) -> dict:
     if config.run is None:
         raise ValueError(f"{config.source}: 'run' block required for barra residualize/dump")
     variant = next(v for v in config.variants if v.name == config.run.variant)
-    fx = _resolve_existing_fixture(config, variant)
-    snapshot = fx.name if fx is not None else _fixture_base_name(config, variant)
+    fx, _ = _snapshot(config, variant, expected_fixture_spec(config, variant), lookup_only=True)
+    snapshot = fx.name
     version = _operator_version(config.run.path)
     store = OutputStore(config.run.store)
     receipts = sorted(

@@ -1,5 +1,5 @@
 # Daily-update latency benchmark, dev: ~1000 alphas over ~200 raw-alpha datasets at Barra dev density
-# (N=1000, p=30, 8 masks, 95% coverage; config/lab.json, seed unchanged). Every timed run is one row.
+# (N=1000, p=30, 8 masks, 95% coverage; configs/lab.json, seed unchanged). Every timed run is one row.
 case: benchmark
 profile: dev
 work_dir: data/benchmark/dev           # fixtures, base stores, repetition copies (gitignored, deleted)
