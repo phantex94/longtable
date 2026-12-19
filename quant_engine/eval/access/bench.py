@@ -115,13 +115,14 @@ def parse_config(raw: dict, src: str = "<dict>") -> BenchConfig:
         raise ConfigError(f"{src}: 'start' must be an ISO date") from exc
 
     g = take(raw["grid"], ("alphas", "families", "coverage", "masks", "windows"), "grid.", src)
-    grid = {
+    axes = {
         "alphas": list_of(g["alphas"], int, "grid.alphas", src, low=1),
         "families": list_of(g["families"], int, "grid.families", src, low=sizes["reads_per_alpha"]),
         "windows": list_of(g["windows"], int, "grid.windows", src, low=1),
         "coverage": list_of(g["coverage"], float, "grid.coverage", src),
         "masks": list_of(g["masks"], str, "grid.masks", src, choices=MASKS),
     }
+    grid = {name: list(values) for name, values in axes.items()}
     if not all(0 < c <= 1 for c in grid["coverage"]):
         raise ConfigError(f"{src}: 'grid.coverage' values must be in (0, 1]")
     pinned = []
