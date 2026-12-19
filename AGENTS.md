@@ -52,9 +52,9 @@ Quick compression commands:
 - **Spec precedence**:
   0. `docs/LT-003_Data_Access_Engine.md` (highest priority for data access & `ctx`)
   1. `docs/LT-002_Temporal_Contract.md` (mandatory temporal & PIT contract)
-  2. `docs/ARCHITECTURE_LAYERS.md`, `IMPLEMENTATION_PLAN.md`, `acceptance/ACCEPTANCE.md`, `config/lab.json`
+  2. `docs/ARCHITECTURE_LAYERS.md`, `acceptance/ACCEPTANCE.md`, `config/lab.json`
   3. `docs/LT-001_Architecture.md`, `docs/LT-TC01_Barra_Residualization.md`, `docs/LT-TC02_Rolling_WLS_Ridge.md`
-  4. `references/` (offline historical math contracts only; 1–3 win on conflict)
+  4. `docs/archive/references/` (offline historical math contracts only; 1–3 win on conflict)
 - **Live GitHub Wiki (supplementary Chinese docs; code + specs 0–3 win on conflict)**: `https://github.com/phantex94/longtable/wiki` — `User-YAML-Configs` (25 YAMLs), `User-CLI-Operations-Map` (13 commands / 24 paths), `Developer-*`, `Researcher-*` (Wiki lags PR #17 fallback logging).
 
 ## Non-Negotiable Invariants

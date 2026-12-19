@@ -33,14 +33,14 @@
     {
       "notion_page_id": "405d5db57dae81c2bc25e16dc0582f2d",
       "title": "05｜Rolling WLS Ridge｜可加 Gram、Parquet 状态与 fit／infer 双入口",
-      "filename": "references/Rolling_WLS_Ridge_Original.md",
+      "filename": "docs/archive/references/Rolling_WLS_Ridge_Original.md",
       "source_text_chars": 37288,
       "last_edited": "2026-11-07T05:17:29.911Z"
     },
     {
       "library_file_id": "libfile_fde3_f-b0230fbb53908191b1fa188f94e2f4fd_1b9617845fc48191aa13c1d1742c1094",
       "title": "IMPLEMENTATION_CONTRACT.md",
-      "filename": "references/WLS_Solver_Implementation_Contract.md",
+      "filename": "docs/archive/references/WLS_Solver_Implementation_Contract.md",
       "source_text_chars": 4725,
       "version": "0"
     }

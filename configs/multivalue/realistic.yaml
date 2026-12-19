@@ -1,4 +1,4 @@
-# TC04 multi-value case, realistic: analyst EPS forecasts carried raw as a segmented block (LTQE-5).
+# TC04 multi-value case, realistic: analyst EPS forecasts carried raw as a segmented block.
 # python -m quant_engine multivalue run -c configs/multivalue/realistic.yaml
 case: multivalue
 profile: realistic

@@ -53,7 +53,7 @@ lookback) is refused, so the planner always sees every input.
 A daily row whose `di_index` value differs from its file day is refused (never moved); an unknown ticker
 is refused; inf is refused (quarantine); null/NaN is an observed-invalid cell, not an error.
 
-## Multi-value families (LTQE-5)
+## Multi-value families
 
 `grain: multi_value` (e.g. `config/families/analyst/eps.json`): each session partition holds the records
 published that day, several per instrument; it is planned like a daily window of the declared `lookback`
@@ -157,9 +157,11 @@ the number of output cells.
 
 ## Files
 `family.py` registry · `symbols.py` symbol master · `scan.py` projected reads with measured bytes ·
-`ring.py` LRU byte-budget rings · `multivalue.py` ctx.read_multi / MultiSeries · `series.py` AlignedSeries + coverage/fill/sample · `context.py`
-DataAccess, layouts, maps, `AlphaContext` · `alpha.py` base class + JSON metadata · `acceptance.py`,
-`parity.py`, `bench.py` commands above.
+`ring.py` LRU byte-budget rings · `panel.py` `RollingDailyPanel` append-only daily windows ·
+`multivalue.py` ctx.read_multi / MultiSeries · `series.py` AlignedSeries + coverage/fill/sample · `context.py`
+DataAccess, layouts, maps, `AlphaContext` · `interactive.py` `open_context` (one PIT window, nothing
+published) · `alpha.py` base class + JSON metadata.
 
-The developer commands `python -m quant_engine.access.bench --help` and
-`python -m quant_engine.access.parity --help` still dispatch to Layer 3.
+The evaluation code behind the commands above lives in Layer 3 under `quant_engine/eval/access/`
+(`acceptance.py`, `parity.py`, `bench.py`, `workload.py`). `bench/` and `parity/` here only keep the
+`python -m quant_engine.access.bench --help` and `python -m quant_engine.access.parity --help` entry points.
