@@ -23,7 +23,7 @@ python -m quant_engine <command> [<action>] -c <yaml> [--date D | --start D --en
 | `ridge run -c configs/ridge/tiny.yaml` | `ridge` | whole ridge pipeline in `run.mode` |
 | `pipeline -c configs/pipeline/tiny.yaml` | `pipeline` | combined chain: Barra book + Ridge L1 → L2 → L3, one Engine, `run.mode` |
 | `daily -c configs/pipeline/tiny.yaml --date 2020-01-10` | `pipeline` | single-day incremental update, single process, stage ledger |
-| `backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09` | `pipeline` | date range in Dask date shards (`run.workers`, `run.shard_days`) |
+| `backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09` | `pipeline` | date range in P contiguous date ranges by default (`run.workers`, `run.topology`) |
 | `benchmark -c configs/benchmark/tiny.yaml` | `benchmark` | daily-update latency per stage, single vs Dask, backfill scaling |
 | `sweep -c configs/sweep/tiny.yaml` | `sweep` | Ridge K sweep (K from lab.json `k_sweep`): single process vs Dask threads / processes per K, lanes L1 / plan / J_t prepare / fits / infer, BLAS + Polars pinned per process (`quant_engine/eval/ridge/sweep.py`) |
 | `access grid -c configs/access/grid_smoke.yaml` | access bench YAML | LT-003 A13 scale grid (`quant_engine/eval/access/bench.py`) |
@@ -45,7 +45,7 @@ folder (`<work_dir>/runs/`, `data/runs/`). `--dry-run` validates only. Profiles:
 | `profiling.py` | `Stopwatch`: exclusive wall ms per section; one per Engine, shared by catalog, planner and store (`plan`, `preflight`, `read`, `align`, `kernel`, `frame`, `write`, `verify`, `commit`, `fsync`, `receipt_index`, `output_read`) |
 | `owned.py` | ownership guard (`.quant_engine_owned`): refuses to clear or write into non-empty unowned folders |
 | `scale.py` | scale fixture: one exposure/weight basis + many raw-alpha datasets from `mock/generate.py`'s own arrays, seed and manifest format; derived registry `datasets.json` in the fixture |
-| `book.py` | alpha book: one Barra L1 output group per raw-alpha dataset on one Engine (shared basis cache); `daily_update`, `update_dask` (per-group or per-worker tasks), `backfill` (date shards) |
+| `book.py` | alpha book: one Barra L1 output group per raw-alpha dataset on one Engine (shared basis cache); `daily_update`, `update_dask` (per-group or per-worker tasks), `backfill` (P contiguous date ranges by default, or cold shards) |
 | `chain.py` | combined chain fixture (Barra + Ridge parts merged into one catalog root) and `run` / `daily` / `backfill` of one `PipelineConfig`; `extra_l1` supplies the Barra specs when building each DAG |
 | `benchmark.py` | measured daily-update latency (history lengths, group layouts, global day request on/off, fresh process, Dask) and backfill scaling; parity of every mode |
 | `evidence.py` | combined-chain checks: same planner (T-08), full / incremental / sharded parity (T-12), fault statuses vs manifest (T-03), ridge outputs unchanged by Barra |

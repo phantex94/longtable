@@ -22,5 +22,6 @@ dask:
   daily_tasks: [per_group, per_worker]
 backfill:
   days: 20
+  topology: contiguous
   shard_days: [5, 20]
   repetitions: 2

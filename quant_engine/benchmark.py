@@ -110,7 +110,7 @@ def _base(cfg: BenchmarkConfig, layout: Layout, days: int, history: int) -> tupl
     (base.work_dir / "fixtures").mkdir(parents=True)
     chain.fixture_root(base).symlink_to(chain.fixture_root(fx).resolve(), target_is_directory=True)
     use_days = chain.use_days(base)
-    book_backfill(chain.book_of(base), chain.store_root(base) / "alpha", use_days[:history], shard_days=history)
+    book_backfill(chain.book_of(base), chain.store_root(base) / "alpha", use_days[:history])
     return base, use_days
 
 
@@ -198,20 +198,24 @@ def _dask_daily(cfg, layout, base, history, day, label) -> list[dict]:
 
 
 def _backfill(cfg, layout, days) -> tuple[list[dict], dict]:
-    """Backfill of cfg.backfill_days use days: in process, then Dask date shards per workers x shard_days."""
+    """Backfill of cfg.backfill_days use days: in process, then Dask contiguous ranges and cold shards."""
     rows, parity = [], {}
     fx = pipeline_cfg(cfg, layout, days, cfg.work_dir, "shared_day")
     use_days = chain.use_days(fx)[:cfg.backfill_days]
     reps = [f"warmup{i}" for i in range(1, cfg.warmup_runs + 1)] + \
            [f"timed{i}" for i in range(1, cfg.backfill_repetitions + 1)]
 
-    def one(mode, workers, shard, rep, client=None, start_ms=""):
+    def one(mode, workers, shard, rep, client=None, start_ms="", *, topology="contiguous"):
         run = replace(fx, work_dir=cfg.work_dir / "backfill" / f"{mode}-w{workers}-s{shard}-{rep}")
         shutil.rmtree(run.work_dir, ignore_errors=True)
         (run.work_dir / "fixtures").mkdir(parents=True)
         chain.fixture_root(run).symlink_to(chain.fixture_root(fx).resolve(), target_is_directory=True)
-        res = book_backfill(chain.book_of(run), chain.store_root(run) / "alpha", use_days, client=client,
-                            shard_days=shard)
+        kw = {"client": client, "topology": topology}
+        if topology == "cold_shards":
+            kw["shard_days"] = int(shard)
+        elif client is not None:
+            kw["workers"] = workers
+        res = book_backfill(chain.book_of(run), chain.store_root(run) / "alpha", use_days, **kw)
         row = dict.fromkeys(BACKFILL_FIELDS, "")
         gd = layout.datasets * len(use_days)
         row.update(profile=cfg.profile, layout=_layout_name(layout), groups=layout.datasets, days=len(use_days),
@@ -226,7 +230,7 @@ def _backfill(cfg, layout, days) -> tuple[list[dict], dict]:
 
     reference = None
     for rep in reps:
-        row, run = one("single_process", 1, len(use_days), rep)
+        row, run = one("single_process", 1, len(use_days), rep, topology="contiguous")
         rows.append(row)
         if rep == "timed1":
             reference = chain.store_root(run) / "alpha"
@@ -236,12 +240,17 @@ def _backfill(cfg, layout, days) -> tuple[list[dict], dict]:
             continue
         cluster, client, start_ms = _cluster(workers, cfg.threads)
         try:
+            arms: list[tuple[str, str | int, str, str]] = []
+            if cfg.backfill_topology == "contiguous":
+                arms.append(("dask_contiguous", "contiguous", "contiguous", f"backfill_w{workers}_contiguous"))
             for shard in cfg.backfill_shard_days:
+                arms.append(("dask", shard, "cold_shards", f"backfill_w{workers}_s{shard}"))
+            for mode_name, shard_label, topo, par_key in arms:
                 for rep in reps:
-                    row, run = one("dask", workers, shard, rep, client, round(start_ms, 1))
+                    row, run = one(mode_name, workers, shard_label, rep, client, round(start_ms, 1), topology=topo)
                     if rep == "timed1":
                         par = compare_runs(chain.store_root(run) / "alpha", reference, chain.fixture_root(fx))
-                        parity[f"backfill_w{workers}_s{shard}"] = par
+                        parity[par_key] = par
                         row.update(parity_semantic=par["semantic_exact"] and par["mask_exact"],
                                    parity_bitwise=par["bitwise_equal"])
                     rows.append(row)

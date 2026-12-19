@@ -14,7 +14,7 @@ from ...lifecycle import Candidate, FitFailure, FitRequest, ModelBook
 from ...lifecycle.serving import BLOCKED, FIT, _check_binding
 from ...lifecycle.training import BLOCK, L3, USE, DayInput, TrainingLifecycle, sample_state
 from ...records import Receipt
-from ...lifecycle.execution import (_preload_alpha_frames, io_counts, run_fits, run_full, run_incremental,
+from ...lifecycle.execution import (_preload_alpha_frames, io_counts, run_backfill, run_fits, run_full, run_incremental,
                                     run_infer, run_l1, run_sharded)
 from ...temporal import to_ns
 from .kernel import Contribution, WindowState, canonical_reduce, daily_gram, gram_close, predict, solve_ridge

@@ -10,6 +10,8 @@ SCENARIOS = ("base", "timing", "invalid")
 RUN_MODES = ("full", "incremental", "sharded")
 DEFAULT_MODE = "shared_day"   # daily path of run_use_day; the benchmark's Dask / fresh-process runs use it
 SCHEDULERS = ("sync", "threads", "processes")
+BACKFILL_TOPOLOGIES = ("contiguous", "cold_shards")
+PIPELINE_BACKFILL_TOPOLOGIES = ("contiguous", "cold_shards", "shuffled")
 
 
 # ----------------------------------------------------------------------------- mock
@@ -69,6 +71,7 @@ class RunPart:
     scheduler: str
     seed: int
     block_days: int | None = None
+    topology: str = "contiguous"
 
 
 @dataclass(frozen=True)
@@ -87,14 +90,16 @@ class PipelineConfig:
 
 
 def _run(raw, where, src) -> RunPart:
-    r = take(raw, ("mode", "workers", "shard_days", "scheduler", "seed"), where, src, optional=("block_days",))
+    r = take(raw, ("mode", "workers", "shard_days", "scheduler", "seed"), where, src,
+             optional=("block_days", "topology"))
     bd = None if r.get("block_days") is None else typed(r["block_days"], int, where + "block_days", src, low=1)
+    topo = typed(r.get("topology", "contiguous"), str, where + "topology", src, choices=PIPELINE_BACKFILL_TOPOLOGIES)
     return RunPart(typed(r["mode"], str, where + "mode", src, choices=RUN_MODES),
                    typed(r["workers"], int, where + "workers", src, low=1),
                    typed(r["shard_days"], int, where + "shard_days", src, low=1),
                    typed(r["scheduler"], str, where + "scheduler", src, choices=SCHEDULERS),
                    typed(r["seed"], int, where + "seed", src),
-                   block_days=bd)
+                   block_days=bd, topology=topo)
 
 
 def _barra_part(raw, where, src) -> BarraPart:
@@ -154,6 +159,7 @@ class BenchmarkConfig:
     backfill_shard_days: tuple[int, ...]
     backfill_repetitions: int
     chain: Path | None                # pipeline config timed full / incremental / sharded (combined chain)
+    backfill_topology: str = "contiguous"
 
 
 def _with_default(modes: tuple[str, ...], src: str) -> tuple[str, ...]:
@@ -177,7 +183,12 @@ def parse_benchmark(raw: dict, src: str, text: str = "") -> BenchmarkConfig:
         layouts.append(Layout(typed(item["datasets"], int, w + "datasets", src, low=1),
                               typed(item["alphas_per_dataset"], int, w + "alphas_per_dataset", src, low=1)))
     dk = take(top["dask"], ("workers", "daily_tasks"), "dask.", src)
-    bf = take(top["backfill"], ("days", "shard_days", "repetitions"), "backfill.", src)
+    bf = take(top["backfill"], ("days", "repetitions"), "backfill.", src, optional=("topology", "shard_days"))
+    bf_topology = typed(bf.get("topology", "contiguous"), str, "backfill.topology", src, choices=BACKFILL_TOPOLOGIES)
+    bf_shards = (list_of(bf["shard_days"], int, "backfill.shard_days", src, low=1)
+                 if bf.get("shard_days") is not None else ())
+    if bf_topology == "cold_shards" and not bf_shards:
+        raise ConfigError(f"{src}: 'backfill.shard_days' is required when backfill.topology is 'cold_shards'")
     from .operators.barra.kernel import PATHS
     sizes = {lay.datasets * lay.alphas_per_dataset for lay in layouts}
     if len(sizes) != 1:
@@ -196,9 +207,10 @@ def parse_benchmark(raw: dict, src: str, text: str = "") -> BenchmarkConfig:
         list_of(dk["workers"], int, "dask.workers", src, low=1),
         list_of(dk["daily_tasks"], str, "dask.daily_tasks", src, choices=("per_group", "per_worker")),
         typed(bf["days"], int, "backfill.days", src, low=1),
-        list_of(bf["shard_days"], int, "backfill.shard_days", src, low=1),
+        bf_shards,
         typed(bf["repetitions"], int, "backfill.repetitions", src, low=1),
-        existing(top["chain"], "chain", src) if top.get("chain") is not None else None)
+        existing(top["chain"], "chain", src) if top.get("chain") is not None else None,
+        backfill_topology=bf_topology)
 
 
 # ----------------------------------------------------------------------------- acceptance

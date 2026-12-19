@@ -13,8 +13,10 @@ import polars as pl
 
 from ..api import Catalog, Engine, OutputStore, Refusal, Reason, Receipt, Status
 from ..runtime import partition_blocks
-from ..utils.execution import _retire_access, run_groups
+from ..utils.execution import _retire_access, contiguous_ranges, release_engine, run_groups
 from .training import TrainingLifecycle
+
+BACKFILL_TOPOLOGIES = ("contiguous", "shuffled")
 
 
 def io_counts(eng: Engine) -> dict:
@@ -134,10 +136,13 @@ def run_l1(lab: TrainingLifecycle, days, *, block_days: int | None = None, _cata
 
 def prepare(lab: TrainingLifecycle, jobs, *, _catalog_lines=None, _catalog_integrity=None) -> dict:
     eng = lab.engine(_catalog_lines=_catalog_lines, _catalog_integrity=_catalog_integrity)
-    # Chunk into block batches to keep peak memory bounded while batching scan_parquet + commit_batch.
-    for i in range(0, len(jobs), 256):
-        lab.prepare_batch(eng, jobs[i:i + 256])
-    return io_counts(eng)
+    try:
+        # Chunk into block batches to keep peak memory bounded while batching scan_parquet + commit_batch.
+        for i in range(0, len(jobs), 256):
+            lab.prepare_batch(eng, jobs[i:i + 256])
+        return io_counts(eng)
+    finally:
+        release_engine(eng)
 
 
 def run_fits(lab: TrainingLifecycle, days, *, _catalog_lines=None, _catalog_integrity=None, _eng: Engine | None = None) -> dict:
@@ -229,14 +234,17 @@ def _blocks(days, size, seed):
 
 def _run_worker_blocks(lab: TrainingLifecycle, lane: str, block_list: list[tuple[date, ...]], _catalog_lines=None,
                        _catalog_integrity=None, _resolved_fits=None):
-    """Run one worker's assigned shuffled blocks sequentially on one Engine, committing and releasing per block."""
+    """Run one worker's assigned blocks sequentially on one Engine, committing and releasing per block."""
     eng = lab.engine(_catalog_lines=_catalog_lines, _catalog_integrity=_catalog_integrity,
                      _resolved_fits=_resolved_fits)
-    if lane == "l1":
-        _exec_l1_blocks(lab, eng, block_list)
-        return io_counts(eng)
-    _exec_infer_blocks(lab, eng, block_list)
-    return {"book_reads": list(eng.book.reads), "raw_reads": list(eng.catalog.read_log), **io_counts(eng)}
+    try:
+        if lane == "l1":
+            _exec_l1_blocks(lab, eng, block_list)
+            return io_counts(eng)
+        _exec_infer_blocks(lab, eng, block_list)
+        return {"book_reads": list(eng.book.reads), "raw_reads": list(eng.catalog.read_log), **io_counts(eng)}
+    finally:
+        release_engine(eng)
 
 
 def _task(lane: str, factory, arg):
@@ -262,16 +270,30 @@ def _thread_task(lane: str, lab: TrainingLifecycle, catalog_lines, catalog_integ
                               _catalog_integrity=catalog_integrity, _resolved_fits=resolved_fits)
 
 
-def run_sharded(lab: TrainingLifecycle, days=None, *, workers: int = 4, shard_days: int = 3, seed: int = 0,
-                scheduler: str = "threads", block_days: int | None = None) -> dict:
-    """Dask date shards in random order: L1 and daily preparation in parallel, fits in date order, infer in parallel."""
+def run_backfill(lab: TrainingLifecycle, days=None, *, workers: int = 4, topology: str = "contiguous",
+                 shard_days: int = 3, seed: int = 0, scheduler: str = "threads",
+                 block_days: int | None = None) -> dict:
+    """Dask backfill in P contiguous date ranges (default) or shuffled small shards: L1/prepare/infer parallel, fits in date order."""
     import dask
-    days = tuple(days or lab.use_days)
-    blocks = _blocks(days, shard_days, seed)
-    exec_blocks = [sub for b in blocks for sub in partition_blocks(b, block_days)] if block_days is not None else blocks
+    if topology not in BACKFILL_TOPOLOGIES:
+        raise ValueError(f"topology {topology!r} not in {BACKFILL_TOPOLOGIES}")
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError(f"workers must be >= 1, got {workers!r}")
+    if topology == "shuffled" and (isinstance(shard_days, bool) or not isinstance(shard_days, int) or shard_days < 1):
+        raise ValueError(f"shard_days must be >= 1, got {shard_days!r}")
+    days = tuple(lab.use_days if days is None else days)
     opts = {"scheduler": scheduler, "num_workers": workers}
-    n_groups = max(1, min(workers, len(exec_blocks)))
-    worker_blocks = [exec_blocks[i::n_groups] for i in range(n_groups) if exec_blocks[i::n_groups]]
+    if not days:
+        return {"topology": topology, "blocks": [], "prepared": 0,
+                "lane_ms": {"l1": 0.0, "plan": 0.0, "prepare": 0.0, "fit": 0.0, "infer": 0.0}, **opts}
+    if topology == "contiguous":
+        blocks = contiguous_ranges(days, workers)
+        worker_blocks = [partition_blocks(r, block_days) for r in blocks]
+    else:
+        blocks = _blocks(days, shard_days, seed)
+        exec_blocks = [sub for b in blocks for sub in partition_blocks(b, block_days)] if block_days is not None else blocks
+        n_groups = max(1, min(workers, len(exec_blocks)))
+        worker_blocks = [exec_blocks[i::n_groups] for i in range(n_groups) if exec_blocks[i::n_groups]]
     spec = partial(type(lab), **{f.name: getattr(lab, f.name) for f in fields(lab)
                                 if f.init and f.name != "timings"})
     use_threads = scheduler == "threads"
@@ -292,47 +314,62 @@ def run_sharded(lab: TrainingLifecycle, days=None, *, workers: int = 4, shard_da
         dask.compute(*[dask.delayed(_task)("l1", spec, wb) for wb in worker_blocks], **opts)
     lap("l1")
     fit_eng = lab.engine(_catalog_lines=cat_lines, _catalog_integrity=cat_int)
-    jobs = lab.fit_plan(fit_eng, days) if lab.cache_daily else ()
-    # A retry can precede the next planned cutoff. Only prepare each sample's first use eagerly.
-    first = {}
-    for t, cutoff in sorted(jobs):
-        first.setdefault(t, cutoff)
-    shuffled = list(first.items())
-    random.Random(seed + 1).shuffle(shuffled)
-    chunks = [shuffled[i::workers] for i in range(workers)]
-    lap("plan")
+    try:
+        jobs = lab.fit_plan(fit_eng, days) if lab.cache_daily else ()
+        # A retry can precede the next planned cutoff. Only prepare each sample's first use eagerly.
+        first = {}
+        for t, cutoff in sorted(jobs):
+            first.setdefault(t, cutoff)
+        if topology == "contiguous":
+            chunks = [list(c) for c in contiguous_ranges(list(first.items()), workers)]
+        else:
+            shuffled = list(first.items())
+            random.Random(seed + 1).shuffle(shuffled)
+            chunks = [shuffled[i::workers] for i in range(workers)]
+        lap("plan")
+        if use_threads:
+            prep_res = dask.compute(*[dask.delayed(_thread_task)("prepare", lab, cat_lines, cat_int, c)
+                                      for c in chunks if c], **opts)
+            for _, contribs in prep_res:
+                lab._contributions.update(contribs)
+        else:
+            dask.compute(*[dask.delayed(_task)("prepare", spec, c) for c in chunks if c], **opts)
+        lap("prepare")
+        run_fits(lab, days, _eng=fit_eng)
+        lap("fit")
+        resolved_fits = None
+        if use_threads:
+            # Pre-resolve immutable pinned models once per anchor so worker threads skip duplicate version checks.
+            anchors = lab.schedule.anchors
+            last_day = max(days)
+            for s in lab.series:
+                for i, a in enumerate(anchors):
+                    if a > last_day:
+                        break
+                    span_end = min(last_day, lab.calendar.prev_td(anchors[i + 1], 1)) if i + 1 < len(anchors) else last_day
+                    try:
+                        fit_eng.book.model_for(s.name, span_end)
+                    except Refusal as exc:
+                        if exc.reason == Reason.CONTENT_CONFLICT:
+                            raise
+                    except RuntimeError:
+                        pass
+            resolved_fits = dict(fit_eng.book._resolved_fit)
+    finally:
+        release_engine(fit_eng)
     if use_threads:
-        prep_res = dask.compute(*[dask.delayed(_thread_task)("prepare", lab, cat_lines, cat_int, c)
-                                  for c in chunks if c], **opts)
-        for _, contribs in prep_res:
-            lab._contributions.update(contribs)
-    else:
-        dask.compute(*[dask.delayed(_task)("prepare", spec, c) for c in chunks if c], **opts)
-    lap("prepare")
-    run_fits(lab, days, _eng=fit_eng)
-    lap("fit")
-    resolved_fits = None
-    if use_threads:
-        # Pre-resolve immutable pinned models once per anchor so worker threads skip duplicate version checks.
-        anchors = lab.schedule.anchors
-        last_day = max(days)
-        for s in lab.series:
-            for i, a in enumerate(anchors):
-                if a > last_day:
-                    break
-                span_end = min(last_day, lab.calendar.prev_td(anchors[i + 1], 1)) if i + 1 < len(anchors) else last_day
-                try:
-                    fit_eng.book.model_for(s.name, span_end)
-                except Refusal as exc:
-                    if exc.reason == Reason.CONTENT_CONFLICT:
-                        raise
-                except RuntimeError:
-                    pass
-        resolved_fits = dict(fit_eng.book._resolved_fit)
         dask.compute(*[dask.delayed(_thread_task)("infer", lab, cat_lines, cat_int, wb, resolved_fits)
                        for wb in worker_blocks], **opts)
     else:
         dask.compute(*[dask.delayed(_task)("infer", spec, wb) for wb in worker_blocks], **opts)
     lap("infer")
-    return {"blocks": [[d.isoformat() for d in b] for b in blocks], "prepared": len(first), "lane_ms": lane_ms,
-            **opts}
+    return {"topology": topology, "blocks": [[d.isoformat() for d in b] for b in blocks],
+            "prepared": len(first), "lane_ms": lane_ms, **opts}
+
+
+def run_sharded(lab: TrainingLifecycle, days=None, *, workers: int = 4, shard_days: int = 3, seed: int = 0,
+                scheduler: str = "threads", block_days: int | None = None,
+                topology: str = "shuffled") -> dict:
+    """Dask date shards in random order (default for order-invariance tests) or contiguous date ranges."""
+    return run_backfill(lab, days, workers=workers, topology=topology, shard_days=shard_days, seed=seed,
+                        scheduler=scheduler, block_days=block_days)

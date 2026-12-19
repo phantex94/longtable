@@ -170,21 +170,21 @@ def run(cfg: PipelineConfig) -> dict:
     else:
         book, store = book_of(cfg), store_root(cfg) / "alpha"
         if cfg.run.mode == "full":
-            book_backfill(book, store, days, shard_days=len(days), block_days=cfg.run.block_days)
+            book_backfill(book, store, days, block_days=cfg.run.block_days)
         elif cfg.run.mode == "incremental":
             for d in days:
                 daily_update(book, store, d)
         else:
-            _book_sharded(cfg, book, store, days)
+            _book_sharded(cfg, book, store, days, topology="cold_shards")
     return {"command": "pipeline", "mode": cfg.run.mode, "fixture": fixture_name(cfg), "store": str(store_root(cfg)),
             "use_days": len(days), "elapsed_ms": (time.perf_counter() - t0) * 1e3, "status_counts": status_counts(cfg)}
 
 
-def _book_sharded(cfg, book, store, days) -> dict:
+def _book_sharded(cfg, book, store, days, *, topology: str = "contiguous") -> dict:
     cluster, client = _cluster(cfg.run.workers)
     try:
         return book_backfill(book, store, days, client=client, shard_days=cfg.run.shard_days,
-                             block_days=cfg.run.block_days)
+                             block_days=cfg.run.block_days, topology=topology, workers=cfg.run.workers)
     finally:
         client.close()
         cluster.close()
@@ -217,18 +217,21 @@ def daily(cfg: PipelineConfig, day: date) -> dict:
 
 
 def backfill(cfg: PipelineConfig, start: date | None, end: date | None) -> dict:
-    """Date range [start, end] (default: every use_day) in Dask date shards of run.shard_days."""
+    """Date range [start, end] (default: every use_day) in P contiguous date ranges (default) or cold shards."""
     build_fixture(cfg)
     days = [d for d in use_days(cfg) if (start is None or d >= start) and (end is None or d <= end)]
     if not days:
         raise ConfigError(f"{cfg.source}: no use_day of {fixture_name(cfg)} in [{start}, {end}]")
     t0 = time.perf_counter()
+    topo = cfg.run.topology
     if cfg.ridge is not None:
-        from .lifecycle import run_sharded
-        run_sharded(lab_of(cfg), days, workers=cfg.run.workers, shard_days=cfg.run.shard_days, seed=cfg.run.seed,
-                    scheduler=cfg.run.scheduler, block_days=cfg.run.block_days)
+        from .lifecycle import run_backfill
+        lc_topo = "contiguous" if topo == "contiguous" else "shuffled"
+        run_backfill(lab_of(cfg), days, workers=cfg.run.workers, topology=lc_topo, shard_days=cfg.run.shard_days,
+                     seed=cfg.run.seed, scheduler=cfg.run.scheduler, block_days=cfg.run.block_days)
     else:
-        _book_sharded(cfg, book_of(cfg), store_root(cfg) / "alpha", days)
-    return {"command": "backfill", "first": days[0].isoformat(), "last": days[-1].isoformat(), "use_days": len(days),
-            "workers": cfg.run.workers, "shard_days": cfg.run.shard_days,
+        book_topo = "contiguous" if topo == "contiguous" else "cold_shards"
+        _book_sharded(cfg, book_of(cfg), store_root(cfg) / "alpha", days, topology=book_topo)
+    return {"command": "backfill", "topology": topo, "first": days[0].isoformat(), "last": days[-1].isoformat(),
+            "use_days": len(days), "workers": cfg.run.workers, "shard_days": cfg.run.shard_days,
             "elapsed_ms": (time.perf_counter() - t0) * 1e3, "status_counts": status_counts(cfg)}

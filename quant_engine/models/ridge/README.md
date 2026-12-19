@@ -21,7 +21,8 @@ summary = run_pipeline(cfg)                       # run.mode: full | incremental
 | fit | `RidgeLab.fit_day`, `attempt`, `run_fits` | daily stats (cache) or raw (cold), previous checkpoint | in this order: `ridge_checkpoint` (`j_flat`, keys), `ridge_model` (candidate), `ridge_pin`, then `ridge_fit_attempt` as the commit marker; a crash before the marker is redone idempotently |
 | infer | `run_infer` (L2 operator `ridge_l2_infer`, L3 `ridge_l3_mean`) | same-use_day L1, fit attempts, pins, coefficients | L2 `l2_<series>` (`pred`), L3 `l3_combo` (`final`) |
 
-`run_full`, `run_incremental` and `run_sharded` (Dask date shards in random order: parallel block-preloaded
+`run_full`, `run_incremental`, `run_backfill` (P contiguous date ranges by default for warm rings) and
+`run_sharded` (Dask date shards in random order for order-invariance tests: parallel block-preloaded
 L1 and `J_t` prepare with `commit_batch`, sequential fits in date order, parallel block-preloaded L2/L3 infer
 with cached verified `ModelBook` pins) call the same kernels; their outputs are compared in R11. Every lane
 returns its measured I/O (`io_counts`).
