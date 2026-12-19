@@ -1,6 +1,8 @@
 """T-06..T-09: sparse carry-in, window gaps, same-use_day L1->L2->L3, degraded parents."""
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import polars as pl
 import pytest
@@ -16,12 +18,14 @@ def _by_id(frame: pl.DataFrame, col: str) -> dict[int, float]:
 
 
 @pytest.mark.acceptance("T-06")
-def test_t06_sparse_source_carry_in_not_fallback(mock_root, tmp_path):
+def test_t06_sparse_source_carry_in_not_fallback(mock_root, tmp_path, capfd):
     src = mock_root("barra", "base")
     S = fx.sessions(src)
     eng = engine(src, tmp_path / "out", Dag((barra_l1(registry(), seasonal=True),)))
     receipts = [eng.run("barra_l1", d) for d in S[1:9]]
     assert all(r.status == Status.FRESH for r in receipts)  # no event day is not a missing partition
+    assert not (eng.store.root / "fallback.jsonl").exists()
+    assert "FALLBACK" not in capfd.readouterr().err
     ev0 = fx.read_raw(src, "aux/seasonal", S[0])
     ev5 = fx.read_raw(src, "aux/seasonal", S[5])
     for di, expect in ((S[3], _by_id(ev0, "value")), (S[6], _by_id(ev0, "value"))):
@@ -71,6 +75,14 @@ def test_t07_internal_window_gap_never_shortens(mock_root, tmp_path):
             (Status.FALLBACK, Reason.HISTORY_WINDOW_INCOMPLETE.value, depth)
         assert rec[i].resolved_di == S[3].isoformat()
     assert rec[7].status == Status.FRESH
+    events = [json.loads(line) for line in (eng.store.root / "fallback.jsonl").read_text().splitlines()]
+    assert [event["requested_di"] for event in events] == [S[i].isoformat() for i in (4, 5, 6)]
+    for event, i in zip(events, (4, 5, 6)):
+        source, = event["trigger"]["sources"]
+        assert source["file_days"] == [d.isoformat() for d in S[i - 3:i]]
+        assert source["failed_file_day"] == S[3].isoformat()
+        assert source["reason"] == rec[i].fallback_reason
+        assert event["source_file_days"] == rec[3].source_file_days
     # FRESH day uses the full 3-session window: hand mean of the three raw files
     out = eng.store.read(rec[7])
     raw = [_by_id(fx.read_raw(root, "barra/raw_alpha", S[k]), "alpha_000") for k in (4, 5, 6)]
@@ -120,11 +132,15 @@ def test_t08_l1_l2_l3_same_use_day(mock_root, tmp_path):
 
 
 @pytest.mark.acceptance("T-09")
-def test_t09_degraded_parent_whole_child_carry(mock_root, tmp_path):
+def test_t09_degraded_parent_whole_child_carry(mock_root, tmp_path, capfd):
     src = mock_root("ridge", "timing")
     S = fx.sessions(src)
     eng = engine(src, tmp_path / "out", ridge_dag(registry()))
     rec = {d: run_use_day(eng, d) for d in S[2:9]}
+    audit = eng.store.root / "fallback.jsonl"
+    lines = audit.read_text().splitlines()
+    events = {e["commit_seq"]: e for e in map(json.loads, lines)}
+    assert capfd.readouterr().err.count("WARNING") == len(events) == len(lines)
     for i, depth in ((3, 1), (4, 2)):
         day = rec[S[i]]
         assert day["l1_pv"].status == Status.FALLBACK and day["l1_alt"].status == Status.FRESH
@@ -134,6 +150,9 @@ def test_t09_degraded_parent_whole_child_carry(mock_root, tmp_path):
                 (Status.FALLBACK, Reason.PARENT_DEGRADED.value, depth, S[2].isoformat())
             same = eng.store.read(rec[S[2]][child]).drop("use_day")
             assert eng.store.read(r).drop("use_day").equals(same)
+            parents = events[r.commit_seq]["trigger"]["parents"]
+            expected = {"l2_a", "l2_b"} if child == "l3" else {"l1_pv"}
+            assert {p["output_group"]: p["status"] for p in parents} == {p: "FALLBACK" for p in expected}
     # training: a sample day whose features fell back is EXCLUDED and counted nowhere
     fit_cutoff = eng.calendar.cutoff(S[12])
     needs = [resolve_training_day(S[t], "ridge/label", "ridge/weight", eng.catalog, eng.calendar, fit_cutoff,
@@ -141,6 +160,11 @@ def test_t09_degraded_parent_whole_child_carry(mock_root, tmp_path):
     status = {n.sample_data_day: (n.status, n.reason) for n in needs}
     assert status[S[2]] == (Status.EXCLUDED, Reason.FEATURE_DEGRADED)
     assert status[S[3]] == (Status.EXCLUDED, Reason.FEATURE_DEGRADED)
+    assert "FALLBACK" not in capfd.readouterr().err
+    assert run_use_day(eng, S[3]) == rec[S[3]]
+    replay = capfd.readouterr().err.splitlines()
+    assert len(replay) == 1 and "FALLBACK reuse count=4" in replay[0]
+    assert audit.read_text().splitlines() == lines
     assert status[S[1]][0] == Status.FRESH
     used = [n.sample_data_day for n in needs if n.status == Status.FRESH]
     assert len(used) == len(set(used)) and S[2] not in used and S[3] not in used

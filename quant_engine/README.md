@@ -4,7 +4,7 @@ The [four-layer architecture](../docs/ARCHITECTURE_LAYERS.md) separates the PIT 
 backbone from the [training lifecycle](lifecycle/), [Barra](operators/barra/README.md),
 [multivalue operators](operators/multivalue/README.md), [Ridge](models/ridge/README.md)
 and the CLI and evaluation code. Import core interfaces from `quant_engine.api`.
-The engine uses Python, NumPy, SciPy, Polars, Dask, pyarrow and PyYAML.
+The engine uses Python, NumPy, SciPy, Polars, Dask, pyarrow, PyYAML and Loguru.
 
 ## CLI: one entry point, every parameter from YAML
 
@@ -179,6 +179,34 @@ receipts = run_use_day(engine, di)                         # all groups, L1 -> L
 | `EXCLUDED` | training sample day not usable (label not mature, feature degraded) | — |
 
 Every receipt carries `release_gate: ["max_fallback_depth_unset"]` while `max_fallback_depth` is null (decision D1).
+
+## Inspect a fallback
+
+Each new whole-group FALLBACK emits one Loguru WARNING on the committing process's stderr and
+appends one UTF-8 line to `fallback.jsonl` beside `receipts.jsonl`. A replay emits one
+`FALLBACK reuse count=N` summary for distinct reused outputs and leaves the event file unchanged.
+Planning and ordinary sparse carry-in are silent. CLI stdout stays JSON.
+
+For pipeline, daily and backfill, set `work_dir` to the YAML work directory. These queries
+show the affected groups on one day and the history of one group in the tiny timing scenario.
+
+```bash
+events="$work_dir/store/alpha/fallback.jsonl"
+jq -c 'select(.requested_di == "2020-01-09") | [.output_group,.fallback_reason,.resolved_di]' "$events"
+jq -c 'select(.output_group == "l1_pv") | [.requested_di,.trigger,.source_file_days]' "$events"
+```
+
+Match `output_group`, `requested_di` and `snapshot` to the receipt in that store, or use its
+`commit_seq`. The UTC timestamp records publication. `trigger` describes the requested day's
+failed sources (including the first failed file day when known), degraded parents or pending
+model. Direct store writes without a plan have a null trigger. `resolved_di`, `origin_data_day`,
+`source_file_days`, `source_snapshots` and `model_ref` describe the carried output.
+For example, on January 6 the missing PV file is dated January 3, while the carried input is
+dated January 2. The output comes from January 3.
+
+Only receipts establish visibility. A crash between the two writes or an audit write error can
+leave an event missing. Audit write errors go to stderr and reuse does not recreate missing events.
+Run `python -m pytest -q tests/test_cli.py -k timing_fallback` to repeat the event and receipt checks.
 
 ## How B and C plug in
 - Barra/Ridge kernels are `Operator`s; numeric refusals raise `Refusal(Reason.INVALID_INPUT, ...)` → `QUARANTINED`;

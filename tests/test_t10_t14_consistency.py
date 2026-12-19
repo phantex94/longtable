@@ -197,7 +197,11 @@ def test_t12_full_incremental_restart_shuffled(mock_root, tmp_path, evidence):
 
 
 def _state_frames(store: OutputStore) -> dict:
-    return {r.key: (r, store.read(r) if r.path else None) for r in store.receipts()}
+    receipts = store.receipts()
+    events = [json.loads(line) for line in (store.root / "fallback.jsonl").read_text().splitlines()]
+    assert [(e["commit_seq"], e["output_group"], e["requested_di"], e["snapshot"]) for e in events] == [
+        (r.commit_seq, r.output_group, r.requested_di, r.snapshot) for r in receipts if r.status == Status.FALLBACK]
+    return {r.key: (r, store.read(r) if r.path else None) for r in receipts}
 
 
 def _mask(frame):

@@ -22,6 +22,7 @@ from .records import (RESERVED_OUTPUT_COLUMNS, SPARSE_EVENT, AlignedBlock, Alpha
                       OperatorResult, Reason, Receipt, Refusal, Status)
 from .storage import OutputStore, StagedOutput, read_partition
 from .temporal import Calendar
+from .utils import fallback_logging
 
 GATE_DEPTH_UNSET = "max_fallback_depth_unset"
 QUARANTINE_REASONS = frozenset({Reason.INVALID_INPUT})
@@ -227,11 +228,17 @@ def partition_blocks(days: Sequence[date], block_days: int | None = None) -> lis
 
 def validate_and_commit(frame: pl.DataFrame | None, draft: Receipt, store: OutputStore) -> Receipt:
     """Stage, verify and publish one output group/day through the single writer."""
+    return store.commit(_stage_output(store, draft, frame))
+
+
+def _stage_output(store: OutputStore, draft: Receipt, frame: pl.DataFrame | None,
+                  trigger: dict | None = None, *, fast: bool = False) -> StagedOutput:
     if draft.status in (Status.FRESH, Status.FALLBACK) and frame is None:
         raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "missing"})
     if draft.status not in (Status.FRESH, Status.FALLBACK) and frame is not None:
         raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "not allowed for status"})
-    return store.commit(store.stage(draft, frame))
+    staged = store.stage_fast(draft, frame) if fast else store.stage(draft, frame)
+    return replace(staged, fallback_trigger=trigger) if trigger else staged
 
 
 class Engine:
@@ -449,20 +456,12 @@ class Engine:
         return self.store.read(receipt)
 
     def _prepare_output(self, name: str, di: date, *, keep_day_frame: bool = False,
-                        keep_block_frame: bool = False) -> tuple[Receipt, pl.DataFrame | None]:
-        """Decide, compute or carry one output group at DI and return (draft_receipt, frame)."""
+                        keep_block_frame: bool = False) -> tuple[Receipt, pl.DataFrame | None, dict | None]:
+        """Decide, compute or carry one output group at DI and return the draft, frame and audit context."""
         alpha = self.dag[name]
         plan = self.planner.resolve(name, di)
         if plan.status == Status.FALLBACK:
-            target = self.planner.resolve(alpha.name, plan.resolved_di)
-            frame = self.materialize(alpha.name, plan.resolved_di)
-            if frame is None:
-                raise Refusal(Reason.FALLBACK_TARGET_NOT_FRESH, {"plan": plan.alpha, "target": str(plan.resolved_di)})
-            frame = frame.with_columns(pl.lit(plan.requested_di.isoformat()).alias("use_day"))
-            draft = draft_receipt(plan, alpha, status=Status.FALLBACK, source_plan=target, release_gate=self.release_gate,
-                                  diagnostics={"binding": self._output_binding(target)})
-            draft = replace(draft, model_ref=self.model_ref(alpha.name, plan.resolved_di))
-            return draft, frame
+            return self._carry_output(plan)
         if plan.status == Status.FRESH:
             frame = self._frames.pop((name, di), None)
             frame = self.compute(plan) if frame is None else frame
@@ -474,16 +473,16 @@ class Engine:
             draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate,
                                   diagnostics=diag)
             draft = replace(draft, model_ref=self._model_refs.get((name, di)))
-            return draft, frame
+            return draft, frame, None
         if plan.status == Status.QUARANTINED:
             diag = {**self._evidence.get((name, di), {}), "binding": self._bindings[name]}
             draft = draft_receipt(plan, alpha, status=Status.QUARANTINED, source_plan=plan,
                                   release_gate=self.release_gate, diagnostics=diag)
-            return draft, None
+            return draft, None, None
         diag = {**self._predecessor_note(name, di), "binding": self._bindings[name]}
         draft = draft_receipt(plan, alpha, status=Status.UNAVAILABLE, source_plan=None, release_gate=self.release_gate,
                               diagnostics=diag)
-        return draft, None
+        return draft, None, None
 
     def stage_group(self, name: str, di: date, *, fast: bool = True,
                     keep_block_frame: bool = False) -> tuple[Receipt | None, StagedOutput | None]:
@@ -491,17 +490,17 @@ class Engine:
         done = self.store.receipt(name, di.isoformat(), self.catalog.snapshot)
         if done is not None:
             self._check_receipt(name, di, done)
+            fallback_logging.reused(self.store.root, done)
             return done, None
-        draft, frame = self._prepare_output(name, di, keep_day_frame=True, keep_block_frame=keep_block_frame)
-        if draft.status in (Status.FRESH, Status.FALLBACK) and frame is None:
-            raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "missing"})
-        if draft.status not in (Status.FRESH, Status.FALLBACK) and frame is not None:
-            raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "not allowed for status"})
-        staged = self.store.stage_fast(draft, frame) if fast else self.store.stage(draft, frame)
-        return None, staged
+        draft, frame, trigger = self._prepare_output(name, di, keep_day_frame=True,
+                                                     keep_block_frame=keep_block_frame)
+        return None, _stage_output(self.store, draft, frame, trigger, fast=fast)
 
     def carry(self, plan: DayPlan) -> Receipt:
-        """Whole-group fallback: copy the resolved day's FRESH rows under the requested use_day."""
+        """Copy the resolved day's FRESH rows under the requested use_day."""
+        return self.store.commit(_stage_output(self.store, *self._carry_output(plan)))
+
+    def _carry_output(self, plan: DayPlan) -> tuple[Receipt, pl.DataFrame, dict]:
         alpha = self.dag[plan.alpha]
         target = self.planner.resolve(alpha.name, plan.resolved_di)
         frame = self.materialize(alpha.name, plan.resolved_di)
@@ -511,7 +510,7 @@ class Engine:
         draft = draft_receipt(plan, alpha, status=Status.FALLBACK, source_plan=target, release_gate=self.release_gate,
                               diagnostics={"binding": self._output_binding(target)})
         draft = replace(draft, model_ref=self.model_ref(alpha.name, plan.resolved_di))
-        return validate_and_commit(frame, draft, self.store)
+        return draft, frame, fallback_logging.trigger(plan)
 
     def model_ref(self, name: str, day: date) -> str | None:
         """Model id that produced the FRESH output of (name, day), if its operator declared one."""
@@ -523,10 +522,11 @@ class Engine:
         done = self.store.receipt(name, di.isoformat(), self.catalog.snapshot)
         if done is not None:
             self._check_receipt(name, di, done)
+            fallback_logging.reused(self.store.root, done)
             return done
-        draft, frame = self._prepare_output(name, di)
+        draft, frame, trigger = self._prepare_output(name, di)
         t0 = time.perf_counter()
-        receipt = validate_and_commit(frame, draft, self.store)
+        receipt = self.store.commit(_stage_output(self.store, draft, frame, trigger))
         if draft.status == Status.FRESH:
             self.stage_ms.append({"alpha": name, "day": di.isoformat(), "stage": "commit",
                                   "commit_ms": (time.perf_counter() - t0) * 1e3})
@@ -545,6 +545,7 @@ class Engine:
         return {"predecessor": f"{name}:{prev.requested_di.isoformat()}:{prev.status.value}", "note": note}
 
 
+@fallback_logging.operation()
 def run_use_day(engine: Engine, di: date) -> dict[str, Receipt]:
     """All output groups of one use_day in topological order L1 -> L2 -> L3 (one shared scan + atomic commit_batch)."""
     engine.prepare_day(di)

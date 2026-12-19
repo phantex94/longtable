@@ -2,7 +2,14 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
+import subprocess
+import sys
+from collections import Counter
+from datetime import datetime
+from operator import itemgetter
 from pathlib import Path
 
 import pytest
@@ -10,6 +17,7 @@ import yaml
 
 from quant_engine import cli
 from quant_engine.config import ConfigError, load
+from quant_engine.utils.environment import blas_env
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND_OF = {"alpha_check": ["alpha", "check"], "sweep": ["sweep"],
@@ -78,6 +86,107 @@ def test_pipeline_daily_backfill_tiny(tiny_pipeline, tmp_path, capsys):
     counts = json.loads(capsys.readouterr().out)["status_counts"]
     assert counts["book:FRESH"] == 32 and counts["l3:FRESH"] == 9
     assert cli.main(["daily", "-c", str(tiny_pipeline), "--date", "2019-12-31"]) == 2
+
+
+def _check_fallbacks(store, stderr, *, prior_receipts=b"", prior_events=b"", reused=0):
+    def appended(name, prefix):
+        data = (store / name).read_bytes()
+        assert data.startswith(prefix) and data.endswith(b"\n")
+        return [json.loads(line) for line in data[len(prefix):].splitlines()]
+
+    receipts = [r for r in appended("receipts.jsonl", prior_receipts) if r["status"] == "FALLBACK"]
+    events = appended("fallback.jsonl", prior_events)
+    warnings = [line for line in stderr.splitlines() if "WARNING" in line and "FALLBACK" in line]
+    key = itemgetter("output_group", "requested_di", "snapshot")
+    expected = Counter(map(key, receipts))
+    assert all(count == 1 for count in expected.values())
+    assert Counter(map(key, events)) == expected
+    fields = [dict(re.findall(r"(\w+)=(\S+)", line)) for line in warnings]
+    assert Counter(map(key, fields)) == expected
+    assert re.findall(r"FALLBACK reuse count=(\d+)", stderr) == ([str(reused)] if reused else [])
+    by_key = {key(r): r for r in receipts}
+    for event in events:
+        receipt = by_key[key(event)]
+        assert datetime.fromisoformat(event["timestamp"]).utcoffset() is not None
+        for name in ("resolved_di", "fallback_depth", "fallback_reason", "commit_seq",
+                     "origin_data_day", "source_file_days", "source_snapshots"):
+            assert event[name] == receipt[name]
+        assert event.get("model_ref") == receipt["model_ref"]
+    for warning in fields:
+        receipt = by_key[key(warning)]
+        for name in ("resolved_di", "fallback_depth", "fallback_reason", "model_ref"):
+            if receipt[name] is not None:
+                assert warning[name] == str(receipt[name])
+    return events
+
+
+@pytest.mark.parametrize("command", ["pipeline", "backfill"])
+def test_timing_fallback_audit_and_replay(tiny_pipeline, tmp_path, command):
+    raw = yaml.safe_load(tiny_pipeline.read_text())
+    raw["scenario"] = "timing"
+    raw["run"].update(scheduler="processes", workers=2)
+    config = _write(tmp_path, raw)
+    store = Path(raw["work_dir"]) / "store" / "alpha"
+
+    def run():
+        result = subprocess.run([sys.executable, "-m", "quant_engine", command, "-c", str(config)],
+                                cwd=ROOT, capture_output=True, text=True, env={**os.environ, **blas_env(1)})
+        assert result.returncode == 0, result.stderr
+        summary = json.loads(result.stdout)
+        record = json.loads(Path(summary.pop("run_record")).read_text())
+        assert record["summary"] == summary
+        assert summary["command"] == command and summary["use_days"] == 16
+        if command == "backfill":
+            assert summary["topology"] == "contiguous" and summary["workers"] == 2
+        return result.stderr
+
+    events = _check_fallbacks(store, run())
+    assert len(events) == 12
+    assert {e["fallback_reason"] for e in events} == {
+        "missing_partition", "not_available_at_cutoff", "parent_degraded", "model_not_ready"}
+    missing = next(e for e in events if e["output_group"] == "l1_pv" and e["requested_di"] == "2020-01-06")
+    source, = missing["trigger"]["sources"]
+    assert source["dataset"] == "ridge/raw/pv" and source["file_days"] == ["2020-01-03"]
+    assert missing["source_file_days"] == {"ridge/raw/pv": ["2020-01-02"]}
+    parent = next(e for e in events if e["fallback_reason"] == "parent_degraded")
+    assert [p["output_group"] for p in parent["trigger"]["parents"]] == ["l1_pv"]
+    assert parent["model_ref"] == "expanding_lam1:2020-01-07"
+    carried = [e for e in events if e["fallback_reason"] == "model_not_ready"]
+    assert all(e["trigger"]["model"] == "model_not_ready" and e["model_ref"] == parent["model_ref"] for e in carried)
+
+    before = (store / "fallback.jsonl").read_bytes()
+    receipts = (store / "receipts.jsonl").read_bytes()
+    assert any(r["status"] == "UNAVAILABLE" and r["fallback_reason"] == "model_not_ready"
+               for r in map(json.loads, receipts.splitlines()))
+    assert not _check_fallbacks(store, run(), prior_receipts=receipts, prior_events=before, reused=len(events))
+    assert (store / "fallback.jsonl").read_bytes() == before
+    assert (store / "receipts.jsonl").read_bytes() == receipts
+
+
+def test_daily_then_pipeline_mixed_reuse_preserves_loguru(tiny_pipeline, tmp_path, capsys):
+    from loguru import logger
+
+    raw = yaml.safe_load(tiny_pipeline.read_text())
+    config = _write(tmp_path, {**raw, "scenario": "timing"})
+    store = Path(raw["work_dir"]) / "store" / "alpha"
+    messages = []
+    sink = logger.add(messages.append, format="{message}")
+    try:
+        assert cli.main(["daily", "-c", str(config), "--date", "2020-01-06"]) == 0
+        daily = capsys.readouterr()
+        assert json.loads(daily.out)["status_counts"]["FALLBACK"] == 3
+        assert len(_check_fallbacks(store, daily.err)) == 3
+        before = (store / "fallback.jsonl").read_bytes()
+        receipts = (store / "receipts.jsonl").read_bytes()
+        assert cli.main(["pipeline", "-c", str(config)]) == 0
+        pipeline = capsys.readouterr()
+        assert set(json.loads(pipeline.out)) == {
+            "command", "mode", "fixture", "store", "use_days", "elapsed_ms", "status_counts", "run_record"}
+        assert len(_check_fallbacks(store, pipeline.err, prior_receipts=receipts, prior_events=before, reused=3)) == 9
+        logger.info("application marker")
+        assert messages == ["application marker\n"]
+    finally:
+        logger.remove(sink)
 
 
 def test_barra_residualize_and_dump_tiny(tmp_path, capsys):
