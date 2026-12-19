@@ -38,6 +38,7 @@ python -m quant_engine access workload -c configs/access/workload_tiny.yaml --dr
 ```
 
 For full realistic benchmark runs (`TC-B1..B6`), use `configs/access/workload_realistic.yaml` only on hardware with sufficient RAM/disk (`raw_budget_mb: 1024`, `workers: 4`).
+For backfill `FALLBACK` triage, inspect `<work_dir>/store/alpha/fallback.jsonl` beside `receipts.jsonl` (see [daily-production.md](daily-production.md) and `quant_engine/README.md`).
 
 ## Anti-Patterns (Prohibited)
 
@@ -46,3 +47,7 @@ For full realistic benchmark runs (`TC-B1..B6`), use `configs/access/workload_re
 - **Unpinned BLAS/Polars threads inside Dask processes**: causes CPU oversubscription and degrades wall time.
 - **Omitting `release_engine(eng)`**: retains `DataAccess` rings and `Engine <-> Planner` cycles inside worker processes, causing RSS creep across arms/shards.
 - **Ignoring `parity_ok` vs `bitwise_ok`**: contiguous sharded runs must verify semantic + mask exactness separately from strict bitwise equality.
+
+## Supplementary Wiki (Researcher Path)
+
+Human-oriented Chinese deep dives (code + specs remain authoritative): `https://github.com/phantex94/longtable/wiki` (`Researcher-Dask-Scheduling`, `Researcher-TC-B1-B6-Benchmarks`).

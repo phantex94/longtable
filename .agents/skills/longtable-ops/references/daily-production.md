@@ -51,9 +51,27 @@ python -m quant_engine daily -c configs/pipeline/tiny.yaml --date 2020-01-10 --d
 python -m quant_engine access workload -c configs/access/workload_tiny.yaml --dry-run
 ```
 
+## Fallback Observability & Triage
+
+Each newly committed alpha `FALLBACK` emits one isolated Loguru `WARNING` on the committing process's stderr (`quant_engine/utils/fallback_logging.py`) and appends one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`). CLI stdout stays JSON. Replay/reuse emits one `FALLBACK reuse count=N` summary (`INFO` on stderr) and appends nothing; planning and ordinary sparse carry-in are silent.
+
+```bash
+events="$work_dir/store/alpha/fallback.jsonl"
+jq -c 'select(.requested_di == "2020-01-09") | [.output_group,.fallback_reason,.resolved_di]' "$events"
+jq -c 'select(.output_group == "l1_pv") | [.requested_di,.trigger,.source_file_days]' "$events"
+```
+
+- **Separate cause vs carried output**: `trigger` describes the **requested day's** failed sources (`dataset`, `file_days`, `failed_file_day` when known, `reason`), non-`FRESH` `parents`, or pending `model` (`model_not_ready`); direct store writes without a plan have `trigger: null`. `resolved_di`, `origin_data_day`, `source_file_days`, `source_snapshots`, `model_ref`, and `parents` describe the **carried** output.
+- **Authoritative join**: match `commit_seq` (or `(output_group, requested_di, snapshot)`) to `receipts.jsonl` in the same store. Only `receipts.jsonl` establishes visibility — crashes or audit write errors (logged to stderr) can leave gaps, and replay never reconstructs missing events.
+- **More recipes & check**: see `quant_engine/README.md` ("Inspect a fallback") and run `python -m pytest -q tests/test_cli.py -k timing_fallback`.
+
 ## Anti-Patterns (Prohibited)
 
 - **`1-alpha/task` Dask submission**: destroys `shared_day` scan fusion and `RollingDailyPanel` reuse (`50x` I/O amplification; `11.12s` vs `2.47s` for 1d, `25.40s` vs `10.55s` for 5d).
 - **Spawning a Dask process pool for lightweight (`< 5 ms/alpha-day`) daily jobs**: worker startup, scheduling, and serialization overhead dominate actual compute.
 - **Unconsolidated co-reading variants**: merge alphas that read the exact same Data Families into multi-output groups *before* partitioning into `P` chunks.
 - **Cross-day warm-ring assumptions on fresh daily cron processes**: a fresh process still shares I/O *within* the DI via `shared_day`, but cross-day ring reuse requires a long-lived worker or contiguous date span.
+
+## Supplementary Wiki
+
+Chinese walkthroughs (code + specs remain authoritative; Wiki lags PR #17 fallback logging): `https://github.com/phantex94/longtable/wiki` (`User-Operations-and-Troubleshooting`, `Researcher-Dask-Scheduling`).

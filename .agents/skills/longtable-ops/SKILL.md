@@ -45,11 +45,11 @@ python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alp
 | Intent / Signals | Load Sub-Space | Primary Mode / Live Entry | Measured Anchor / Anti-Pattern |
 |---|---|---|---|
 | Backtest, backfill, history rebuild (`T >= 20d`, `1` or few alphas / correlated variants) | [references/research-backfill.md](references/research-backfill.md) | Scenario 1 Time-Parallel (`topology="contiguous"`, `shards=P`, `block_days=20~30`, `1xK` multi-output) | `TC-B1` `6.73s` / `B3` `7.45s` / `B5_heavy` `17.34s` (`1.76 GB` RSS); avoid cold small shards (`11.25x` halo) |
-| Daily update or short window (`T = 1–5d`, `50–500` alphas) | [references/daily-production.md](references/daily-production.md) | Scenario 2A Alpha-Parallel (`chunks=P`, `read_mode="shared_day"`) if `K >= 5 ms`; Scenario 2B single-process `shared_day` if `K < 5 ms` | `2.47s` 1d / `10.55s` 5d vs `11.12s` / `25.40s` `1-alpha/task` (`50x` I/O) |
+| Daily update or short window (`T = 1–5d`, `50–500` alphas), or runtime `FALLBACK` / `fallback.jsonl` triage | [references/daily-production.md](references/daily-production.md) | Scenario 2A Alpha-Parallel (`chunks=P`, `read_mode="shared_day"`) if `K >= 5 ms`; Scenario 2B single-process `shared_day` if `K < 5 ms`; `fallback.jsonl` beside `receipts.jsonl` | `2.47s` 1d / `10.55s` 5d vs `11.12s` / `25.40s` `1-alpha/task` (`50x` I/O) |
 | Write/refactor Alpha, `ReadDecl`, `with_values`, `xs_*`, `±inf` handling | [references/alpha-authoring.md](references/alpha-authoring.md) | Live M4 Pit-of-Success API (`ctx.read`, `ctx.align`, `ctx.emit(series.with_values(...))`, `inf_sanitized`) | Avoid `ctx.emit_rows` and wasteful `np.concatenate` 3D copies |
 | Export `[T, N, C]` / `memmap`, run `alpha check`, `open_context`, Barra, Ridge, Tree/MLP | [references/matrix-projection-and-modeling.md](references/matrix-projection-and-modeling.md) | Live M5 `project_panel(...)`, `alpha check`, `open_context`, Layer 2 Barra/Ridge & `Trainer`/`Predictor` | `project_panel` `110.7 ms` (`300x5000x10`); zero PIT leakage |
-| Modify `quant_engine/`, add module/operator/model, fix bug, run acceptance | [references/engine-maintenance.md](references/engine-maintenance.md) | 4-layer AST guard, sibling isolation, `test_lifecycle.py`, `test_docs_cli.py`, `configs/acceptance/tiny.yaml` | 61/61 mandatory IDs; no upward/sibling imports |
-| Unknown command, YAML schema, `--dry-run`, JSON run record, exit codes | [references/cli-context-map.md](references/cli-context-map.md) | 13 live CLI commands, `guide`, `configs/` map, `--help` epilogues | Use CLI `--dry-run` before reading large modules |
+| Modify `quant_engine/`, add module/operator/model, touch `fallback_logging.py`, run acceptance | [references/engine-maintenance.md](references/engine-maintenance.md) | 4-layer AST guard, sibling isolation, `fallback_logging.py`, `test_lifecycle.py`, `test_docs_cli.py`, `configs/acceptance/tiny.yaml` | 61/61 mandatory IDs; no upward/sibling imports |
+| Unknown command, YAML schema, `--dry-run`, JSON run record, stderr vs stdout, exit codes | [references/cli-context-map.md](references/cli-context-map.md) | 13 live CLI commands (24 paths), `guide`, 25 YAMLs (10 folders / 11 families), `--help` epilogues | Use CLI `--dry-run` before reading large modules |
 
 ### Common Cross-Scenario Pairings (Max 2 Files)
 - "Write a 120d rolling alpha and backfill 3 years" -> `alpha-authoring.md` + `research-backfill.md`
@@ -76,11 +76,15 @@ Stop and correct course immediately if any of the following is proposed:
 - **Never** import upward across layers, import `lifecycle` from `operators/`, or cross-import sibling `operators/*` or `models/*`.
 - **Never** use `ctx.emit_rows` when `ctx.emit(series.with_values(...))` preserves domain and `__filled`/`__absent` masks.
 - **Never** confuse `parity_ok` (research tolerance) with `bitwise_ok` (strict bitwise release gate).
+- **Never** treat `fallback.jsonl` as visibility authority — `receipts.jsonl` is authoritative; replay logs `FALLBACK reuse count=N` and never reconstructs missing audit lines.
 - **Never** overwrite `results/REPORT.md`, modify seed data / reference oracles / acceptance thresholds, or commit local paths, hostnames, internal IDs, or hashes.
 
-## 6. Authoritative Deep Specs (Read Only When Disputes Arise)
+## 6. Authoritative Deep Specs & Supplementary Wiki
+
+Read authoritative specs only when disputes arise (code + specs 0–3 win over Wiki):
 
 0. `docs/LT-003_Data_Access_Engine.md`
 1. `docs/LT-002_Temporal_Contract.md`
 2. `docs/ARCHITECTURE_LAYERS.md`
-3. `quant_engine/README.md` and `quant_engine/access/README.md`
+3. `quant_engine/README.md` (includes `fallback.jsonl` `jq` query recipes) and `quant_engine/access/README.md`
+4. **Live GitHub Wiki (supplementary Chinese docs; lags PR #17 fallback logging)**: `https://github.com/phantex94/longtable/wiki` (`User-YAML-Configs`, `User-CLI-Operations-Map`, `Developer-*`, `Researcher-*`)

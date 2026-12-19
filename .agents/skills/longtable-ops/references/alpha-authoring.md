@@ -56,7 +56,7 @@ class MultiOutputExample(Alpha):
 
 ## Multi-Value Families (`grain: multi_value`)
 
-Use `ctx.read_multi("family", fields, view="asof"|"history", staleness_days=None)` -> `MultiSeries`, then `.count() / .mean() / .median() / .dispersion() / .latest() / .apply(fn)` -> `AlignedSeries`, and `ctx.emit_segments(series)` when emitting segmented rows.
+Use `ctx.read_multi("family", fields=None, view="asof"|"history", staleness_days=None)` -> `MultiSeries`, then `.where() / .where_key() / .agg() / .count() / .mean() / .median() / .dispersion() / .latest() / .apply(fn)` -> `AlignedSeries`, and `ctx.emit_segments(series)` when emitting segmented rows.
 
 ## Pitfalls to Avoid
 
@@ -72,3 +72,7 @@ python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml
 ```
 
 Inspect `work_dir/alpha_check.json` for PIT late-row ledger, mode parity (`full`, `incremental`, `independent`), coverage/outlier/lag-1 quality, and `raw_budget_mb` recommendation.
+
+## Supplementary Wiki (Researcher Path)
+
+Chinese walkthrough (code + `docs/LT-003_Data_Access_Engine.md` remain authoritative): `https://github.com/phantex94/longtable/wiki/Researcher-Alpha-Guide`.

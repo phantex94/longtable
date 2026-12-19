@@ -45,7 +45,7 @@ print(panel.values.shape, panel.present.sum())
 ### `project_panel` Guarantees (`quant_engine/projection.py`)
 
 - **Post-compute only (zero PIT leakage)**: reads strictly committed `FRESH` scalar partitions; a future listing cannot enter any computed cross-section through the requested grid.
-- **Zero-pivot direct scatter**: default output is contiguous `float64` `[T, N, C]`; supports `dtype`, `mmap_path` (creates a new `memmap` file), `squeeze=True` (when `C == 1`), and `include_masks=True` (`ProjectedPanel` with `days`, `tickers`, `fields`, `present[T, N]`, `filled[T, N, C]`, `absent[T, N, C]`).
+- **Zero-pivot direct scatter**: default output is contiguous `float64` `[T, N, C]`; supports `fields=None` (infers schema), `snapshot`, `dtype`, `mmap_path` (creates a new `memmap` file), `squeeze=True` (when `C == 1`), and `include_masks=True` (`ProjectedPanel` with `days`, `tickers`, `fields`, `present[T, N]`, `filled[T, N, C]`, `absent[T, N, C]`).
 - **Caller order preserved**: keeps caller ticker order and repeated permanent IDs. Missing rows and degraded days yield `NaN`, `present=False`, `absent=True`.
 - **Measured M5 performance**: `110.7 ms` for `300 x 5,000 x 10` panel projection.
 - **Guard**: refuses segmented multi-value partitions unless reduced to scalar outputs first.
@@ -71,3 +71,7 @@ Follow `docs/ARCHITECTURE_LAYERS.md` and the executable example in `tests/test_l
 - Pass both to `Lifecycle` with distinct series IDs and bound policy parameters. Use `run_full`, `run_incremental`, or `run_sharded` from `quant_engine.lifecycle`.
 - Keep all shared pure helpers in Layer 0 (`quant_engine/utils/`); never import `models/ridge/` from a new model package.
 - Never open label, weight, or `sample_day_training_only` families from feature groups or inference paths.
+
+## Supplementary Wiki (Researcher Path)
+
+Chinese walkthroughs (code + specs remain authoritative): `https://github.com/phantex94/longtable/wiki` (`Researcher-Ridge-Gram`, `Researcher-Check-and-Panel`).

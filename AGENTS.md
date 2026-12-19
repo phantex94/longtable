@@ -16,12 +16,12 @@ Imports point from higher to lower layers. Alpha flow (`L1 -> L2 -> L3`) is inde
 | 2 · Models | `models/ridge` (and future models) | Backbone, Lifecycle + own package (no siblings) |
 | 3 · Assembly | `__main__`, `acceptance`, `benchmark`, `book`, `chain`, `cli`, `config`, `eval`, `evidence`, `registry`, `report`, `scale` | All layers |
 
-Guard: `python -m pytest -q tests/test_architecture_layers.py` (new top-level modules must be assigned a layer).
+Guard: `python -m pytest -q tests/test_architecture_layers.py` (new top-level modules must be assigned a layer; `utils/fallback_logging.py` is Layer 0; `access.bench.__main__` and `access.parity.__main__` are Layer 3 entry points).
 
-## CLI Single Entry Point (13 Live Commands)
+## CLI Single Entry Point (13 Live Commands, 24 Call Paths)
 
 Run `python -m quant_engine <command> [<action>] -c <yaml> [--dry-run]` (exit `0` ok, `1` failed/parity, `2` invalid config/refusal).
-`guide` is read-only and needs no `-c`. Every other command validates YAML strictly and writes `<work_dir>/runs/*.json`.
+`guide` is read-only and needs no `-c`. Other commands validate YAML strictly (25 YAMLs across 10 `configs/` subfolders / 11 config families; `configs/access/` holds `grid` and `workload`), keep stdout JSON, and write `<work_dir>/runs/*.json` (`data/runs/` for `mock` / `access grid`).
 
 | Command | Actions / Flags | Config / Topic |
 |---|---|---|
@@ -55,16 +55,18 @@ Quick compression commands:
   2. `docs/ARCHITECTURE_LAYERS.md`, `IMPLEMENTATION_PLAN.md`, `acceptance/ACCEPTANCE.md`, `config/lab.json`
   3. `docs/LT-001_Architecture.md`, `docs/LT-TC01_Barra_Residualization.md`, `docs/LT-TC02_Rolling_WLS_Ridge.md`
   4. `references/` (offline historical math contracts only; 1–3 win on conflict)
+- **Live GitHub Wiki (supplementary Chinese docs; code + specs 0–3 win on conflict)**: `https://github.com/phantex94/longtable/wiki` — `User-YAML-Configs` (25 YAMLs), `User-CLI-Operations-Map` (13 commands / 24 paths), `Developer-*`, `Researcher-*` (Wiki lags PR #17 fallback logging).
 
 ## Non-Negotiable Invariants
 
 - **PIT triple gate**: Output by `use_day=DI`. `alpha_offset=1`; per raw source `file_day = prev_td(prev_td(DI, 1), di_shift_back_days)`. Calendar, `available_time <= cutoff(DI)`, and committed manifest are three independent gates — never infer PIT from file existence or filenames.
 - **Data access**: Every alpha reads through the Data Family registry and `ctx.read` / `ctx.read_multi` / `ctx.align` / `ctx.emit`. No manual path joining, no ad-hoc joins, no silent zero-fill.
 - **DAG & fallback**: L2 consumes same `use_day` L1; L3 consumes L2 (no second `alpha_offset`). Missing/uncommitted/late required partition triggers whole-group fallback to previous legal trading day preserving provenance (`requested_di`, `resolved_di`, depth, reason, `model_ref`). Sparse scheduled-no-update sources carry in normally. Training fallback days are `EXCLUDED`. Numerical failure quarantines; compute-side `±inf` sanitizes to `NaN` with receipt diagnostics (`inf_sanitized`).
+- **Fallback observability (`quant_engine/utils/fallback_logging.py`)**: each newly committed alpha `FALLBACK` emits one isolated Loguru `WARNING` on stderr and appends one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`). Replay emits one `FALLBACK reuse count=N` summary on stderr and appends nothing. Diagnose requested-day `trigger` vs carried output (`resolved_di`, `source_file_days`, `model_ref`), joining to `receipts.jsonl` via `commit_seq`. `receipts.jsonl` remains authoritative (crashes/audit write errors leave gaps; replay never reconstructs them); see `quant_engine/README.md` for `jq` recipes.
 - **Barra & Ridge**: Barra masks per alpha column, uses positive weights on valid cross-section, computes `G0=Q^T Q`, never hides rank loss with ill-conditioned Gram pseudoinverse. Ridge uses common valid rows, sum-loss, no intercept, `lambda` added once at solve, 5d label, clock gap 6, 512d warmup, quarterly refit; `infer` never reads labels, training weights, or Gram, and requires effective model pin.
 - **Parallelism hard lines**: Always keep `tasks == P` (`P <= floor(avail_ram_gb / 2.0)`), `processes=True`, `threads=1` (`OMP/OPENBLAS/MKL/POLARS_MAX_THREADS=1`), and call `release_engine` after every task. Never use cold small shards for long backfills or `1-alpha/task` for daily batches.
 - **Parity vs strict release**: Report `parity_ok` (research tolerance) and `bitwise_ok` (strict bitwise) separately. Never treat `allclose` as bitwise. Production strict remains `NOT_APPROVED` until formal release gates close.
-- **Hygiene & verification**: Pure Python stack (NumPy/SciPy/Polars/Dask/pyarrow/PyYAML); all params in YAML; docs change with code; never write into unowned non-empty directories (`.quant_engine_owned`); never modify seeds, reference oracles, or acceptance thresholds; never fabricate benchmarks, hashes, or commit local absolute paths / `results/REPORT.md` overwrites.
+- **Hygiene & verification**: Pure Python stack (NumPy/SciPy/Polars/Dask/pyarrow/PyYAML/Loguru via `requirements-dev.txt`, `loguru>=0.7,<0.9`); all params in YAML; docs change with code; never write into unowned non-empty directories (`.quant_engine_owned`); never modify seeds, reference oracles, or acceptance thresholds; never fabricate benchmarks, hashes, or commit local absolute paths / `results/REPORT.md` overwrites.
 
 ## Status Vocabulary (`LT-002`)
 
@@ -78,6 +80,7 @@ Quick compression commands:
 
 ## Standard Verification
 
-- `python -m pytest -q` (must pass `test_architecture_layers.py`, `test_cli.py`, `test_docs_cli.py`, `test_agent_ops.py`)
-- `python -m quant_engine acceptance -c configs/acceptance/tiny.yaml` (61/61 mandatory IDs; restore `results/REPORT.md` if only verifying)
+- Isolated venv setup: `python -m pip install -r requirements-dev.txt` (includes `loguru>=0.7,<0.9`)
+- `python -m pytest -q` (must pass `test_architecture_layers.py`, `test_cli.py`, `test_docs_cli.py`, `test_agent_ops.py`) and `python -m pytest -q tests/test_cli.py -k timing_fallback`
+- `python -m quant_engine acceptance -c configs/acceptance/tiny.yaml` (61/61 mandatory IDs; run in a disposable checkout or restore `results/REPORT.md` if only verifying)
 - Every engine CLI literal in `.md` / `.yaml` files is executed with `--dry-run` by `tests/test_docs_cli.py`.
