@@ -12,7 +12,9 @@ from quant_engine import cli
 from quant_engine.config import ConfigError, load
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMAND_OF = {"sweep": ["sweep"], "access_grid": ["access", "grid"], "access_workload": ["access", "workload"], "pipeline": ["pipeline"], "benchmark": ["benchmark"], "acceptance": ["acceptance"], "mock": ["mock"],
+COMMAND_OF = {"alpha_check": ["alpha", "check"], "sweep": ["sweep"],
+              "access_grid": ["access", "grid"], "access_workload": ["access", "workload"],
+              "pipeline": ["pipeline"], "benchmark": ["benchmark"], "acceptance": ["acceptance"], "mock": ["mock"],
               "barra": ["barra", "evaluate"], "ridge": ["ridge", "run"], "multivalue": ["multivalue", "run"]}
 
 

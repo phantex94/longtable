@@ -9,7 +9,7 @@ import pytest
 ENGINE = Path(__file__).resolve().parents[1] / "quant_engine"
 BACKBONE = {
     "__init__", "access", "alignment", "api", "catalog", "owned", "planner",
-    "profiling", "records", "runtime", "segmented", "storage", "temporal", "utils",
+    "profiling", "projection", "records", "runtime", "segmented", "storage", "temporal", "utils",
 }
 ASSEMBLY = {
     "__main__", "acceptance", "benchmark", "book", "chain", "cli", "config",

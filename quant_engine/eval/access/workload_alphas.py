@@ -110,38 +110,33 @@ def _compute_all_vectorized(aligned, *, allow_inf: bool = False) -> np.ndarray:
     short_h = max(1, w // 4)
     eps_tiny = 1e-6
 
-    # Batch rolling means & stds across stacked [W, N, 14] numeric channels in one vectorized pass
-    panel = np.concatenate([d1.values, d2.values, d3.values, d4.values, d5.values], axis=2)
-    full_mean = panel.mean(axis=0)        # [N, 14]
-    full_std = panel.std(axis=0)          # [N, 14]
-    short_mean = panel[-short_h:].mean(axis=0)
-    last = panel[-1]                      # [N, 14]
-    first = panel[0]
+    close, opn, vol = np.moveaxis(d1.values, 2, 0)
+    spread, imb, signed_v, trade_v = np.moveaxis(d2.values, 2, 0)
+    pe, pb, mcap = np.moveaxis(d3.values, 2, 0)
+    eps, rev_g = np.moveaxis(d4.values, 2, 0)
+    sent, buzz = np.moveaxis(d5.values, 2, 0)
 
-    # Channel indices: 0:close 1:open 2:vol | 3:spread 4:imb 5:signed_v 6:trade_v
-    #                  7:pe 8:pb 9:mcap | 10:eps 11:rev_g | 12:sent 13:buzz
     out = np.empty((n, 10), dtype=np.float64)
     with np.errstate(all="ignore"):
-        log_pe = np.log1p(np.maximum(panel[:, :, 7], 0.0))
-        mom = (last[:, 0] - full_mean[:, 0]) / (full_std[:, 0] + eps_tiny)
-        val = log_pe[-1] - log_pe.mean(axis=0)
-        out[:, 0] = (0.30 * mom + 0.20 * full_mean[:, 4] - 0.20 * val
-                     + 0.15 * (last[:, 10] - full_mean[:, 10]) + 0.15 * full_mean[:, 12])
-        out[:, 1] = (last[:, 0] - first[:, 0]) / (np.abs(first[:, 0]) + eps_tiny)
-        intraday = (panel[:, :, 0] - panel[:, :, 1]) / (np.abs(panel[:, :, 1]) + eps_tiny)
+        mom = (close[-1] - close.mean(axis=0)) / (close.std(axis=0) + eps_tiny)
+        val = np.log1p(np.maximum(pe[-1], 0.0)) - np.log1p(np.maximum(pe, 0.0)).mean(axis=0)
+        flow = imb.mean(axis=0)
+        fund = eps[-1] - eps.mean(axis=0)
+        out[:, 0] = 0.30 * mom + 0.20 * flow - 0.20 * val + 0.15 * fund + 0.15 * sent.mean(axis=0)
+        out[:, 1] = (close[-1] - close[0]) / (np.abs(close[0]) + eps_tiny)
+        intraday = (close - opn) / (np.abs(opn) + eps_tiny)
         out[:, 2] = intraday[-short_h:].mean(axis=0) - intraday.mean(axis=0)
-        out[:, 3] = short_mean[:, 2] / (full_mean[:, 2] + eps_tiny) - 1.0
-        out[:, 4] = (full_mean[:, 3] - last[:, 3]) / (full_std[:, 3] + eps_tiny)
-        out[:, 5] = short_mean[:, 4] - full_mean[:, 4]
-        out[:, 6] = (full_mean[:, 8] - last[:, 8]) / (full_std[:, 8] + eps_tiny) + 0.1 * np.log1p(
-            np.maximum(last[:, 9], 0.0))
-        out[:, 7] = (last[:, 10] - full_mean[:, 10]) + 0.5 * (last[:, 11] - full_mean[:, 11])
-        out[:, 8] = (panel[:, :, 12] * panel[:, :, 13]).sum(axis=0) / (panel[:, :, 13].sum(axis=0) + eps_tiny)
-        if allow_inf:
-            cur_ratio = last[:, 5] / last[:, 6]
-        else:
-            cur_ratio = np.where(last[:, 6] > 0.0, last[:, 5] / last[:, 6], 0.0)
-        out[:, 9] = cur_ratio - full_mean[:, 5] / (np.abs(full_mean[:, 6]) + eps_tiny)
+        out[:, 3] = vol[-short_h:].mean(axis=0) / (vol.mean(axis=0) + eps_tiny) - 1.0
+        out[:, 4] = (spread.mean(axis=0) - spread[-1]) / (spread.std(axis=0) + eps_tiny)
+        out[:, 5] = imb[-short_h:].mean(axis=0) - flow
+        out[:, 6] = (pb.mean(axis=0) - pb[-1]) / (pb.std(axis=0) + eps_tiny) + 0.1 * np.log1p(
+            np.maximum(mcap[-1], 0.0))
+        out[:, 7] = fund + 0.5 * (rev_g[-1] - rev_g.mean(axis=0))
+        out[:, 8] = (sent * buzz).sum(axis=0) / (buzz.sum(axis=0) + eps_tiny)
+        cur_ratio = signed_v[-1] / trade_v[-1]
+        if not allow_inf:
+            cur_ratio = np.where(trade_v[-1] > 0.0, cur_ratio, 0.0)
+        out[:, 9] = cur_ratio - signed_v.mean(axis=0) / (np.abs(trade_v.mean(axis=0)) + eps_tiny)
     return out
 
 

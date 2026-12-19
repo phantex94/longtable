@@ -100,3 +100,9 @@ Edits here never change the business contract, acceptance thresholds or referenc
   `last()`, `observed()`, `xs_demean`/`xs_rank`/`xs_zscore`, native multi-field `ctx.emit(series)`,
   compute-side `±inf -> NaN` sanitization with per-column receipt diagnostics, and column-named raw-input
   refusal evidence. Upstream raw-input `±inf` quarantine, PIT contracts, and acceptance thresholds are unchanged.
+
+## 2026-12-19 — LTQE-21 (M5)
+- Registered post-compute projection in Layer 0 so research consumers can read committed
+  outputs without importing evaluation code. The live context also uses the backbone.
+- Documented the Layer 3 alpha check, diagnostic denominators and working-set estimate in
+  quant_engine/README.md. The check reuses the Engine and keeps its three runs isolated.
