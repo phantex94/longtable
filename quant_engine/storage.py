@@ -24,6 +24,7 @@ from .catalog import Catalog
 from .profiling import Stopwatch
 from .records import PartitionRef, Reason, Receipt, Refusal, Status
 from .temporal import known_ns, to_ns
+from .utils import fallback_logging
 
 _STAGE_SEQUENCE = itertools.count()
 _TAIL_CHUNK = 4096
@@ -104,6 +105,7 @@ class StagedOutput:
     receipt: Receipt
     frame: pl.DataFrame | None
     staging_path: Path | None
+    fallback_trigger: dict | None = None
 
 
 PROVENANCE_FIELDS = ("status", "requested_di", "resolved_di", "origin_data_day", "fallback_depth",
@@ -388,7 +390,7 @@ class OutputStore:
         """Single-lock atomic batch publish with incremental O(1) receipts.jsonl append and one log fsync."""
         if not staged_list:
             return []
-        with self.watch.section("commit"):
+        with fallback_logging.operation(), self.watch.section("commit"):
             return self._commit_batch(staged_list, fsync_files=fsync_files)
 
     def _cleanup_staging(self, items: Sequence[StagedOutput]) -> None:
@@ -434,6 +436,9 @@ class OutputStore:
                     new_indices.append(i)
 
             self._cleanup_staging(to_unlink)
+            for existing in results:
+                if existing is not None:
+                    fallback_logging.reused(self.root, existing)
             if not new_indices:
                 self.commit_count += len(results)
                 return results  # type: ignore[return-value]
@@ -490,6 +495,9 @@ class OutputStore:
                 with self.watch.section("fsync"):
                     os.fsync(handle.fileno())
                 st = os.fstat(handle.fileno())
+
+            for slot, rec in published:
+                fallback_logging.published(self.root, rec, staged_list[slot].fallback_trigger)
 
             pos = base_off
             idx_chunk: list[str] = []

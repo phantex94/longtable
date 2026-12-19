@@ -64,13 +64,15 @@ def _plan_json(p):
 
 
 @pytest.mark.acceptance("T-02")
-def test_t02_cutoff_excludes_late_file_and_late_rows(mock_root, tmp_path):
+def test_t02_cutoff_excludes_late_file_and_late_rows(mock_root, tmp_path, capfd):
     src = mock_root("barra", "timing")
     S = fx.sessions(src)
     eng = engine(src, tmp_path / "out", Dag((barra_l1(registry()),)))
     # raw idx 5 arrives S[6] 12:00, after DI=S[6] 08:30 cutoff -> not visible, whole group falls back
     p6 = eng.planner.resolve("barra_l1", S[6])
     assert p6.status == Status.FALLBACK and p6.fallback_reason == Reason.NOT_AVAILABLE_AT_CUTOFF
+    assert not (eng.store.root / "fallback.jsonl").exists()
+    assert "FALLBACK" not in capfd.readouterr().err
     # raw idx 6 has r0 and a later r1 (known S[8] 12:00): DI=S[7] must read r0 values
     r7 = eng.run("barra_l1", S[7])
     assert "barra/raw_alpha:%s:r0" % S[6].isoformat() in r7.source_snapshots
@@ -112,8 +114,26 @@ def test_t03_latest_missing_whole_group_carry(mock_root, tmp_path):
     assert a.drop("use_day").equals(b.drop("use_day"))
 
 
+def test_explicit_carry_logs_uncommitted_trigger_and_committed_origin(mock_root, tmp_path, capfd):
+    src = fx.copy_fixture(mock_root("barra", "base"), tmp_path / "pending")
+    S = fx.sessions(src)
+    fx.edit_line(src, "barra/weight", S[2], status="staged")
+    eng = engine(src, tmp_path / "out", Dag((barra_l1(registry()),)))
+    plan = eng.planner.resolve("barra_l1", S[3])
+    assert plan.fallback_reason == Reason.NOT_COMMITTED
+    rec = eng.carry(plan)
+    event = json.loads((eng.store.root / "fallback.jsonl").read_text())
+    source, = event["trigger"]["sources"]
+    assert (source["dataset"], source["file_days"], source["reason"]) == (
+        "barra/weight", [S[2].isoformat()], "not_committed")
+    assert event["source_file_days"]["barra/weight"] == [S[1].isoformat()]
+    assert event["source_snapshots"] == rec.source_snapshots
+    warning = capfd.readouterr().err
+    assert warning.count("WARNING") == 1 and "barra/weight" in warning and "not_committed" in warning
+
+
 @pytest.mark.acceptance("T-04")
-def test_t04_depth_and_recovery(mock_root, tmp_path, evidence):
+def test_t04_depth_and_recovery(mock_root, tmp_path, evidence, capfd):
     src = mock_root("barra", "timing")
     S = fx.sessions(src)
     eng = engine(src, tmp_path / "out", Dag((barra_l1(registry()),)))
@@ -121,6 +141,15 @@ def test_t04_depth_and_recovery(mock_root, tmp_path, evidence):
     assert [rec[S[i]].fallback_depth for i in (3, 4, 5)] == [1, 2, 0]
     assert [rec[S[i]].status for i in (3, 4, 5)] == [Status.FALLBACK, Status.FALLBACK, Status.FRESH]
     assert rec[S[4]].resolved_di == S[2].isoformat()
+    events = [json.loads(line) for line in (eng.store.root / "fallback.jsonl").read_text().splitlines()]
+    assert [(e["requested_di"], e["fallback_depth"]) for e in events] == [
+        (S[3].isoformat(), 1), (S[4].isoformat(), 2), (S[6].isoformat(), 1)]
+    for event, i in zip(events, (3, 4, 6)):
+        source, = event["trigger"]["sources"]
+        assert source["dataset"] == "barra/raw_alpha" and source["file_days"] == [S[i - 1].isoformat()]
+        assert source["reason"] == rec[S[i]].fallback_reason
+        assert event["source_file_days"] == rec[S[i]].source_file_days
+    assert capfd.readouterr().err.count("WARNING") == 3
     runs = [d for a, d in eng.kernel_runs]
     assert len(runs) == len(set(runs)) and S[5].isoformat() in runs
     assert S[3].isoformat() not in runs and S[4].isoformat() not in runs
@@ -136,14 +165,17 @@ def test_t04_depth_and_recovery(mock_root, tmp_path, evidence):
     assert r0.status == Status.UNAVAILABLE and r0.fallback_reason == Reason.OUTSIDE_CALENDAR.value
     assert r1.status == Status.UNAVAILABLE and r1.row_count == 0 and r1.path is None
     assert r2.status == Status.FRESH
+    assert not (eng2.store.root / "fallback.jsonl").exists()
+    assert "FALLBACK" not in capfd.readouterr().err
 
 
 @pytest.mark.acceptance("T-05")
-def test_t05_committed_empty_vs_missing(mock_root, tmp_path):
+def test_t05_committed_empty_vs_missing(mock_root, tmp_path, capfd):
     src = mock_root("barra", "timing")
     S = fx.sessions(src)
     eng = engine(src, tmp_path / "out", Dag((barra_l1(registry()),)))
     empty = eng.run("barra_l1", S[8])     # raw idx 7: committed, zero rows
+    assert not (eng.store.root / "fallback.jsonl").exists() and "FALLBACK" not in capfd.readouterr().err
     missing = eng.run("barra_l1", S[3])   # raw idx 2: declared missing
     assert empty.status == Status.FRESH and empty.row_count == 0 and empty.path is not None
     assert eng.store.read(empty).height == 0

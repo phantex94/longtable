@@ -22,6 +22,7 @@ from .book import Book, backfill as book_backfill, daily_update
 from .config import ROOT, ConfigError, PipelineConfig
 from .owned import clear, fresh, mark
 from .scale import FAMILIES, ScaleFixture, build as build_scale, complete, write_families
+from .utils import fallback_logging
 
 PARTS = "parts"
 
@@ -152,6 +153,7 @@ def _cluster(workers: int):
     return cluster, Client(cluster)
 
 
+@fallback_logging.operation()
 def run(cfg: PipelineConfig) -> dict:
     """Every use_day of the fixture in run.mode; returns status counts and wall time."""
     build_fixture(cfg)
@@ -190,6 +192,7 @@ def _book_sharded(cfg, book, store, days, *, topology: str = "contiguous") -> di
         cluster.close()
 
 
+@fallback_logging.operation()
 def daily(cfg: PipelineConfig, day: date) -> dict:
     """Single-day incremental update in this process: L1 groups, fit decision, L2/L3 of `day`."""
     build_fixture(cfg)

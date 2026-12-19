@@ -22,6 +22,7 @@ from .scale import FAMILIES, ScaleFixture
 from .utils.config import READ_MODES
 from .utils.environment import STAGES, cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
 from .utils.execution import _counts, _retire_access, _scan_opens, contiguous_ranges, release_engine, run_groups
+from .utils import fallback_logging
 
 BACKFILL_TOPOLOGIES = ("contiguous", "cold_shards")
 
@@ -95,6 +96,7 @@ def _merge_opens(results: list[dict]) -> dict:
 _WORKER: dict = {}   # per worker process: (book, store) -> (engine, runner)
 
 
+@fallback_logging.worker
 def _worker_task(book: Book, store: str, groups: tuple[str, ...], day: str) -> dict:
     """Dask task: reuse this worker's engine for (book, store), else open one (cost reported)."""
     t0 = time.perf_counter()
@@ -123,7 +125,7 @@ def update_dask(client, book: Book, store: Path, day: date, *, chunks: int | Non
         tuple(groups[i::chunks]) for i in range(chunks) if groups[i::chunks]]
     t0 = time.perf_counter()
     futures = [client.submit(_worker_task, book, str(store), part, day.isoformat(), pure=False) for part in parts]
-    results = client.gather(futures)
+    results = fallback_logging.gather(client.gather(futures))
     wall = (time.perf_counter() - t0) * 1e3
     driver_peak = peak_rss_mb()
     sim_agg = cluster_aggregate_rss_mb(client)
@@ -144,6 +146,7 @@ def update_dask(client, book: Book, store: Path, day: date, *, chunks: int | Non
             "worker_peaks_sum_mb": sum(worker_peaks.values()), "simultaneous_aggregate_rss_mb": sim_agg}
 
 
+@fallback_logging.worker
 def _block_task(book: Book, store: str, days: list[str], block_days: int | None = None) -> dict:
     eng, runner, open_ms = open_engine(book, Path(store))
     calls, logged, scanned = dict(eng.watch.calls), len(eng.catalog.read_log), _scan_opens(eng)
@@ -208,14 +211,14 @@ def backfill(book: Book, store: Path, days: Sequence[date], *, client=None, shar
         blocks = [names[i:i + shard_days] for i in range(0, len(names), shard_days)]
     t0 = time.perf_counter()
     if client is None:
-        results = [_block_task(book, str(store), b, block_days) for b in blocks]
+        results = fallback_logging.gather(_block_task(book, str(store), b, block_days) for b in blocks)
         wall = (time.perf_counter() - t0) * 1e3
         driver_peak = peak_rss_mb()
         worker_peak = driver_peak
         sim_agg = current_rss_mb()
     else:
-        results = (client.gather([client.submit(_block_task, book, str(store), b, block_days, pure=False)
-                                  for b in blocks]) if blocks else [])
+        futures = [client.submit(_block_task, book, str(store), b, block_days, pure=False) for b in blocks]
+        results = fallback_logging.gather(client.gather(futures)) if blocks else []
         wall = (time.perf_counter() - t0) * 1e3
         driver_peak = peak_rss_mb()
         worker_peaks: dict[int, float] = {}

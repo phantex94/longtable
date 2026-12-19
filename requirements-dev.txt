@@ -9,3 +9,4 @@ threadpoolctl>=3.2
 pytest>=8
 psutil>=5.9
 pyyaml>=6.0
+loguru>=0.7,<0.9

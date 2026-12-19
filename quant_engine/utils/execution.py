@@ -12,6 +12,7 @@ from ..records import Status
 from ..runtime import partition_blocks
 from .config import READ_MODES
 from .environment import cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
+from . import fallback_logging
 
 T = TypeVar("T")
 
@@ -57,6 +58,7 @@ def release_engine(eng: Engine) -> None:
     eng.planner.committed = None
 
 
+@fallback_logging.operation()
 def run_groups(eng: Engine, groups, day: date, *, read_mode: str = "shared_day", release: bool = True) -> dict:
     """Run the given groups at one use_day with atomic commit_batch; statuses and exclusive stage ms."""
     if read_mode not in READ_MODES:
@@ -176,6 +178,7 @@ def _run_chunk_span(
     }
 
 
+@fallback_logging.worker
 def _dask_chunk_task(
     engine_factory: Callable,
     groups: tuple[str, ...],
@@ -246,7 +249,7 @@ def run_groups_dask(
                       preload_blocks, pure=False)
         for part in parts
     ]
-    results = client.gather(futures)
+    results = fallback_logging.gather(client.gather(futures))
     wall_ms = (time.perf_counter() - t0) * 1e3
     driver_peak = peak_rss_mb()
     agg_rss = cluster_aggregate_rss_mb(client)

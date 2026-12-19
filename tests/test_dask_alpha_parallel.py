@@ -1,6 +1,7 @@
 """Unit and parity tests for partition_groups and run_groups_dask (M3.5 alpha-parallel)."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -12,8 +13,11 @@ from quant_engine.access.family import FamilyRegistry
 from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore
 from quant_engine.eval.access.workload import compare_stores_numeric
 from quant_engine.eval.access.workload_alphas import make_heavy_single_alphas
-from quant_engine.eval.access.workload_fixture import FixtureSpec, build_workload_fixture
+from quant_engine.eval.access.workload_fixture import D1_OHLCV, FixtureSpec, build_workload_fixture
+from quant_engine.utils.environment import blas_env
 from quant_engine.utils.execution import partition_groups, run_groups, run_groups_dask
+
+from .fixtures import mark_missing, sessions
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,35 @@ def test_partition_groups_invariants():
     for bad in (0, -2, True, False, 1.5):
         with pytest.raises(ValueError, match="chunks"):
             partition_groups(groups, bad)  # type: ignore[arg-type]
+
+
+def test_dask_fallback_concurrent_writers_and_reuse(tmp_path, capfd):
+    from dask.distributed import Client, LocalCluster
+
+    fixture, store = tmp_path / "fault", tmp_path / "outputs"
+    spec = FixtureSpec(tickers=80, days=8, backdays=6, events_per_day_min=10, events_per_day_max=20)
+    build_workload_fixture(fixture, spec)
+    days = sessions(fixture)[spec.backdays + 1:spec.backdays + 1 + spec.days]
+    mark_missing(fixture, D1_OHLCV, days[-3])
+    factory = _ChunkEngineFactory(str(fixture), str(store), spec.backdays, 4)
+    groups = tuple(a.meta.name for a in make_heavy_single_alphas(4, spec.backdays, prefix=factory.prefix))
+    with LocalCluster(n_workers=2, threads_per_worker=1, processes=True, env=blas_env(1),
+                      dashboard_address=None) as cluster, Client(cluster) as client:
+        result = run_groups_dask(client, factory, groups, days[-3:], chunks=2)
+        assert result["tasks"] == 2
+        assert result["status_counts"]["FALLBACK"] == 8
+        assert capfd.readouterr().err.count("WARNING | FALLBACK ") == 8
+        data = (store / "fallback.jsonl").read_bytes()
+        events = [json.loads(line) for line in data.splitlines()]
+        assert len(events) == 8
+        assert {(e["output_group"], e["requested_di"], e["snapshot"]) for e in events} == {
+            (g, d.isoformat(), fixture.name) for g in groups for d in days[-2:]}
+        replay = run_groups_dask(client, factory, groups, days[-3:], chunks=2)
+        assert replay["statuses"] == result["statuses"]
+        assert (store / "fallback.jsonl").read_bytes() == data
+        stderr = capfd.readouterr().err
+        assert "WARNING | FALLBACK" not in stderr
+        assert stderr.count("FALLBACK reuse") == 1 and "FALLBACK reuse count=8" in stderr
 
 
 def test_run_groups_dask_parity_1d_and_multiday(tmp_path):

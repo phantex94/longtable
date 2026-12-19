@@ -13,6 +13,7 @@ import polars as pl
 
 from ..api import Catalog, Engine, OutputStore, Refusal, Reason, Receipt, Status
 from ..runtime import partition_blocks
+from ..utils import fallback_logging
 from ..utils.execution import _retire_access, contiguous_ranges, release_engine, run_groups
 from .training import TrainingLifecycle
 
@@ -127,6 +128,7 @@ def _exec_infer_blocks(lab: TrainingLifecycle, eng: Engine, blocks: Sequence[Seq
             eng.release_block()
 
 
+@fallback_logging.operation()
 def run_l1(lab: TrainingLifecycle, days, *, block_days: int | None = None, _catalog_lines=None,
            _catalog_integrity=None) -> dict:
     eng = lab.engine(_catalog_lines=_catalog_lines, _catalog_integrity=_catalog_integrity)
@@ -134,6 +136,7 @@ def run_l1(lab: TrainingLifecycle, days, *, block_days: int | None = None, _cata
     return io_counts(eng)
 
 
+@fallback_logging.operation()
 def prepare(lab: TrainingLifecycle, jobs, *, _catalog_lines=None, _catalog_integrity=None) -> dict:
     eng = lab.engine(_catalog_lines=_catalog_lines, _catalog_integrity=_catalog_integrity)
     try:
@@ -145,6 +148,7 @@ def prepare(lab: TrainingLifecycle, jobs, *, _catalog_lines=None, _catalog_integ
         release_engine(eng)
 
 
+@fallback_logging.operation()
 def run_fits(lab: TrainingLifecycle, days, *, _catalog_lines=None, _catalog_integrity=None, _eng: Engine | None = None) -> dict:
     eng = _eng if _eng is not None else lab.engine(_catalog_lines=_catalog_lines, _catalog_integrity=_catalog_integrity)
     for d in days:
@@ -153,6 +157,7 @@ def run_fits(lab: TrainingLifecycle, days, *, _catalog_lines=None, _catalog_inte
     return {**io_counts(eng), "cache_hits": getattr(eng, "cache_hits", 0)}
 
 
+@fallback_logging.operation()
 def run_infer(lab: TrainingLifecycle, days, *, block_days: int | None = None, _catalog_lines=None,
               _catalog_integrity=None) -> dict:
     eng = lab.engine(_catalog_lines=_catalog_lines, _catalog_integrity=_catalog_integrity)
@@ -160,6 +165,7 @@ def run_infer(lab: TrainingLifecycle, days, *, block_days: int | None = None, _c
     return {"book_reads": list(eng.book.reads), "raw_reads": list(eng.catalog.read_log), **io_counts(eng)}
 
 
+@fallback_logging.operation()
 def run_full(lab: TrainingLifecycle, days=None, *, block_days: int | None = None) -> dict:
     days = tuple(days or lab.use_days)
     cat = Catalog(lab.fixture, lab.registry, snapshot=lab.snapshot)
@@ -168,6 +174,7 @@ def run_full(lab: TrainingLifecycle, days=None, *, block_days: int | None = None
             "infer": run_infer(lab, days, block_days=block_days, **kw)}
 
 
+@fallback_logging.operation()
 def run_incremental(lab: TrainingLifecycle, days=None) -> None:
     """Day by day: L1, fit decision, L2/L3 for the same use_day (one commit_batch on non-fit days)."""
     eng = lab.engine()
@@ -205,6 +212,7 @@ def run_incremental(lab: TrainingLifecycle, days=None) -> None:
                 eng.release_day(d)
 
 
+@fallback_logging.operation()
 def run_upper(eng: Engine, d: date) -> dict:
     """L2 / L3 groups of one use_day after its L1 lane ran (no second day scan); receipts of every group."""
     out: dict[str, Receipt] = {}
@@ -247,6 +255,7 @@ def _run_worker_blocks(lab: TrainingLifecycle, lane: str, block_list: list[tuple
         release_engine(eng)
 
 
+@fallback_logging.worker
 def _task(lane: str, factory, arg):
     """Dask process/sync task: rebuild the lab from its picklable spec inside the worker, then run one lane."""
     lab = factory()
@@ -255,6 +264,7 @@ def _task(lane: str, factory, arg):
     return _run_worker_blocks(lab, lane, arg)
 
 
+@fallback_logging.worker
 def _thread_task(lane: str, lab: TrainingLifecycle, catalog_lines, catalog_integrity, arg, resolved_fits=None):
     """Dask thread task: share immutable registry/calendar/catalog lines, keep per-worker Engine and stores."""
     worker_lab = copy(lab)
@@ -270,6 +280,7 @@ def _thread_task(lane: str, lab: TrainingLifecycle, catalog_lines, catalog_integ
                               _catalog_integrity=catalog_integrity, _resolved_fits=resolved_fits)
 
 
+@fallback_logging.operation()
 def run_backfill(lab: TrainingLifecycle, days=None, *, workers: int = 4, topology: str = "contiguous",
                  shard_days: int = 3, seed: int = 0, scheduler: str = "threads",
                  block_days: int | None = None) -> dict:
@@ -302,6 +313,9 @@ def run_backfill(lab: TrainingLifecycle, days=None, *, workers: int = 4, topolog
     cat_int = cat._integrity if cat is not None else None
     lane_ms, t0 = {}, time.perf_counter()
 
+    def compute(tasks):
+        return fallback_logging.gather(dask.compute(*tasks, **opts))
+
     def lap(name):
         nonlocal t0
         now = time.perf_counter()
@@ -309,9 +323,9 @@ def run_backfill(lab: TrainingLifecycle, days=None, *, workers: int = 4, topolog
         t0 = now
 
     if use_threads:
-        dask.compute(*[dask.delayed(_thread_task)("l1", lab, cat_lines, cat_int, wb) for wb in worker_blocks], **opts)
+        compute([dask.delayed(_thread_task)("l1", lab, cat_lines, cat_int, wb) for wb in worker_blocks])
     else:
-        dask.compute(*[dask.delayed(_task)("l1", spec, wb) for wb in worker_blocks], **opts)
+        compute([dask.delayed(_task)("l1", spec, wb) for wb in worker_blocks])
     lap("l1")
     fit_eng = lab.engine(_catalog_lines=cat_lines, _catalog_integrity=cat_int)
     try:
@@ -328,12 +342,12 @@ def run_backfill(lab: TrainingLifecycle, days=None, *, workers: int = 4, topolog
             chunks = [shuffled[i::workers] for i in range(workers)]
         lap("plan")
         if use_threads:
-            prep_res = dask.compute(*[dask.delayed(_thread_task)("prepare", lab, cat_lines, cat_int, c)
-                                      for c in chunks if c], **opts)
+            prep_res = compute([dask.delayed(_thread_task)("prepare", lab, cat_lines, cat_int, c)
+                                for c in chunks if c])
             for _, contribs in prep_res:
                 lab._contributions.update(contribs)
         else:
-            dask.compute(*[dask.delayed(_task)("prepare", spec, c) for c in chunks if c], **opts)
+            compute([dask.delayed(_task)("prepare", spec, c) for c in chunks if c])
         lap("prepare")
         run_fits(lab, days, _eng=fit_eng)
         lap("fit")
@@ -358,10 +372,10 @@ def run_backfill(lab: TrainingLifecycle, days=None, *, workers: int = 4, topolog
     finally:
         release_engine(fit_eng)
     if use_threads:
-        dask.compute(*[dask.delayed(_thread_task)("infer", lab, cat_lines, cat_int, wb, resolved_fits)
-                       for wb in worker_blocks], **opts)
+        compute([dask.delayed(_thread_task)("infer", lab, cat_lines, cat_int, wb, resolved_fits)
+                 for wb in worker_blocks])
     else:
-        dask.compute(*[dask.delayed(_task)("infer", spec, wb) for wb in worker_blocks], **opts)
+        compute([dask.delayed(_task)("infer", spec, wb) for wb in worker_blocks])
     lap("infer")
     return {"topology": topology, "blocks": [[d.isoformat() for d in b] for b in blocks],
             "prepared": len(first), "lane_ms": lane_ms, **opts}

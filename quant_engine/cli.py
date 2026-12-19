@@ -15,6 +15,7 @@ from pathlib import Path
 from .config import ConfigError, read_yaml
 from .owned import NotOwned
 from .registry import COMMANDS as REGISTRY
+from .utils import fallback_logging
 
 COMMANDS = {name: spec.help for name, spec in REGISTRY.items()}
 ACTIONS = {name: spec.actions for name, spec in REGISTRY.items() if spec.actions}
@@ -65,6 +66,7 @@ def configure(args) -> tuple[object, Path | None]:
     return REGISTRY[args.command].configure(args)
 
 
+@fallback_logging.operation()
 def execute(args, cfg) -> dict:
     return REGISTRY[args.command].execute(args, cfg)
 
