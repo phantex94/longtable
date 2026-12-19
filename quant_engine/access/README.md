@@ -108,10 +108,27 @@ predicate pushdown into the raw ring before stepping day-by-day (`available_time
 runner `run_use_day` calls `Engine.prepare_day` before running the groups of the DI; a partition
 refused there (duplicate key, corrupt content) is skipped, so only the groups reading it are quarantined.
 
+### Rolling daily reads
+
+Shared-day execution keeps one `RollingDailyPanel` per full-snapshot source and ordered field tuple
+for multi-session reads. It checks the overlapping snapshot IDs and cutoff-specific layout tokens
+before reusing rows. An uninterrupted forward step gathers one new row. A backward jump, changed
+history or different window length starts a new window. `Catalog.refresh()` invalidates cached data.
+Independent contexts and sparse as-of reads retain their existing paths.
+
+The panel holds two windows of rows and grows in 256-column chunks using only the current PIT axis.
+Prefix matches return read-only slices. Other axes select columns in the requested order. Compaction
+copies the live window to fresh storage so retained views stay valid. Both allocation and replacement
+require free space in the raw budget. Insufficient space selects the ordinary daily gather.
+`DataAccess.snapshot_stats()` exposes current `panel_bytes`, cumulative `panel_rows` gathered and
+`panel_bypasses` due to budget. The full-window fill and arbitrary column selection still scale with
+the number of output cells.
+
 ## Commands (tool index)
 
 | Command | What it does |
 |---|---|
+| `python -m pytest -q tests/access/test_rolling_panel.py` | Rolling daily reads, PIT, masks, memory and tiny workload parity against independent execution |
 | `python -m quant_engine.acceptance --case access --profile tiny [--no-timings] [--base-rev <rev>]` | A-test suite (TC03 A01..A13 + §5) → `results/access/` correctness, evidence, run manifest; A10 / A12 / A13 rows are judged from their evidence files (run modes, before/after parity, grid), never from pytest status alone; with timings the grid reruns, with `--base-rev` the parity reruns |
 | `python -m quant_engine access grid -c configs/access/grid.yaml` (= `python -m quant_engine.eval.access.bench --config configs/access/grid.yaml`) | A13 scale grid (routes independent / shared map / shared block / shared ring) → `results/access/scale_grid.csv` |
 | `python -m quant_engine.eval.access.parity --base-rev <rev> --work <scratch>` | Barra + Ridge cases with the code of `<rev>` and of this tree, both run fresh every time; every receipt and frame compared → `results/access/case_parity.json` (records both revisions and any uncommitted code); `passed` needs exact keys / masks and bitwise values or `--atol` (default 0) |

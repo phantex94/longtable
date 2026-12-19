@@ -231,16 +231,16 @@ def align(*series: AlignedSeries, coverage: str = "intersection", fill_value=Non
     _same_frame(series)
     if coverage not in COVERAGES:
         raise Refusal(Reason.INVALID_INPUT, {"coverage": coverage, "allowed": list(COVERAGES)})
-    keys = np.stack([s.key_coverage for s in series])
-    if coverage == "intersection":
-        domain = keys.all(axis=0)
-    elif coverage == "union":
-        domain = keys.any(axis=0)
+    if coverage in ("intersection", "union"):
+        domain = series[0].key_coverage.copy()
+        combine = np.logical_and if coverage == "intersection" else np.logical_or
+        for s in series[1:]:
+            combine(domain, s.key_coverage, out=domain)
     elif coverage in ("left", "right"):
         if len(series) > 2 and base is None:
             raise Refusal(Reason.INVALID_INPUT, {"coverage": coverage, "rule": "N > 2 inputs need an explicit base"})
         k = base if base is not None else (0 if coverage == "left" else len(series) - 1)
-        domain = keys[k].copy()
+        domain = series[k].key_coverage.copy()
     else:
         if anchor_mask is None:
             raise Refusal(Reason.INVALID_INPUT, {"coverage": "anchor", "rule": "the alpha declares no anchor"})
@@ -250,20 +250,33 @@ def align(*series: AlignedSeries, coverage: str = "intersection", fill_value=Non
     specs = list(fill_values) if fill_values is not None else [fill_value] * len(series)
     if len(specs) != len(series):
         raise Refusal(Reason.INVALID_INPUT, {"fill_values": len(specs), "series": len(series)})
+    outside = np.nonzero(~domain)
     out = []
     for s, spec in zip(series, specs):
         per_field, label = _fill_for(spec, s.fields)
-        base, carried = s.base, s.base_filled
-        values = np.where(domain[..., None], base, np.nan)       # from the observation, never a former fill
-        filled = domain[..., None] & carried & np.isfinite(values)   # results computed from fills stay fills
-        for j, v in enumerate(per_field):
-            if v is None:
-                continue
-            target = domain & np.isnan(values[..., j])         # only cells with no value at all are filled
-            values[..., j][target] = v
-            filled[..., j] |= target
-        out.append(replace(s, values=values, filled=filled, domain=domain.copy(), fill=label, raw=base,
-                           raw_filled=carried, sample_policy=sample or s.sample_policy))
+        raw = s.base
+        shared_read = s.raw is s.values and s.raw_filled is None and not raw.flags.writeable
+        if shared_read and spec == 0:
+            filled = ~s.observed_valid
+            values = np.where(filled, float(spec), raw)
+        elif shared_read and coverage == "union" and spec is None:
+            values, filled = raw, s.filled
+        else:
+            values = raw.copy(order="C")
+            filled = np.zeros(values.shape, dtype=bool)
+            if s.raw_filled is not None:
+                np.isfinite(values, out=filled)
+                filled &= s.raw_filled
+            for j, v in enumerate(per_field):
+                if v is not None:
+                    target = np.isnan(values[..., j])
+                    values[..., j][target] = v
+                    filled[..., j] |= target
+        if outside[0].size and values is not raw:
+            values[outside] = np.nan
+            filled[outside] = False
+        out.append(replace(s, values=values, filled=filled, domain=domain.copy(), fill=label, raw=raw,
+                           sample_policy=sample or s.sample_policy))
     if sample is not None and sample not in SAMPLE_POLICIES:
         raise Refusal(Reason.INVALID_INPUT, {"sample_policy": sample, "allowed": list(SAMPLE_POLICIES)})
     return tuple(out)
