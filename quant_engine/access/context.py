@@ -15,10 +15,11 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import polars as pl
 
-from ..records import MULTI_VALUE, SPARSE_EVENT, DayPlan, PartitionRef, Reason, Refusal, SourceNeed
+from ..records import FULL_SNAPSHOT, MULTI_VALUE, SPARSE_EVENT, DayPlan, PartitionRef, Reason, Refusal, SourceNeed
 from ..segmented import SEGMENT_POS, is_segmented
 from ..temporal import known_ns as _known_ns, to_ns
 from .family import DataFamily, FamilyRegistry
+from .panel import RollingDailyPanel
 from .ring import Ring, nbytes_of
 from .scan import ScanStats, block_file_stats, read_projected, scan_block_parquet
 from .series import AlignedSeries, Axis, align
@@ -76,6 +77,8 @@ class AccessStats:
     axis_hits: int = 0
     day_read_hits: int = 0
     day_align_hits: int = 0
+    panel_rows: int = 0
+    panel_bypasses: int = 0
     preload_skipped: int = 0
     ms: dict = field(default_factory=lambda: {"scan": 0.0, "layout": 0.0, "map": 0.0, "gather": 0.0,
                                                "align": 0.0, "context": 0.0})
@@ -113,6 +116,9 @@ class DataAccess:
         self.symbols = symbols if symbols is not None else (SymbolMaster.load(master) if master.is_file() else None)
         self.cache = cache
         self.raw = Ring("raw", int(raw_budget_mb * MB) if cache else 0)
+        self._raw_budget = self.raw.budget_bytes
+        self._panels: dict[tuple, RollingDailyPanel] = {}
+        self._manifest_version = catalog.manifest_version
         self.layouts = Ring("layout", int(layout_budget_mb * MB) if cache else 0)
         self.maps = Ring("map", int(map_budget_mb * MB) if cache else 0)
         self.blocks = Ring("block", int(block_budget_mb * MB) if cache else 0)   # optional hot aligned fields
@@ -139,6 +145,21 @@ class DataAccess:
         self._day_series.clear()
         self._day_series_meta.clear()
         self._day_align.clear()
+
+    def _check_manifest(self) -> None:
+        """A catalog refresh can replace a partition even under the same snapshot name."""
+        if self._manifest_version == self.catalog.manifest_version:
+            return
+        self._manifest_version = self.catalog.manifest_version
+        self._reset_day_cache(None)
+        self._day_axis.clear()
+        self._day_axis_layouts.clear()
+        self._panels.clear()
+        self.raw.budget_bytes = self._raw_budget
+        for ring in (self.raw, self.layouts, self.maps, self.blocks):
+            ring.clear()
+        self._col_dtypes.clear()
+        self._asof_index.clear()
 
     def _projected(self, *args, **kwargs) -> pl.DataFrame:
         """Physical projected read, timed as the engine's `read` stage (when the catalog carries a ledger)."""
@@ -577,6 +598,7 @@ class DataAccess:
     def share_day_axis(self, di: date, plans: list[DayPlan], anchors: list[np.ndarray] = (),
                        metas: list | None = None) -> Axis:
         """Global request of one DI: one fused scan over all FRESH plans and one axis shared by their contexts."""
+        self._check_manifest()
         pairs = [(p, m) for p, m in zip(plans, metas or [None] * len(plans))
                  if p.status.value == "FRESH" and p.level == "L1"]
         cutoffs = {p.cutoff for p, _ in pairs}
@@ -608,6 +630,7 @@ class DataAccess:
     def context(self, plan: DayPlan, alpha=None, parents: Mapping[str, pl.DataFrame] | None = None, *,
                 purposes: Mapping[str, str] | None = None, meta=None) -> AlphaContext:
         """Context of one FRESH plan: L1 reads its planned partitions, L2/L3 the same-use_day parent frames."""
+        self._check_manifest()
         t0 = time.perf_counter()
         meta = meta if meta is not None else (alpha.operator.context if alpha is not None else None)
         declared: dict[str, list[str]] = {}
@@ -630,6 +653,8 @@ class DataAccess:
                 "rows_decoded": self.scan.rows_decoded, "raw_hits": self.raw.stats.hits,
                 "raw_misses": self.raw.stats.misses, "raw_evictions": self.raw.stats.evictions,
                 "raw_rebuilds": self.raw.stats.rebuilds, "raw_peak_mb": self.raw.stats.peak_bytes / MB,
+                "panel_bytes": self._raw_budget - self.raw.budget_bytes,
+                "panel_rows": self.stats.panel_rows, "panel_bypasses": self.stats.panel_bypasses,
                 "layout_builds": self.stats.layouts, "layout_evictions": self.layouts.stats.evictions,
                 "layout_peak_mb": self.layouts.stats.peak_bytes / MB,
                 "layout_budget_mb": self.layouts.budget_bytes / MB,
@@ -720,7 +745,8 @@ class AlphaContext:
                     self.access.stats.ms["gather"] += (time.perf_counter() - t0) * 1e3
                     return view
             out = (self._read_sparse(inp, fields, lookback) if is_sparse else
-                   self._read_daily(inp, fields, lookback)).mark_readonly()
+                   self._read_daily(inp, fields, lookback, req_sig))
+            out.mark_readonly()
             if cached is None or lookback > cached[0]:
                 self.access._day_series[base_key] = (lookback, req_sig, out)
             self.access._day_series_meta[id(out)] = (out, (base_key, lookback, req_sig, out.sample_policy))
@@ -767,12 +793,11 @@ class AlphaContext:
         cal = self.access.calendar
         return tuple(cal.prev_td(self.data_day, k) for k in range(lookback - 1, -1, -1))
 
-    def _read_daily(self, inp: FamilyInput, fields: tuple[str, ...], lookback: int) -> AlignedSeries:
+    def _gather_daily(self, inp: FamilyInput, fields: tuple[str, ...], lookback: int):
         fam, refs = inp.family, inp.need.chosen[-lookback:]
         w, n, c = lookback, self.axis.size, len(fields)
         values = np.full((w, n, c), np.nan)
         cover = np.zeros((w, n), dtype=bool)
-        dtypes = set()
         can_batch_ensure = self.access.cache and self.access.raw.budget_bytes > 0
         for k, ref in enumerate(refs):
             lay = self._layouts[ref.snapshot_id]
@@ -788,7 +813,6 @@ class AlphaContext:
                 if blk is not None and dtype is not None:
                     self.access.blocks.stats.hits += 1
                     values[k][:, j] = blk
-                    dtypes.add(dtype)
                 else:
                     missing_fields.append((j, f))
             if missing_fields:
@@ -797,10 +821,38 @@ class AlphaContext:
                 for j, f in missing_fields:
                     col = self.access.column(fam, ref, f, inp.purpose)
                     values[k][:, j] = self.access.block(self.axis, fam, ref, lay, f, col, gmap)
-                    dtypes.add(col.dtype)
-        valid = cover[..., None] & np.isfinite(values)
+        return values, cover, np.isfinite(values)
+
+    def _read_daily(self, inp: FamilyInput, fields: tuple[str, ...], lookback: int,
+                    signature: tuple = ()) -> AlignedSeries:
+        fam, refs = inp.family, inp.need.chosen[-lookback:]
+        access = self.access
+        arrays = None
+        if signature and lookback > 1 and fields and fam.grain == FULL_SNAPSHOT:
+            key = (fam.name, fields)
+            panel = access._panels.get(key)
+            previous = panel.nbytes if panel else 0
+            if panel is None or panel.window != lookback:
+                panel = RollingDailyPanel(lookback, len(fields))
+
+            def gather(count):
+                result = self._gather_daily(inp, fields, count)
+                access.stats.panel_rows += count
+                return result
+
+            arrays = panel.read(self.axis.ids, signature, access.raw, gather)
+            if arrays is None:
+                access.stats.panel_bypasses += 1
+            else:
+                access.raw.budget_bytes += previous - panel.nbytes
+                access._panels[key] = panel
+        if arrays is None:
+            arrays = self._gather_daily(inp, fields, lookback)
+        values, cover, valid = arrays
+        dtypes = {access._col_dtypes[r.snapshot_id, f] for r in refs for f in fields}
+        filled = np.broadcast_to(False, valid.shape) if signature else np.zeros_like(valid)
         return AlignedSeries(f"{fam.name}.{','.join(fields)}", fields, self.axis, self._decision_days(lookback),
-                             values, cover, valid, np.zeros_like(valid), cover.copy(), ",".join(sorted(dtypes)),
+                             values, cover, valid, filled, cover if signature else cover.copy(), ",".join(sorted(dtypes)),
                              tuple(r.snapshot_id for r in refs), "daily_exact",
                              sample_policy=getattr(self.meta, "sample_policy", "observed"),
                              file_days=tuple(r.file_day for r in refs))
@@ -919,6 +971,9 @@ class AlphaContext:
                         self.access.stats.ms["align"] += (time.perf_counter() - t0) * 1e3
                         return hit if len(hit) > 1 else hit[0]
         mask = self.anchor_mask(series[0].dates) if coverage == "anchor" else None
+        if align_key is not None:
+            # Shared reads already contain NaN for every unobserved cell.
+            series = tuple(replace(s, raw=s.values) if s.raw is None else s for s in series)
         out = align(*series, coverage=coverage, fill_value=fill_value, fill_values=fill_values, base=base,
                     anchor_mask=mask, sample=sample)
         if align_key is not None:

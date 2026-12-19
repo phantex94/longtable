@@ -111,6 +111,12 @@ class Ring:
         """Held byte size of `key`, or 0 if absent."""
         return self._sizes.get(key, 0)
 
+    def clear(self) -> None:
+        """Drop cached snapshots without resetting cumulative counters."""
+        self._items.clear()
+        self._sizes.clear()
+        self.stats.held_bytes = 0
+
     def __contains__(self, key: tuple) -> bool:
         return key in self._items
 
