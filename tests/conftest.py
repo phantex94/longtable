@@ -50,3 +50,17 @@ def pytest_sessionfinish(session, exitstatus):
     path = os.environ.get("QE_ACCEPTANCE_OUT")
     if path:
         Path(path).write_text(json.dumps(OUTCOMES, indent=2))
+
+
+@pytest.fixture(scope="session")
+def dask_client():
+    """Two process workers for explicit-client tests, isolated from the default scheduler."""
+    from distributed import Client, LocalCluster
+
+    from quant_engine.utils.environment import blas_env
+
+    with LocalCluster(n_workers=2, threads_per_worker=1, processes=True, env=blas_env(1),
+                      dashboard_address=":0", silence_logs=40) as cluster:
+        with Client(cluster, set_as_default=False) as client:
+            client.wait_for_workers(2)
+            yield client

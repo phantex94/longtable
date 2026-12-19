@@ -1,5 +1,4 @@
-"""Daily rolling panels against independent M2 reads and committed workload outputs."""
-from pathlib import Path
+"""Daily rolling panels against independent reads and committed outputs."""
 
 import numpy as np
 import polars as pl
@@ -9,9 +8,9 @@ from mock.generate import trading_calendar
 from mock.tc03 import Writer, stamp
 from quant_engine.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, ReadDecl
 from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, resolve_day
-from quant_engine.eval.access.workload import compare_stores_numeric, load_config
+from quant_engine.eval.access.workload import compare_stores_numeric
 from quant_engine.eval.access.workload_alphas import make_multi_alpha
-from quant_engine.eval.access.workload_fixture import D4_EVENTS, build_workload_fixture
+from quant_engine.eval.access.workload_fixture import D4_EVENTS, FixtureSpec, build_workload_fixture
 from quant_engine.utils.execution import run_groups
 
 SOURCE = "daily/prices"
@@ -144,8 +143,8 @@ def test_tight_budget_bypasses_panel(tmp_path):
     assert tight.raw.stats.evictions == 0
 
 
-def test_workload_tiny_matches_independent_execution(tmp_path):
-    spec = load_config(Path(__file__).parents[2] / "configs/access/workload_tiny.yaml").fixture
+def test_panel_budget_event_exclusion_and_bitwise_outputs(tmp_path):
+    spec = FixtureSpec(tickers=80, days=5, backdays=6, events_per_day_min=10, events_per_day_max=20)
     root = tmp_path / "fixture"
     build_workload_fixture(root, spec)
     reg = FamilyRegistry.load(root / "families")

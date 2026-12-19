@@ -1,4 +1,4 @@
-"""M3 contiguous date-range backfill: helper, book/lifecycle defaults, halo, parity and RSS hygiene."""
+"""Contiguous date-range backfill: helper, book/lifecycle defaults, halo, parity and RSS hygiene."""
 from __future__ import annotations
 
 import gc
@@ -13,17 +13,20 @@ import yaml
 
 from quant_engine import cli
 from quant_engine.access.alpha import Alpha, AlphaMeta, ReadDecl
-from quant_engine.api import Engine, OutputStore
-from quant_engine.book import Book, backfill as book_backfill
-from quant_engine.config import ConfigError, load as load_qe_config
+from quant_engine.api import Engine
+from quant_engine.book import Book
+from quant_engine.book import backfill as book_backfill
+from quant_engine.config import ConfigError
+from quant_engine.config import load as load_qe_config
 from quant_engine.eval.access.workload import compare_stores_numeric
 from quant_engine.eval.barra.pipeline import compare_stores
-from quant_engine.models.ridge import (RidgeLab, load_config as load_ridge_config, run_backfill, run_full,
-                                       run_incremental, run_sharded)
-from quant_engine.scale import ScaleFixture, build as build_scale
+from quant_engine.models.ridge import RidgeLab, run_backfill, run_full, run_sharded
+from quant_engine.models.ridge import load_config as load_ridge_config
+from quant_engine.scale import ScaleFixture
+from quant_engine.scale import build as build_scale
 from quant_engine.utils.execution import contiguous_ranges, release_engine
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 # ------------------------------------------------------------------ contiguous_ranges
@@ -55,7 +58,7 @@ def test_contiguous_ranges_edge_cases():
 # ------------------------------------------------------------------ book.backfill
 @pytest.fixture(scope="module")
 def scale_12d(tmp_path_factory) -> ScaleFixture:
-    root = tmp_path_factory.mktemp("scale_m3") / "tiny-2x2-12d"
+    root = tmp_path_factory.mktemp("scale") / "tiny-2x2-12d"
     fx = ScaleFixture(root, "tiny", 12, 2, 2)
     build_scale(fx)
     return fx
@@ -137,23 +140,15 @@ def test_book_backfill_rolling_lookback_fewer_opens_and_exact_parity(scale_12d, 
     assert num["parity_ok"] and num["max_abs_diff"] == 0.0 and num["min_rank_ic"] == pytest.approx(1.0)
 
 
-def test_book_backfill_dask_detects_workers_and_matches_single_process(scale_12d, tmp_path):
-    from distributed import Client, LocalCluster
-
+@pytest.mark.slow
+def test_book_backfill_dask_detects_workers_and_matches_single_process(scale_12d, tmp_path, dask_client):
     book = Book(scale_12d)
     days = book.use_days()[:6]
     st_single = tmp_path / "single"
     st_dask = tmp_path / "dask"
     book_backfill(book, st_single, days)
 
-    cluster = LocalCluster(n_workers=2, threads_per_worker=1, processes=True, dashboard_address=None, silence_logs=40)
-    client = Client(cluster)
-    try:
-        client.wait_for_workers(2)
-        res = book_backfill(book, st_dask, days, client=client, block_days=2)
-    finally:
-        client.close()
-        cluster.close()
+    res = book_backfill(book, st_dask, days, client=dask_client, block_days=2)
 
     assert res["topology"] == "contiguous" and res["blocks"] == 2
     par = compare_stores(st_dask, st_single)
@@ -161,18 +156,17 @@ def test_book_backfill_dask_detects_workers_and_matches_single_process(scale_12d
 
 
 # ------------------------------------------------------------------ lifecycle.execution
+@pytest.mark.slow
 def test_lifecycle_contiguous_backfill_parity_and_shuffled_preserved(mock_root, tmp_path, monkeypatch):
-    """Contiguous run_backfill matches run_full/run_incremental/run_sharded bitwise while keeping run_sharded shuffled."""
+    """Contiguous backfill matches the full run bitwise and leaves shuffled scheduling available."""
     cfg = load_ridge_config(ROOT / "configs/ridge/tiny.yaml")
     src = mock_root("ridge", "timing")
     full_lab = RidgeLab(src, tmp_path / "full", cfg.profile, cfg.series)
-    inc_lab = RidgeLab(src, tmp_path / "inc", cfg.profile, cfg.series)
     bf_threads = RidgeLab(src, tmp_path / "bf_threads", cfg.profile, cfg.series)
     bf_procs = RidgeLab(src, tmp_path / "bf_procs", cfg.profile, cfg.series)
     shd_lab = RidgeLab(src, tmp_path / "shd", cfg.profile, cfg.series)
 
     run_full(full_lab)
-    run_incremental(inc_lab)
 
     prep_lens: list[int] = []
     orig_prep = Engine.prepare_block
@@ -194,7 +188,7 @@ def test_lifecycle_contiguous_backfill_parity_and_shuffled_preserved(mock_root, 
     assert len(shd_detail["blocks"]) > 2
     assert [d for b in shd_detail["blocks"] for d in b] != [d.isoformat() for d in full_lab.use_days]
 
-    for other in (inc_lab, bf_threads, bf_procs, shd_lab):
+    for other in (bf_threads, bf_procs, shd_lab):
         par = compare_stores(full_lab.out / "alpha", other.out / "alpha")
         assert par["semantic_exact"] and par["mask_exact"] and par["bitwise_equal"] and par["max_abs_diff"] == 0.0
         rpar = compare_stores(full_lab.out / "ridge", other.out / "ridge")

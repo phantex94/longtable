@@ -8,7 +8,7 @@ import pytest
 from quant_engine.operators.barra import FactorCache, NoCache, Policy, prepare_basis, residualize
 from reference.oracles import basis_wls_residual, raw_wls_residual
 
-from .barra_helpers import BUDGET
+from .helpers import BUDGET
 
 POLICY = Policy()
 

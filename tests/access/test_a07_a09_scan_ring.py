@@ -78,6 +78,7 @@ def _outputs(access, plans, metas):
 
 
 @pytest.mark.acceptance("A08")
+@pytest.mark.slow
 def test_a08_thousand_alphas_share_one_scan(tc03_root, access_evidence):
     S = oracle.sessions(tc03_root)
     di = S[24]

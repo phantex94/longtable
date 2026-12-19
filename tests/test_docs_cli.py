@@ -1,14 +1,10 @@
-"""Docs check: every command shown in the docs and config comments still exists and runs (tiny profile).
-
-Commands of the engine CLI are validated (--dry-run) and the cheap tiny ones executed for real
-(outputs go to the gitignored data/ folder; acceptance, benchmark and barra evaluate, which write
-results/, are validated only). Scripts that do not exist and removed names fail the check.
-"""
+"""Validate documented commands and execute tiny examples in a disposable project."""
 from __future__ import annotations
 
 import importlib.util
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -85,14 +81,18 @@ def test_documented_command_is_valid(where, text, capsys):
         assert (ROOT / argv[0]).is_file(), f"{where}: script {argv[0]} does not exist"
 
 
-def test_documented_tiny_commands_run():
+@pytest.mark.slow
+def test_documented_tiny_commands_run(tmp_path):
     """Execute the cheap tiny engine commands the docs show, in dependency order."""
     shown = {text for _, text in commands() if text.startswith("python -m quant_engine ") and "tiny" in text}
     runs = sorted((shlex.split(t)[3:] for t in shown), key=lambda a: EXECUTE_ORDER.index(_kind(a))
                   if _kind(a) in EXECUTE_ORDER else 99)
+    # Config paths and run records are relative to the installed engine root.
+    for folder in ("quant_engine", "mock", "config", "configs", "alphas", "reference"):
+        shutil.copytree(ROOT / folder, tmp_path / folder, ignore=shutil.ignore_patterns("__pycache__"))
     executed = []
     for argv in runs:
         if _kind(argv) in EXECUTE_ORDER:
-            assert cli.main(argv) == 0, argv
+            subprocess.run([sys.executable, "-m", "quant_engine", *argv], cwd=tmp_path, check=True)
             executed.append(_kind(argv))
     assert {"pipeline", "daily", "barra residualize"} <= set(executed)

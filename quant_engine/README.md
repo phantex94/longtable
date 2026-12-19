@@ -244,7 +244,7 @@ pipeline functions (`configs/barra/*.yaml`) and acceptance in `quant_engine/eval
 ## Acceptance
 `python -m quant_engine acceptance -c configs/acceptance/<profile>.yaml` (same as
 `python -m quant_engine.acceptance --profile <profile>`) runs, as the config lists: the core T items
-(`pytest tests checks` on tiny fixtures → `<results>/core/`), the Access case (A01..A13, LT003-S5 → `<results>/access/`;
+(`pytest tests` on tiny fixtures → `<results>/core/`), the Access case (A01..A13, LT003-S5 → `<results>/access/`;
 A12 reruns the before/after parity against `access_base_rev` and checks its exit code and revisions; A13 rebases its grid
 data/output/scratch beneath `<results>/access/`), the Barra case (→ `<results>/barra/<profile>/`), the Ridge
 case (→ `<results>/ridge/<profile>/`, using the configured Ridge YAML), the combined-chain evidence and the benchmark

@@ -135,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     mark(scratch)
     run_dir = fresh(scratch / "run")
     outcomes_path = run_dir / "outcomes.json"
-    command = [sys.executable, "-m", "pytest", "tests", "checks", "-v", "-p", "no:cacheprovider"]
+    command = [sys.executable, "-m", "pytest", "tests", "-v", "-p", "no:cacheprovider"]
     env = {**os.environ, "QE_EVIDENCE_DIR": str(run_dir), "QE_ACCEPTANCE_OUT": str(outcomes_path)}
     started = datetime.now(timezone.utc)
     done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)

@@ -1,13 +1,11 @@
-"""Regression tests for LTQE-11: O(1) receipts log, crash recovery, commit_batch, bounded rings and block parity."""
+"""Receipt indexing, crash recovery, ring bounds, PIT and block scans."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 import json
 import os
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
-from threading import Barrier
 
 import numpy as np
 import polars as pl
@@ -17,28 +15,26 @@ from mock.generate import trading_calendar
 from mock.tc03 import Writer, stamp
 from quant_engine.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, ReadDecl
 from quant_engine.access.ring import Ring
-from quant_engine.api import (Calendar, Catalog, Dag, Engine, OutputStore, Reason, Receipt, Refusal, Status,
-                              frames_identical, run_use_day)
+from quant_engine.api import (
+    Calendar,
+    Catalog,
+    Dag,
+    Engine,
+    OutputStore,
+    Reason,
+    Refusal,
+    Status,
+    frames_identical,
+    run_use_day,
+)
 from quant_engine.eval.barra.pipeline import compare_stores
 from quant_engine.planner import Planner
-from quant_engine.models.ridge import RidgeLab, load_config, run_full, run_incremental, run_sharded
 from quant_engine.runtime import partition_blocks
 from quant_engine.storage import InjectedCrash
 
-from . import fixtures as fx
-from .toy_ops import COPY, barra_l1, engine, registry
-
-
-def _draft(group: str, day: str, snapshot: str = "snap", kind: str = "alpha", diag: dict | None = None) -> Receipt:
-    return Receipt(output_group=group, use_day=day, requested_di=day, resolved_di=day, origin_data_day=day,
-                   status=Status.FRESH, fallback_depth=0, fallback_reason=None, source_file_days={},
-                   source_snapshots=[], cutoff=f"{day}T08:30:00+08:00", parents=[], operator_version="op@1",
-                   model_ref=None, path=None, row_count=0, commit_seq=0, snapshot=snapshot, release_gate=[],
-                   kind=kind, diagnostics=diag or {"binding": {"pad": "x" * 1024}})
-
-
-def _frame(day: str, val: float) -> pl.DataFrame:
-    return pl.DataFrame({"use_day": [day, day], "instrument_id": [1, 2], "v": [val, val + 1.0]})
+from .. import fixtures as fx
+from ..toy_ops import barra_l1, engine, registry
+from .helpers import _draft, _frame
 
 
 # ---------------------------------------------------------------- O(1) bytes read per commit
@@ -200,90 +196,6 @@ def test_commit_batch_atomicity_conflict_and_restart(tmp_path):
     assert res[0].path != orphans[0].relative_to(root).as_posix()
     assert orphans[0].read_bytes() == orphan_bytes
     assert frames_identical(recovered.read(res[0]), _frame("2020-01-04", 1.0))
-
-
-def _stage_fallback(store, group="signal", snapshot="snap", value=1.0):
-    draft = replace(_draft(group, "2020-01-06", snapshot), status=Status.FALLBACK, fallback_depth=1,
-                    fallback_reason=Reason.MISSING_PARTITION.value, resolved_di="2020-01-03",
-                    origin_data_day="2020-01-02", source_file_days={"carried": ["2020-01-02"]})
-    return store.stage_fast(draft, _frame(draft.use_day, value))
-
-
-def _check_fallback_log(store, expected):
-    events = [json.loads(line) for line in (store.root / "fallback.jsonl").read_text().splitlines()]
-    assert len(events) == len(expected)
-    for event, receipt in zip(events, expected):
-        assert event["trigger"] is None  # No requested-day plan at the direct store API.
-        for field in ("output_group", "requested_di", "snapshot", "commit_seq", "source_file_days"):
-            assert event[field] == getattr(receipt, field)
-
-
-def test_fallback_log_mixed_batch_and_retry(tmp_path, capfd):
-    store = OutputStore(tmp_path / "store")
-    first = store.commit(_stage_fallback(store))
-    assert capfd.readouterr().err.count("WARNING | FALLBACK ") == 1
-    batch = [_stage_fallback(store, snapshot=s) for s in ("snap", "revision", "revision", "snap")]
-    batch.append(store.stage(_draft("healthy", first.use_day), _frame(first.use_day, 2.0)))
-    receipts = store.commit_batch(batch)
-    err = capfd.readouterr().err
-    assert err.count("WARNING | FALLBACK ") == 1 and "snapshot=revision" in err
-    assert err.count("FALLBACK reuse count=1") == 1
-    _check_fallback_log(store, [first, receipts[1]])
-
-    other = OutputStore(tmp_path / "other")
-    independent = other.commit(_stage_fallback(other))
-    _check_fallback_log(other, [independent])
-    assert capfd.readouterr().err.count("WARNING | FALLBACK ") == 1
-    _check_fallback_log(store, [first, receipts[1]])
-
-
-@pytest.mark.parametrize("crash_at", ["after_stage", "after_publish"])
-def test_fallback_log_only_after_successful_commit(tmp_path, capfd, crash_at):
-    store = OutputStore(tmp_path, crash_at=crash_at)
-    with pytest.raises(InjectedCrash):
-        store.commit(_stage_fallback(store))
-    assert not store.receipts() and "FALLBACK" not in capfd.readouterr().err
-    recovered = OutputStore(tmp_path)
-    first = recovered.commit(_stage_fallback(recovered))
-    assert capfd.readouterr().err.count("WARNING | FALLBACK ") == 1
-    with pytest.raises(Refusal, match=Reason.CONTENT_CONFLICT.value):
-        recovered.commit_batch([_stage_fallback(recovered, "new"), _stage_fallback(recovered, value=5.0)])
-    assert "FALLBACK" not in capfd.readouterr().err
-    _check_fallback_log(recovered, [first])
-
-
-def test_fallback_log_concurrent_batches(tmp_path, capfd):
-    ready = Barrier(2)
-
-    def publish(group):
-        store = OutputStore(tmp_path)
-        batch = [_stage_fallback(store), _stage_fallback(store, group)]
-        ready.wait(timeout=10)
-        return store.commit_batch(batch)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        left, right = pool.map(publish, ("left", "right"))
-    assert left[0] == right[0]
-    err = capfd.readouterr().err
-    assert err.count("WARNING | FALLBACK ") == 3 and err.count("FALLBACK reuse count=1") == 1
-    store = OutputStore(tmp_path)
-    receipts = store.receipts()
-    assert sorted(r.output_group for r in receipts) == ["left", "right", "signal"]
-    _check_fallback_log(store, receipts)
-
-
-def test_fallback_log_io_failure_preserves_publication(tmp_path, capfd):
-    store = OutputStore(tmp_path)
-    (tmp_path / "fallback.jsonl").mkdir()
-    receipt = store.commit(_stage_fallback(store))
-    err = capfd.readouterr().err
-    assert "ERROR | fallback.jsonl" in err and err.count("WARNING | FALLBACK ") == 1
-    reopened = OutputStore(tmp_path)
-    assert reopened.receipts() == [receipt]
-    assert frames_identical(reopened.read(receipt), _frame(receipt.use_day, 1.0))
-    assert reopened.commit(_stage_fallback(reopened)) == receipt
-    err = capfd.readouterr().err
-    assert "FALLBACK reuse count=1" in err and "WARNING" not in err and "ERROR" not in err
 
 
 # ---------------------------------------------------------------- bounded ring & day axis retention
@@ -473,71 +385,6 @@ def test_month_boundary_pit_fallback_revision_bitwise_parity(tmp_path):
     assert st.receipt("alpha_a", mar_bad_use.isoformat(), snap).status == Status.FRESH
 
 
-def test_ridge_block_full_vs_incremental_vs_sharded_bitwise_parity(mock_root, tmp_path):
-    """Ridge monthly/block run_full, day-by-day run_incremental and Dask run_sharded match bitwise on timing faults."""
-    cfg = load_config("configs/ridge/tiny.yaml")
-    src = mock_root("ridge", "timing")
-    full_lab = RidgeLab(src, tmp_path / "full", cfg.profile, cfg.series)
-    inc_lab = RidgeLab(src, tmp_path / "inc", cfg.profile, cfg.series)
-    shd_lab = RidgeLab(src, tmp_path / "shd", cfg.profile, cfg.series)
-    run_full(full_lab)
-    run_incremental(inc_lab)
-    run_sharded(shd_lab, workers=2, shard_days=3, seed=7, scheduler="threads")
-    for other in (inc_lab, shd_lab):
-        par = compare_stores(full_lab.out / "alpha", other.out / "alpha")
-        assert par["semantic_exact"] and par["mask_exact"] and par["bitwise_equal"] and par["max_abs_diff"] == 0.0
-
-
-# ---------------------------------------------------------------- review fix regressions
-def test_known_ns_rejects_decimal_comma_timestamp():
-    """Uniform ISO parser must reject decimal comma (matching Polars TIME_FORMAT) and keep 1 ns precision."""
-    from datetime import datetime, timezone, timedelta
-    from quant_engine.temporal import known_ns, to_ns
-
-    cutoff = datetime(2020, 1, 7, 8, 30, 0, tzinfo=timezone(timedelta(hours=8)))
-    # Decimal comma must be refused, never truncated to cutoff.
-    comma = pl.Series("available_time", ["2020-01-07T08:30:00,000000001+08:00"] * 2)
-    with pytest.raises(Refusal) as exc:
-        known_ns(comma, "test")
-    assert exc.value.reason == Reason.INVALID_INPUT
-
-    # Decimal point preserves exact +1 ns (strictly after cutoff).
-    dot = pl.Series("available_time", ["2020-01-07T08:30:00.000000001+08:00"] * 2)
-    ns = known_ns(dot, "test")
-    assert int(ns[0]) == to_ns(cutoff) + 1
-    assert not (ns <= to_ns(cutoff)).any()
-
-
-def test_ridge_sharded_respects_shard_and_block_bounds(mock_root, tmp_path, monkeypatch):
-    """Ridge Dask workers preload, stage and commit per bounded shard/block rather than flattening all shards."""
-    cfg = load_config("configs/ridge/tiny.yaml")
-    src = mock_root("ridge", "base")
-    lab = RidgeLab(src, tmp_path / "shd", cfg.profile, cfg.series)
-
-    preload_lens: list[int] = []
-    alpha_batch_lens: list[int] = []
-    orig_prep = Engine.prepare_block
-    orig_commit_batch = OutputStore.commit_batch
-
-    def spy_prep(self, days, names=None):
-        preload_lens.append(len(days))
-        return orig_prep(self, days, names)
-
-    def spy_commit(self, staged_list, *, fsync_files=False):
-        if self.root.name == "alpha" and staged_list:
-            alpha_batch_lens.append(len(staged_list))
-        return orig_commit_batch(self, staged_list, fsync_files=fsync_files)
-
-    monkeypatch.setattr(Engine, "prepare_block", spy_prep)
-    monkeypatch.setattr(OutputStore, "commit_batch", spy_commit)
-
-    detail = run_sharded(lab, workers=2, shard_days=2, seed=7, scheduler="threads")
-    assert len(detail["blocks"]) == 8
-    assert len(preload_lens) == 8 and max(preload_lens) <= 2
-    # 2 days x 2 L1 groups = 4 outputs max; 2 days x 3 upper groups = 6 outputs max.
-    assert alpha_batch_lens and max(alpha_batch_lens) <= 6
-
-
 def test_alternating_writers_append_offset_index_without_full_rewrite(tmp_path, monkeypatch):
     """Two alternating long-lived OutputStore writers append .receipts.idx in O(1) without full rewrites."""
     root = tmp_path / "shared"
@@ -560,40 +407,6 @@ def test_alternating_writers_append_offset_index_without_full_rewrite(tmp_path, 
     assert len(OutputStore(root).receipts()) == 100
 
 
-def test_ridge_fit_day_cache_respects_requested_day(mock_root, tmp_path):
-    """Cached _fit_done must not return a future FIT attempt when fit_day is queried for an earlier BLOCKED day."""
-    from quant_engine.models.ridge.lab import ATTEMPT, BLOCKED, FIT
-    cfg = load_config("configs/ridge/tiny.yaml")
-    src = mock_root("ridge", "timing")
-    lab = RidgeLab(src, tmp_path / "out", cfg.profile, cfg.series)
-    run_full(lab)
-    eng = lab.engine()
-
-    # Find a (series, anchor) that was BLOCKED on an earlier day and FIT on a later day.
-    found = None
-    for s in lab.series:
-        atts = [r.diagnostics for r in lab.ridge_store.receipts(ATTEMPT) if r.output_group == s.name]
-        by_anchor: dict[str, list[dict]] = {}
-        for a in atts:
-            by_anchor.setdefault(a["anchor"], []).append(a)
-        for anchor, rows in by_anchor.items():
-            blocked = [r for r in rows if r["status"] == BLOCKED]
-            fit = [r for r in rows if r["status"] == FIT]
-            if blocked and fit:
-                found = (s, date.fromisoformat(blocked[0]["attempt_day"]), date.fromisoformat(fit[0]["attempt_day"]))
-                break
-        if found:
-            break
-    assert found is not None
-    s, early_day, fit_day_later = found
-    same_lab_early = lab.fit_day(eng, s, early_day)
-    fresh_lab = RidgeLab(src, tmp_path / "out", cfg.profile, cfg.series)
-    fresh_early = fresh_lab.fit_day(fresh_lab.engine(), s, early_day)
-    assert same_lab_early["status"] == BLOCKED == fresh_early["status"]
-    assert same_lab_early["attempt_day"] == early_day.isoformat()
-    assert lab.fit_day(eng, s, fit_day_later)["status"] == FIT
-
-
 def test_same_store_artifact_retry_with_tuple_diagnostics(tmp_path):
     """Identical put_artifact retry with tuple diagnostics succeeds both in-process and after restart."""
     store = OutputStore(tmp_path / "out")
@@ -605,34 +418,16 @@ def test_same_store_artifact_retry_with_tuple_diagnostics(tmp_path):
     assert r1.commit_seq == r2.commit_seq == r3.commit_seq == 1
 
 
-def test_day_frames_not_retained_across_standalone_run_or_ridge_fit(mock_root, tmp_path):
-    """Standalone Engine.run and on-demand Ridge fitting must not retain finished frames in _day_frames."""
-    from quant_engine.models.ridge.lab import L1_PV, run_fits
-    cfg = load_config("configs/ridge/tiny.yaml")
-    src = mock_root("ridge", "base")
-
-    # 1. Fitting from an empty store with one shared Engine leaves _day_frames and _block_frames empty.
-    lab = RidgeLab(src, tmp_path / "fit_only", cfg.profile, cfg.series)
-    eng = lab.engine()
-    run_fits(lab, lab.use_days, _eng=eng)
-    assert len(eng._day_frames) == 0 and len(eng._block_frames) == 0
-
-    # 2. Direct Engine.run across all timing days leaves _day_frames empty.
-    src_t = mock_root("ridge", "timing")
-    lab_t = RidgeLab(src_t, tmp_path / "direct", cfg.profile, cfg.series)
-    eng_t = lab_t.engine()
-    for d in lab_t.use_days:
-        eng_t.run(L1_PV, d)
-    assert len(eng_t._day_frames) == 0 and len(eng_t._block_frames) == 0
-
-
 def test_yaml_block_days_accepted_and_threaded(mock_root, tmp_path, monkeypatch):
     """YAML validators for ridge, pipeline and barra accept run.block_days (and reject < 1) and thread it."""
     import yaml
-    from quant_engine.operators.barra.config import parse_config as parse_barra
-    from quant_engine.config import ConfigError as CoreConfigError, parse_pipeline
-    from quant_engine.models.ridge.config import ConfigError as RidgeConfigError, parse_config as parse_ridge
+
+    from quant_engine.config import ConfigError as CoreConfigError
+    from quant_engine.config import parse_pipeline
+    from quant_engine.models.ridge.config import ConfigError as RidgeConfigError
+    from quant_engine.models.ridge.config import parse_config as parse_ridge
     from quant_engine.models.ridge.lab import run_pipeline
+    from quant_engine.operators.barra.config import parse_config as parse_barra
 
     # Ridge YAML
     raw_r = yaml.safe_load(Path("configs/ridge/tiny.yaml").read_text())
@@ -720,3 +515,18 @@ def test_block_scan_measures_projected_bytes_and_row_group_chunks(tmp_path):
                            key_filter=("id", frozenset({1, 2, 3})))
     assert bfs.row_groups_skipped == 3 and bfs.column_chunks == 4
 
+
+def test_workers_cannot_replace_another_preparation_before_commit(tmp_path):
+    first, second = OutputStore(tmp_path), OutputStore(tmp_path)
+    frame = pl.DataFrame({"gram": [1.0]})
+    draft = OutputStore(tmp_path / "seed").put_artifact("daily", "x", "2020-01-07", frame, snapshot="sample",
+                                                         diagnostics={"features": ("x",)})
+    staged = first.stage(draft, frame)
+    other = second.stage(draft, pl.DataFrame({"gram": [2.0]}))
+    published = first.commit(staged)
+    assert first.read(published).equals(frame)
+    with pytest.raises(Refusal, match="content_conflict"):
+        second.commit(other)
+    assert second.commit(second.stage(draft, frame)).key == published.key
+    with pytest.raises(Refusal, match="content_conflict"):
+        second.commit(second.stage(replace(draft, diagnostics={"features": ("y",)}), frame))

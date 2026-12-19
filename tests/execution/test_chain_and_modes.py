@@ -1,4 +1,4 @@
-"""S4: exclusive stage ledger, read cache parity, alpha book on Dask, combined chain evidence (tiny)."""
+"""Exclusive stage ledger, read cache parity, alpha book on Dask, combined chain evidence (tiny)."""
 from __future__ import annotations
 
 import time
@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from quant_engine.eval.barra.pipeline import compare_stores
-from quant_engine.book import Book, daily_update, backfill
+from quant_engine.book import Book, backfill, daily_update
 from quant_engine.config import load
+from quant_engine.eval.barra.pipeline import compare_stores
 from quant_engine.evidence import chain_evidence
 from quant_engine.profiling import Stopwatch
 from quant_engine.scale import ScaleFixture, build
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_stopwatch_sections_are_exclusive():
@@ -59,6 +59,7 @@ def test_read_modes_are_speed_only_and_differ_in_reads(scale, tmp_path):
 
 
 @pytest.mark.acceptance("T-12", variant="chain_unit_test")
+@pytest.mark.slow
 def test_combined_chain_evidence_tiny(tmp_path):
     cfg = load(ROOT / "configs" / "pipeline" / "tiny.yaml", "pipeline")
     from dataclasses import replace
@@ -74,6 +75,7 @@ def test_combined_chain_evidence_tiny(tmp_path):
 def test_combined_chain_honours_read_mode(tmp_path, mode, instances, monkeypatch):
     """Combined L1 lanes follow read_mode: one access layer per engine, or a fresh one per group."""
     from dataclasses import replace
+
     from quant_engine import chain
     from quant_engine.access import context
     made = []
@@ -91,6 +93,7 @@ def test_combined_chain_honours_read_mode(tmp_path, mode, instances, monkeypatch
 def test_combined_daily_prepares_the_day_only_as_its_read_mode_says(tmp_path, mode, prepares, monkeypatch):
     """No second day scan after the L1 lane: L2 / L3 read committed L1 outputs."""
     from dataclasses import replace
+
     from quant_engine import chain
     from quant_engine.runtime import Engine
     calls = []
@@ -104,11 +107,13 @@ def test_combined_daily_prepares_the_day_only_as_its_read_mode_says(tmp_path, mo
 def test_column_errors_match_the_oracle_input_normalised_norms(scale, tmp_path):
     """Benchmark parity uses ACCEPTANCE §A norms: denominators are the raw alpha y and sqrt(w) y, not residuals."""
     import shutil
+
     import numpy as np
     import polars as pl
-    from reference.oracles import mask_error
+
     from quant_engine.api import OutputStore
     from quant_engine.benchmark import column_errors, day_inputs
+    from reference.oracles import mask_error
     days = Book(scale).use_days()
     a = tmp_path / "a"
     daily_update(Book(scale), a, days[0])

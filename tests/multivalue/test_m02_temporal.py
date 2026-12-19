@@ -3,17 +3,18 @@ fallback (depth 1, 2, recovery, no predecessor), parent degraded -> L2/L3 fallba
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import polars as pl
 import pytest
 
 from mock.tc04 import FAMILY, apply_fault
+from quant_engine.access.multivalue import DAY_NS, asof_view
 from quant_engine.eval.access.parity import compare_store
-from dataclasses import replace
-
 from quant_engine.operators.multivalue.case import GROUPS
+from quant_engine.segmented import SegmentedBlock
 
 from . import oracle
 from .helpers import frame_of, okw, records, run_all, strip
@@ -173,3 +174,55 @@ def test_m02_future_input_perturbation_leaves_past_outputs_unchanged(tc04_root, 
     assert not frame_of(after, "mv_active", cal[t + 1])[1].equals(frame_of(base_next, "mv_active", cal[t + 1])[1])
     mv_evidence("m02_future_perturbation.json", {"di": di, "partitions_changed": changed, "compare": report,
                                                  "next_day_differs": True})
+
+
+def test_bounds_applied_before_latest_revision():
+    """Future economic-day or post-cutoff revisions must not shadow earlier eligible revisions."""
+    # rev 0 on Jan 1 (valid), rev 1 on Jan 3 (internally valid future day)
+    z = SegmentedBlock.build(
+        [1], [1, 1], [[10.0], [88.0]], ("eps",), ("analyst",),
+        {"analyst": [1, 1], "revision": [0, 1], "sequence": [1, 2],
+         "event_ns": [10 * 3600 * 10**9, 2 * DAY_NS + 10 * 3600 * 10**9],
+         "known_ns": [19 * 3600 * 10**9, 2 * DAY_NS + 19 * 3600 * 10**9],
+         "file_day": [0, 2]},
+    )
+    view = asof_view(z, date(1970, 1, 1), 7, timezone.utc)
+    assert view.values.ravel().tolist() == [10.0]
+    assert view.columns["revision"].tolist() == [0]
+
+    # rev 0 known before cutoff, rev 1 known after cutoff (same file_day Jan 1)
+    z2 = SegmentedBlock.build(
+        [1], [1, 1], [[12.0], [99.0]], ("eps",), ("analyst",),
+        {"analyst": [1, 1], "revision": [0, 1], "sequence": [1, 2],
+         "event_ns": [10 * 3600 * 10**9, 15 * 3600 * 10**9],
+         "known_ns": [19 * 3600 * 10**9, DAY_NS + 9 * 3600 * 10**9],
+         "file_day": [0, 0]},
+    )
+    cutoff = datetime(1970, 1, 2, 8, 30, tzinfo=timezone.utc)
+    view2 = asof_view(z2, date(1970, 1, 1), 7, timezone.utc, cutoff=cutoff)
+    assert view2.values.ravel().tolist() == [12.0]
+    assert view2.columns["revision"].tolist() == [0]
+
+
+def test_future_event_in_partition_quarantines_engine_and_oracle(tc04_copy, tmp_path, P):
+    """Injecting a future event_time into a committed partition quarantines mv_active and matches oracle."""
+    cal = oracle.sessions(tc04_copy)
+    k = P.lookback + 10
+    lines = [json.loads(t) for t in (tc04_copy / "partitions.jsonl").read_text().splitlines() if t.strip()]
+    target = next(x for x in lines if x["file_day"] == cal[k].isoformat())
+    frame = pl.read_parquet(tc04_copy / target["path"])
+    assert frame.height > 0
+    future_ev = (datetime.combine(cal[k] + timedelta(days=2), datetime.min.time(), oracle._tz(tc04_copy))
+                 .replace(hour=10).isoformat())
+    first = frame.head(1).with_columns(pl.lit(future_ev).alias("event_time"))
+    frame = pl.concat([first, frame.slice(1)])
+    frame.write_parquet(tc04_copy / target["path"])
+    di = cal[k + 1]
+    ostatus, oreason = oracle.active_set(tc04_copy, di, **okw(P))
+    assert ostatus == "QUARANTINED" and oreason in ("event_after_known", "event_after_file_day")
+    assert oracle.expected_status(tc04_copy, di, **okw(P))[0] == "QUARANTINED"
+    eng = run_all(tc04_copy, tmp_path / "store", P, days=cal[k - 1:k + 2])
+    r = frame_of(eng, "mv_active", di)[0]
+    assert r.status.value == "QUARANTINED" and r.row_count == 0
+    child = frame_of(eng, "mv_agg", di)[0]
+    assert (child.status.value, child.fallback_reason) == ("FALLBACK", "parent_degraded")

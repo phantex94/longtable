@@ -8,18 +8,16 @@ from __future__ import annotations
 import json
 import math
 import statistics
-from functools import lru_cache
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import polars as pl
 
+from ..fixtures import sessions as sessions
+
 FAMILY = "analyst/eps"
 FIELDS = ("eps", "price_target")
-
-
-def sessions(root: Path) -> list[date]:
-    return [date.fromisoformat(s) for s in json.loads((Path(root) / "calendar.json").read_text())["sessions"]]
 
 
 def _tz(root: Path) -> timezone:

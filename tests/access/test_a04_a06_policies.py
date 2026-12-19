@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import numpy as np
-import polars as pl
 import pytest
 
-from mock.tc03 import Writer, stamp
 from quant_engine.access import DataAccess
 from quant_engine.api import Refusal
 
 from . import oracle
-from .helpers import plan_ctx, probe_meta, tc03
+from .helpers import _fill_fixture, plan_ctx, probe_meta, tc03
 
 READS = (("tc03/market", ("close",), 1), ("tc03/risk", ("beta",), 1), ("tc03/flow", ("net_flow",), 1))
 
@@ -60,28 +58,6 @@ def test_a04_different_axes_never_combine_by_position(tc03_root):
     _, _, s2 = _three(tc03_root, S[26])
     with pytest.raises(Refusal, match="anchor_mismatch"):
         s1[0] + s2[0]
-
-
-def _fill_fixture(root):
-    """One family with a real 0.0, a null field and an absent key; a second family on other keys."""
-    days = [oracle_day(1), oracle_day(2), oracle_day(3)]
-    w = Writer(root)
-    w.calendar(days)
-    w.family("f/a", {"di_index": "d", "ii_index": "t", "di_shift_back_days": 0})
-    w.family("f/b", {"di_index": "d", "ii_index": "t", "di_shift_back_days": 0})
-    w.symbols([{"ticker": t, "instrument_id": i, "valid_from": "2020-01-01", "valid_to": None}
-               for i, t in enumerate("PQRSTU", start=1)])
-    d = days[1]
-    w.partition("f/a", d, pl.DataFrame({"d": [d] * 3, "t": ["P", "Q", "R"], "x": [0.0, None, 3.0],
-                                        "y": [1.0, 2.0, None], "available_time": [stamp(d)] * 3}), stamp(d))
-    w.partition("f/b", d, pl.DataFrame({"d": [d] * 2, "t": ["R", "S"], "z": [5.0, 6.0],
-                                        "available_time": [stamp(d)] * 2}), stamp(d))
-    return root, days
-
-
-def oracle_day(k):
-    from datetime import date
-    return [date(2020, 1, 2), date(2020, 1, 3), date(2020, 1, 6)][k - 1]
 
 
 @pytest.mark.acceptance("A05")

@@ -10,10 +10,12 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from quant_engine.operators.barra import Policy
 from quant_engine.eval.barra.pipeline import run_days, use_days
+from quant_engine.operators.barra import Policy
 
-ROOT = Path(__file__).resolve().parents[1]
+from ..fixtures import manifest
+
+ROOT = Path(__file__).resolve().parents[2]
 PROFILE = os.environ.get("QE_BARRA_PROFILE", "tiny")
 SHAPE = json.loads((ROOT / "config" / "lab.json").read_text())["barra"]["profiles"][PROFILE]
 if os.environ.get("QE_BARRA_DAYS"):          # large profile: lab.json shape with more days (configs/barra/large.yaml)
@@ -46,10 +48,6 @@ def ref_days(fx: Path) -> list:
 
 def run(fx: Path, store: Path, path="B3", days=None, **kw):
     return run_days(fx, store, days or use_days(fx), path=path, policy=kw.pop("policy", POLICY), shape=SHAPE, **kw)
-
-
-def manifest(fx: Path) -> list[dict]:
-    return [json.loads(t) for t in (fx / "partitions.jsonl").read_text().splitlines() if t.strip()]
 
 
 def raw(fx: Path, dataset: str, file_day: str, revision: str = "r0") -> pl.DataFrame:

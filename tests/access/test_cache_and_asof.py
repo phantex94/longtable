@@ -1,4 +1,4 @@
-"""Milestone 2 tests: sort-once _asof, Catalog refresh/caching, shared day cache, sorted layouts, ring guard."""
+"""As-of lookup, catalog refresh, shared day cache, sorted layouts and ring bounds."""
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone

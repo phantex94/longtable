@@ -7,10 +7,10 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.api import AlphaSpec, Calendar, Catalog, Dag, Planner, Reason, Status, load_aligned_day
+from quant_engine.api import AlphaSpec, Calendar, Catalog, Dag, Planner, Reason, Refusal, Status, load_aligned_day
 
-from . import fixtures as fx
-from .toy_ops import COPY, barra_l1, engine, registry
+from .. import fixtures as fx
+from ..toy_ops import COPY, barra_l1, engine, registry
 
 
 def _planner(root, *alphas):
@@ -181,3 +181,23 @@ def test_t05_committed_empty_vs_missing(mock_root, tmp_path, capfd):
     assert eng.store.read(empty).height == 0
     assert missing.status == Status.FALLBACK and missing.row_count > 0
     assert empty.fallback_reason is None and missing.fallback_reason == Reason.MISSING_PARTITION.value
+
+
+def test_known_ns_rejects_decimal_comma_timestamp():
+    """Uniform ISO parser must reject decimal comma (matching Polars TIME_FORMAT) and keep 1 ns precision."""
+    from datetime import datetime, timedelta, timezone
+
+    from quant_engine.temporal import known_ns, to_ns
+
+    cutoff = datetime(2020, 1, 7, 8, 30, 0, tzinfo=timezone(timedelta(hours=8)))
+    # Decimal comma must be refused, never truncated to cutoff.
+    comma = pl.Series("available_time", ["2020-01-07T08:30:00,000000001+08:00"] * 2)
+    with pytest.raises(Refusal) as exc:
+        known_ns(comma, "test")
+    assert exc.value.reason == Reason.INVALID_INPUT
+
+    # Decimal point preserves exact +1 ns (strictly after cutoff).
+    dot = pl.Series("available_time", ["2020-01-07T08:30:00.000000001+08:00"] * 2)
+    ns = known_ns(dot, "test")
+    assert int(ns[0]) == to_ns(cutoff) + 1
+    assert not (ns <= to_ns(cutoff)).any()

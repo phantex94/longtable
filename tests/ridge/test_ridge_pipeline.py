@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, datetime
 
 import numpy as np
@@ -12,14 +12,41 @@ import polars as pl
 import pytest
 
 from quant_engine.api import OutputStore, Reason, Refusal, Status, frames_identical
-from quant_engine.models.ridge import RidgeConfig, SeriesSpec
+from quant_engine.models.ridge import RidgeConfig, RidgeLab, SeriesSpec, load_config, run_sharded
 from quant_engine.models.ridge.kernel import SOLVE_RESIDUAL_MAX
-from quant_engine.models.ridge.lab import (ATTEMPT, CHECKPOINT, L1_ALT, L1_PV, L3, MODEL, PIN, STATS, run_fits, run_full,
-                                    run_infer, run_l1)
+from quant_engine.models.ridge.lab import (
+    ATTEMPT,
+    BLOCK,
+    BLOCKED,
+    CHECKPOINT,
+    L1_ALT,
+    L1_PV,
+    L3,
+    MODEL,
+    PIN,
+    STATS,
+    run_fits,
+    run_full,
+    run_infer,
+    run_l1,
+)
 
 from .. import fixtures as fx
+from ..fixtures import partition_path
 from .conftest import SAMPLE, copy_fixture, full, make_lab, sample
-from .helpers import attempts, checkpoints, ckpt_j, ckpt_keys, index, model_beta, oracle_of, pins, rel_err, stats, used_days
+from .helpers import (
+    attempts,
+    checkpoints,
+    ckpt_j,
+    ckpt_keys,
+    index,
+    model_beta,
+    oracle_of,
+    pins,
+    rel_err,
+    stats,
+    used_days,
+)
 from .oracle import cutoff
 
 EXP, ROLL = "expanding_lam1", "rolling_lam1"
@@ -546,3 +573,191 @@ def test_r14_read_counts_and_diagnostics(full_run, ridge_cfg, tmp_path, ridge_ev
                                             "daily_stats": len(stats(cold)), "warm_raw_reads": 0,
                                             "warm_cache_hits": weng.cache_hits, "warm_fit_ms_all_anchors": warm_ms,
                                             "fit_timings_cold": cold.timings})
+
+
+def test_ridge_fit_day_cache_respects_requested_day(mock_root, tmp_path):
+    """Cached _fit_done must not return a future FIT attempt when fit_day is queried for an earlier BLOCKED day."""
+    from quant_engine.models.ridge.lab import ATTEMPT, BLOCKED, FIT
+    cfg = load_config("configs/ridge/tiny.yaml")
+    src = mock_root("ridge", "timing")
+    lab = RidgeLab(src, tmp_path / "out", cfg.profile, cfg.series)
+    run_full(lab)
+    eng = lab.engine()
+
+    # Find a (series, anchor) that was BLOCKED on an earlier day and FIT on a later day.
+    found = None
+    for s in lab.series:
+        atts = [r.diagnostics for r in lab.ridge_store.receipts(ATTEMPT) if r.output_group == s.name]
+        by_anchor: dict[str, list[dict]] = {}
+        for a in atts:
+            by_anchor.setdefault(a["anchor"], []).append(a)
+        for anchor, rows in by_anchor.items():
+            blocked = [r for r in rows if r["status"] == BLOCKED]
+            fit = [r for r in rows if r["status"] == FIT]
+            if blocked and fit:
+                found = (s, date.fromisoformat(blocked[0]["attempt_day"]), date.fromisoformat(fit[0]["attempt_day"]))
+                break
+        if found:
+            break
+    assert found is not None
+    s, early_day, fit_day_later = found
+    same_lab_early = lab.fit_day(eng, s, early_day)
+    fresh_lab = RidgeLab(src, tmp_path / "out", cfg.profile, cfg.series)
+    fresh_early = fresh_lab.fit_day(fresh_lab.engine(), s, early_day)
+    assert same_lab_early["status"] == BLOCKED == fresh_early["status"]
+    assert same_lab_early["attempt_day"] == early_day.isoformat()
+    assert lab.fit_day(eng, s, fit_day_later)["status"] == FIT
+
+
+def test_day_frames_not_retained_across_standalone_run_or_ridge_fit(mock_root, tmp_path):
+    """Standalone Engine.run and on-demand Ridge fitting must not retain finished frames in _day_frames."""
+    from quant_engine.models.ridge.lab import L1_PV, run_fits
+    cfg = load_config("configs/ridge/tiny.yaml")
+    src = mock_root("ridge", "base")
+
+    # 1. Fitting from an empty store with one shared Engine leaves _day_frames and _block_frames empty.
+    lab = RidgeLab(src, tmp_path / "fit_only", cfg.profile, cfg.series)
+    eng = lab.engine()
+    run_fits(lab, lab.use_days, _eng=eng)
+    assert len(eng._day_frames) == 0 and len(eng._block_frames) == 0
+
+    # 2. Direct Engine.run across all timing days leaves _day_frames empty.
+    src_t = mock_root("ridge", "timing")
+    lab_t = RidgeLab(src_t, tmp_path / "direct", cfg.profile, cfg.series)
+    eng_t = lab_t.engine()
+    for d in lab_t.use_days:
+        eng_t.run(L1_PV, d)
+    assert len(eng_t._day_frames) == 0 and len(eng_t._block_frames) == 0
+
+
+@pytest.fixture
+def lab(mock_root, tmp_path):
+    cfg = load_config("configs/ridge/tiny.yaml")
+    fixture = fx.copy_fixture(mock_root("ridge", "base"), tmp_path / "base")
+    return RidgeLab(fixture, tmp_path / "out", cfg.profile, cfg.series)
+
+
+def delay_rows(lab, dataset, sample, until):
+    path = partition_path(lab.fixture, dataset, sample)
+    when = lab.calendar.cutoff(until).isoformat()
+    pl.read_parquet(path).with_columns(pl.lit(when).alias("available_time")).write_parquet(path)
+
+
+@pytest.mark.parametrize("dataset", ["ridge/label", "ridge/weight"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_daily_gram_tracks_visible_rows_in_either_order(lab, dataset, reverse):
+    a, b = lab.schedule.anchors[:2]
+    t = lab.calendar.sessions[1]
+    delay_rows(lab, dataset, t, b)
+    days = (b, a) if reverse else (a, b)
+    jobs = lab.fit_plan(lab.engine(), (a, b))
+    contributions = [lab.day_input(lab.engine(), t, lab.calendar.cutoff(d), compute=True).contribution
+                     for d in days]
+    assert [c.n_used for c in contributions] == ([4, 0] if reverse else [0, 4])
+    assert contributions[0].key != contributions[1].key
+    assert {cutoff for sample, cutoff in jobs if sample == t} == {lab.calendar.cutoff(d) for d in days}
+
+
+def test_empty_windows_block_and_retry_without_publishing(lab):
+    first, prior, anchor = lab.schedule.anchors[:3]
+    delay_rows(lab, "ridge/label", lab.calendar.sessions[1], prior)
+    retry = lab.calendar.next_td(anchor, 1)
+    for t in lab.schedule.window("rolling", anchor):
+        delay_rows(lab, "ridge/label", t, retry)
+    run_full(lab)
+    exp, roll = (s.name for s in lab.series)
+    assert attempts(lab, exp)[0]["status"] == BLOCKED
+    assert str(first) not in pins(lab, exp)
+    assert all(r.diagnostics["weight_sum"] > 0 for r in lab.ridge_store.receipts(MODEL))
+    assert any(r.diagnostics["n_used"] == 0 for r in lab.ridge_store.receipts(STATS))
+    engine = lab.engine()
+    assert engine.store.receipt(f"l2_{exp}", str(first), "base").status == Status.UNAVAILABLE
+    carried = engine.store.receipt(f"l2_{roll}", str(anchor), "base")
+    assert carried.status == Status.FALLBACK and carried.model_ref == pins(lab, roll)[str(prior)]
+    assert str(anchor) not in pins(lab, roll)
+    assert pins(lab, roll)[str(retry)] == f"{roll}:{anchor}"
+
+
+def test_window_change_rejects_attempt_and_output_reuse(lab, tmp_path):
+    run_full(lab)
+    anchor = lab.schedule.anchors[1]
+    roll = lab.series[1].name
+    short = replace(lab.cfg, rolling_l=2)
+    clean = replace(lab, cfg=short, out=tmp_path / "clean")
+    run_full(clean)
+    counts = [next(r.diagnostics["n_used"] for r in checkpoints(run, roll) if r.use_day == str(anchor))
+              for run in (lab, clean)]
+    assert counts == [13, 7]
+    with pytest.raises(Refusal, match=Reason.CONTENT_CONFLICT.value):
+        run_full(replace(lab, cfg=short))
+    with pytest.raises(Refusal, match=Reason.CONTENT_CONFLICT.value):
+        replace(lab, cfg=short).engine().run(f"l2_{roll}", anchor)
+
+
+def test_single_day_shard_resolves_prior_fallback_origin(lab, mock_root, tmp_path):
+    full = replace(lab, fixture=mock_root("ridge", "timing"), snapshot="timing")
+    single = replace(full, out=tmp_path / "single")
+    day = full.schedule.anchors[1]
+    run_full(full)
+    run_sharded(single, [day], scheduler="sync", workers=1)
+    stores = [x.engine().store for x in (full, single)]
+    expected, actual = [s.receipt("l2_expanding_lam1", str(day), "timing") for s in stores]
+    assert expected.status == actual.status == Status.FALLBACK
+    assert expected.resolved_di == actual.resolved_di == str(lab.calendar.prev_td(day, 1))
+    assert expected.model_ref == actual.model_ref
+    assert expected.fallback_depth == actual.fallback_depth
+    assert frames_identical(stores[0].read(expected), stores[1].read(actual))
+
+
+def test_unsafe_fit_quarantines_prediction_without_pin(lab):
+    alt_day, sample = lab.calendar.sessions[:2]
+    for dataset, day, fields in (("ridge/raw/pv", sample, lab.cfg.pv_features),
+                                 ("ridge/raw/alt", alt_day, lab.cfg.alt_features),
+                                 ("ridge/label", sample, ("y",))):
+        path = partition_path(lab.fixture, dataset, day)
+        pl.read_parquet(path).with_columns(pl.lit(1e5).alias(f) for f in fields).write_parquet(path)
+    anchor = lab.schedule.anchors[0]
+    run_full(lab, [d for d in lab.use_days if d <= anchor])
+    series = lab.series[0].name
+    assert attempts(lab, series)[0]["status"] == BLOCKED
+    assert not pins(lab, series)
+    receipt = lab.engine().store.receipt(f"l2_{series}", str(anchor), "base")
+    assert receipt.status == Status.QUARANTINED and receipt.model_ref is None
+
+
+def test_negative_visible_weight_without_label_blocks_training(lab):
+    t = lab.calendar.sessions[1]
+    path = partition_path(lab.fixture, "ridge/weight", t)
+    weights = pl.read_parquet(path)
+    bad = weights.head(1).with_columns(pl.lit(999, dtype=pl.Int64).alias("instrument_id"), pl.lit(-1.).alias("w"))
+    pl.concat([bad, weights.slice(1)]).write_parquet(path)
+    day = lab.day_input(lab.engine(), t, lab.calendar.cutoff(lab.schedule.anchors[0]), compute=True)
+    assert day.state == BLOCK and "negative_weight" in day.reason
+    assert not lab.ridge_store.receipts(STATS)
+
+
+def test_replay_refuses_changed_training_revision(lab):
+    from ..fixtures import write_partition
+    anchor = lab.schedule.anchors[0]
+    sample = lab.calendar.sessions[1]
+    run_full(lab, [anchor])
+    write_partition(lab.fixture, "ridge/label", sample, {"instrument_id": [1], "y": [42.]},
+                    lab.calendar.cutoff(anchor).isoformat(), revision="r9", sample_day=True)
+    with pytest.raises(Refusal, match=Reason.CONTENT_CONFLICT.value):
+        lab.engine().book.model_for(lab.series[0].name, anchor)
+    with pytest.raises(Refusal, match=Reason.CONTENT_CONFLICT.value):
+        run_full(lab, [anchor])
+
+
+def test_retry_keeps_earliest_visible_cutoff_in_shards(lab, tmp_path):
+    from quant_engine.eval.access.parity import compare_store
+
+    anchor = lab.schedule.anchors[0]
+    retry = lab.calendar.next_td(anchor)
+    sample = lab.calendar.sessions[1]
+    delay_rows(lab, "ridge/label", sample, retry)
+    shard = replace(lab, out=tmp_path / "shard")
+    run_full(lab)
+    run_sharded(shard, workers=2)
+    assert str(retry) in pins(shard, lab.series[0].name)
+    assert compare_store(lab.ridge_store.root, shard.ridge_store.root)["bitwise_equal"]

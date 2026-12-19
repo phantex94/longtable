@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from quant_engine import cli
+from quant_engine import cli, registry
 from quant_engine.config import ConfigError, load
 from quant_engine.utils.environment import blas_env
 
@@ -34,7 +34,11 @@ def shipped_configs() -> list[Path]:
 def test_every_shipped_config_validates(path, capsys):
     case = yaml.safe_load(path.read_text()).get("case", f"{path.parent.name}_grid")
     assert cli.main([*COMMAND_OF[case], "-c", str(path), "--dry-run"]) == 0
-    assert json.loads(capsys.readouterr().out)["valid"] is True
+    result = json.loads(capsys.readouterr().out)
+    assert result["valid"] is True
+    command, *actions = COMMAND_OF[case]
+    assert result["command"] == command
+    assert result["action"] == (actions[0] if actions else None)
 
 
 def _write(tmp_path, raw: dict) -> Path:
@@ -121,6 +125,7 @@ def _check_fallbacks(store, stderr, *, prior_receipts=b"", prior_events=b"", reu
 
 
 @pytest.mark.parametrize("command", ["pipeline", "backfill"])
+@pytest.mark.slow
 def test_timing_fallback_audit_and_replay(tiny_pipeline, tmp_path, command):
     raw = yaml.safe_load(tiny_pipeline.read_text())
     raw["scenario"] = "timing"
@@ -217,7 +222,8 @@ def test_ridge_fit_then_infer_tiny(tmp_path, capsys):
     assert infer["book_reads"] > 0 and "train_label" not in infer["opens"]
 
 
-def test_mock_generates_then_keeps(tmp_path, capsys):
+def test_mock_generates_then_keeps(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(registry, "ROOT", tmp_path)
     path = _write(tmp_path, {"case": "mock", "fixtures": [
         {"case": "barra", "profile": "tiny", "scenario": "timing", "out": str(tmp_path / "b")}]})
     assert cli.main(["mock", "-c", str(path)]) == 0
