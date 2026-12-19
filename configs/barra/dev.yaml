@@ -1,4 +1,4 @@
-# Barra evidence run, dev profile (shape from config/lab.json barra.profiles.dev).
+# Barra evidence run, dev profile (shape from configs/lab.json barra.profiles.dev).
 case: barra
 profile: dev
 seed: 261217

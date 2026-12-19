@@ -23,28 +23,11 @@ from .records import (RESERVED_OUTPUT_COLUMNS, SPARSE_EVENT, AlignedBlock, Alpha
 from .storage import OutputStore, StagedOutput, read_partition
 from .temporal import Calendar
 from .utils import fallback_logging
+from .utils.validation import check_finite
 
 GATE_DEPTH_UNSET = "max_fallback_depth_unset"
 QUARANTINE_REASONS = frozenset({Reason.INVALID_INPUT})
 RUNTIME_FALLBACK_REASONS = frozenset({Reason.PARENT_DEGRADED, Reason.MODEL_NOT_READY})
-
-
-def _check_finite(values: np.ndarray, label: str, columns: Sequence[str] | None = None) -> None:
-    if values.size and np.isinf(values).any():
-        mask = np.isinf(values)
-        evidence: dict[str, Any] = {"source": label, "inf_values": int(mask.sum())}
-        if columns is not None:
-            if values.ndim >= 2 and values.shape[-1] == len(columns):
-                counts = mask.reshape(-1, len(columns)).sum(axis=0)
-                bad = {col: int(cnt) for col, cnt in zip(columns, counts) if cnt}
-            elif len(columns) == 1:
-                bad = {columns[0]: int(mask.sum())}
-            else:
-                bad = {}
-            if bad:
-                evidence["inf_columns"] = list(bad)
-                evidence["inf_by_column"] = bad
-        raise Refusal(Reason.INVALID_INPUT, evidence)
 
 
 def _frame_values(frame: pl.DataFrame, columns: tuple[str, ...]) -> np.ndarray:
@@ -94,7 +77,7 @@ def load_aligned_day(plan: DayPlan, alpha: AlphaSpec, catalog: Catalog,
     for name, days in raw.items():
         stack, mask = [], []
         for src_ids, values in days:
-            _check_finite(values, name, columns[name])
+            check_finite(values, name, columns[name])
             gmap = gather_map(ids, src_ids, label=name)
             stack.append(gather(values, gmap))
             mask.append(gmap >= 0)
@@ -163,7 +146,7 @@ def run_operator(block: AlignedBlock, operator: Operator, params: Mapping[str, A
             checked[k] = arr[order] if order is not None else arr
         provenance["marks"] = checked
     col_names = outputs if outputs is not None else getattr(operator.context, "outputs", None)
-    _check_finite(values, f"{operator.name}:output", columns=col_names)
+    check_finite(values, f"{operator.name}:output", columns=col_names)
     return OperatorResult(sorted_ids, values, (), Status.FRESH, provenance)
 
 

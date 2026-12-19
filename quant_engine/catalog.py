@@ -19,7 +19,7 @@ from .temporal import parse_time
 
 
 class DatasetRegistry:
-    """config/datasets.json: per-source shift, grain and update schedule."""
+    """configs/datasets.json: per-source shift, grain and update schedule."""
 
     def __init__(self, datasets: dict[str, dict]):
         self.datasets = datasets

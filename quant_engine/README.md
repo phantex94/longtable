@@ -124,7 +124,7 @@ machine; strict production release stays `NOT_APPROVED` until O2 and D1 ([open i
 ```python
 from quant_engine.api import *
 
-catalog  = Catalog(fixture_root, FamilyRegistry.load("config/families"))   # quant_engine.access
+catalog  = Catalog(fixture_root, FamilyRegistry.load("configs/families"))   # quant_engine.access
 calendar = Calendar.from_json(fixture_root / "calendar.json")
 engine   = Engine(catalog, calendar, Dag((l1, l2, l3)), OutputStore(out_root))
 
@@ -138,7 +138,7 @@ receipts = run_use_day(engine, di)                         # all groups, L1 -> L
 | Name | Role |
 |---|---|
 | `Calendar` | declared sessions, `prev_td`/`next_td`, `cutoff(DI)` = DI 08:30 in the calendar timezone |
-| `DatasetRegistry`, `Catalog` | source specs (shift is *additional* to alpha_offset), manifest, PIT version choice, integrity preflight; `access.FamilyRegistry` (one JSON per Data Family) is the drop-in registry every case uses, the legacy `config/datasets.json` stays for the seed generator and the core probe tests |
+| `DatasetRegistry`, `Catalog` | source specs (shift is *additional* to alpha_offset), manifest, PIT version choice, integrity preflight; `access.FamilyRegistry` (one JSON per Data Family) is the drop-in registry every case uses, the legacy `configs/datasets.json` stays for the seed generator and the core probe tests |
 | `Operator.context`, `Engine(access=)` | an operator with `context` (an `access.AlphaMeta`) gets an LT-003 `ctx` instead of an `AlignedBlock`; the engine holds one `DataAccess` (rings) per run / shard / worker — see `quant_engine/access/README.md` |
 | `Dag`, `Planner`, `resolve_day` | per-day decision before the day's output is written; memoised. A day FRESH by manifest is confirmed by its committed receipt or one cached computation (quarantine, runtime parent degradation), and fallback walks stop at verified committed predecessor receipts instead of re-resolving the whole prefix |
 | `resolve_training_day` | label/weight of a `sample_data_day` as known at a fit cutoff; `feature_plans` (every required L1 at use_day next_td(t), from `Engine.planner`, required) — any non-FRESH → `EXCLUDED`; absent label keeps its reason (`label_not_mature` only if not yet available) |

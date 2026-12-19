@@ -55,7 +55,7 @@ class RunSpec:
 @dataclass(frozen=True)
 class BarraConfig:
     source: str               # file it was loaded from
-    profile: str              # tiny | dev | realistic | full_scale (config/lab.json barra.profiles)
+    profile: str              # tiny | dev | realistic | full_scale (configs/lab.json barra.profiles)
     seed: int
     work_dir: Path            # generated fixtures and output stores (gitignored, rebuildable)
     out_dir: Path             # results tables
@@ -70,7 +70,7 @@ class BarraConfig:
 
     @property
     def shape(self) -> dict:
-        """Profile parameters (days, n, p, m, mask_groups, coverage) from config/lab.json."""
+        """Profile parameters (days, n, p, m, mask_groups, coverage) from configs/lab.json."""
         shape = lab()["barra"]["profiles"][self.profile]
         return {**shape, "days": self.days} if self.days else shape
 

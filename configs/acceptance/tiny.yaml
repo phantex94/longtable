@@ -1,5 +1,5 @@
 # Acceptance, tiny: every test_matrix item + combined chain + daily-update benchmark, then results/ deliverables.
-# python -m quant_engine acceptance -c configs/acceptance/tiny.yaml   (= python -m quant_engine.acceptance --profile tiny)
+# python -m quant_engine acceptance -c configs/acceptance/tiny.yaml
 case: acceptance
 profile: tiny
 results: results                        # deliverables: correctness.csv, timings.csv, run_manifest.json, REPORT.md

@@ -5,12 +5,61 @@ import importlib.util
 import json
 import sys
 import threading
+from itertools import count
 from pathlib import Path
+from typing import Callable, NotRequired, TypedDict
 
 from ..owned import clear, mark
 from .config import ROOT
 
 _LOCK = threading.Lock()
+FIXTURE_SPEC_FILE = "fixture_spec.json"
+
+
+class FixtureSpec(TypedDict):
+    generator: str
+    generator_version: NotRequired[str]
+    case: str
+    profile: str
+    seed: int
+    shape: dict
+    scenario: str | dict
+    masks: dict
+    registry: dict
+
+
+SnapshotCheck = Callable[[Path, FixtureSpec, dict, dict], bool]
+
+
+def _fixture_matches(path: Path, spec: FixtureSpec, validate: SnapshotCheck, require_spec: bool) -> bool:
+    if not (path / "partitions.jsonl").is_file():
+        return False
+    try:
+        saved = path / FIXTURE_SPEC_FILE
+        if (require_spec or saved.exists()) and json.loads(saved.read_text()) != spec:
+            return False
+        manifest = json.loads((path / "run_manifest.json").read_text())
+        calendar = json.loads((path / "calendar.json").read_text())
+        return (isinstance(manifest, dict) and isinstance(calendar, dict)
+                and manifest.get("status") == "complete"
+                and manifest.get("case") == spec["case"] and manifest.get("seed") == spec["seed"]
+                and validate(path, spec, manifest, calendar))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+
+
+def allocate_snapshot(base: Path, suffix: str, spec: FixtureSpec, validate: SnapshotCheck, *,
+                      require_spec: bool = True, lookup_only: bool = False) -> tuple[Path, bool]:
+    """Reuse a matching snapshot or select a vacant sibling without overwriting existing data."""
+    for seq in count():
+        name = base.name + suffix if seq else base.name
+        candidate = base.with_name(f"{name}-{seq}" if seq > 1 else name)
+        if is_empty_target(candidate):
+            if lookup_only and seq == 0:
+                continue
+            return (base if lookup_only else candidate), False
+        if _fixture_matches(candidate, spec, validate, require_spec):
+            return candidate, True
 
 
 def generator():
@@ -67,5 +116,5 @@ def generate_profile(case: str, params: dict, out: Path, *, scenario: str = "bas
     (out / "run_manifest.json").write_text(json.dumps({
         "status": "complete", "case": case, "profile_params": params, "seed": seed, "coverage": cov,
         "scenario": scenario, "mask_case": mask_case, "counts": archive.counts, "actual_data_kind": "synthetic",
-        "generator": "mock/generate.py day writers via quant_engine/scale.py:generate_profile"}, indent=1))
+        "generator": "mock/generate.py day writers via quant_engine/utils/fixtures.py:generate_profile"}, indent=1))
     return out

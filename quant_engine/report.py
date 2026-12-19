@@ -7,16 +7,15 @@ from __future__ import annotations
 
 import csv
 import json
-import os
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
-import yaml
 
 from .book import READ_MODE_TEXT
 from .config import DEFAULT_MODE, ROOT
+from .utils.config import lab as load_lab, parse_yaml
+from .utils.environment import _git_revision, current_thread_env, environment
 
 PROFILES = ("tiny", "dev", "realistic")
 ORDER = {"FAIL": 0, "QUARANTINED": 1, "NOT_RUN": 2, "PASS": 3}
@@ -41,7 +40,7 @@ UNMET_GATES = (
     "Strict bitwise production approval: NOT GIVEN (O2). Bitwise equality is measured on this Mac backend "
     "(1 BLAS thread) for full / incremental / restart / Dask runs; cross-machine or multi-thread BLAS bitwise is "
     "not proven.",
-    "max_fallback_depth is null in config/lab.json: every receipt carries release_gate "
+    "max_fallback_depth is null in configs/lab.json: every receipt carries release_gate "
     "['max_fallback_depth_unset'] (D1); no output is release-approved until a business number is set.",
     "Barra certificates are research-grade (sqrt(n) rounding model, not interval arithmetic; DECISIONS B6/B7); "
     "near-threshold bases above the 80-digit size cap quarantine.",
@@ -53,8 +52,7 @@ SWEEP_REPS_NOTE = ("fewer than the 5 of ACCEPTANCE §C: 3 K x 13 cells of a whol
                    "(machine time); every run is a row of sweep_runs.csv")
 BACKFILL_REPS_NOTE = ("fewer than the 5 of ACCEPTANCE §C because each cell rebuilds a whole store and the grid "
                       "has workers x shard sizes cells (machine time); every run is a row in the CSV")
-MODEL_NOTE = ("The DevKit asks for GPT-6.3 Astra. This S4 stage (and S0-S3) was built by claude-opus-5-5, "
-              "the model the host session declares (O4); no other model was used.")
+MODEL_NOTE = "No host-verified model was recorded."
 
 
 def _csv(path: Path) -> list[dict]:
@@ -193,12 +191,6 @@ def _collect_correctness(results: Path, *, active_sources: set[tuple[str, str]] 
     return [{f: r.get(f, "") for f in fields} for r in rows], historical
 
 
-def correctness(results: Path, *, active_sources: set[tuple[str, str]] | None = None,
-                expected_revision: str | None = None) -> list[dict]:
-    rows, _ = _collect_correctness(results, active_sources=active_sources, expected_revision=expected_revision)
-    return rows
-
-
 def _effective_status(row: dict) -> str:
     """A numeric tolerance miss forces FAIL even if semantic/pytest status said PASS."""
     if row.get("numeric_pass") == "false":
@@ -219,10 +211,13 @@ def mandatory_status(rows: list[dict]) -> list[dict]:
 
 
 # ----------------------------------------------------------------------------- timings
+def _manifest_config(manifest: dict) -> dict:
+    return parse_yaml(manifest.get("config_text") or "{}", manifest.get("config", "config_text"))
+
+
 def _bench_shape(results: Path, profile: str) -> dict:
-    text = _json(results / "s4" / profile / "bench_manifest.json").get("config_text", "")
-    cfg = yaml.safe_load(text) if text else {}
-    lab = json.loads((ROOT / "config" / "lab.json").read_text())
+    cfg = _manifest_config(_json(results / "s4" / profile / "bench_manifest.json"))
+    lab = load_lab()
     return {**lab["barra"]["profiles"].get(cfg.get("barra_profile", ""), {}), "seed": lab["barra"]["seed"],
             "threads": cfg.get("threads", "")}
 
@@ -317,15 +312,9 @@ def timings(results: Path) -> list[dict]:
 
 
 # ----------------------------------------------------------------------------- manifest
-def _git() -> str | None:
-    done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-    return done.stdout.strip() or None
-
-
 def manifest(results: Path, rows: list[dict], status: list[dict]) -> dict:
-    from .utils.environment import environment
     out = json.loads((ROOT / "acceptance" / "run_manifest_template.json").read_text())
-    lab = json.loads((ROOT / "config" / "lab.json").read_text())
+    lab = load_lab()
     runs = {p: _json(results / "s4" / p / "acceptance_run.json") for p in PROFILES}
     runs = {p: r for p, r in runs.items() if r}
     case_manifests = {f"{c}/{p}": _json(results / c / p / "run_manifest.json")
@@ -340,11 +329,8 @@ def manifest(results: Path, rows: list[dict], status: list[dict]) -> dict:
     now = datetime.now(timezone.utc)
     out.update(
         run_id=f"acceptance-merge-{now.strftime('%Y%m%dT%H%M%SZ')}", timestamp=now.isoformat(),
-        model_used_if_host_verified="claude-opus-5-5 (declared by the host session; DevKit requested GPT-6.3 Astra)",
-        git_revision=_git(), environment={**environment(), "worker_threads": 1,
-                                          "thread_env": {k: os.environ.get(k) for k in
-                                                         ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
-                                                          "VECLIB_MAXIMUM_THREADS", "POLARS_MAX_THREADS")}},
+        git_revision=_git_revision(),
+        environment={**environment(), "worker_threads": 1, "thread_env": current_thread_env()},
         seed={"barra": lab["barra"]["seed"], "ridge": lab["ridge"]["seed"]},
         scenario=["base", "timing", "invalid", "barra mask cases and coverage sweep (configs/barra)"],
         profile=sorted(runs), config_ref=sorted({r["config"] for r in runs.values()}),
@@ -402,7 +388,7 @@ def _headline(results: Path) -> str:
         if not summary:
             continue
         head = bench["headline_layout"]
-        cfg = yaml.safe_load(bench["config_text"])
+        cfg = _manifest_config(bench)
         shape = _bench_shape(results, p)
         rows = [s for s in summary if s["layout"] == head]
         alphas = int(head.split("x")[0]) * int(head.split("x")[1])
@@ -500,7 +486,7 @@ def _overhead_text(results: Path) -> str:
         if not summary:
             continue
         bench = _json(results / "s4" / p / "bench_manifest.json")
-        cfg = yaml.safe_load(bench["config_text"])
+        cfg = _manifest_config(bench)
         default, h0 = DEFAULT_MODE, str(cfg["history_days"][0])
         rows = [s for s in summary if s["layout"] == bench["headline_layout"]]
         single = [s for s in rows if s["mode"] == "single"]
@@ -612,7 +598,7 @@ def _bench_tables(results: Path) -> str:
                 if r["repeat"].startswith("timed"):
                     groups.setdefault((r["mode"], r["workers"], r["shard_days"]), []).append(float(r["wall_ms"]))
             first = back[0]
-            reps = yaml.safe_load(_json(results / "s4" / p / "bench_manifest.json").get("config_text", "") or "{}")
+            reps = _manifest_config(_json(results / "s4" / p / "bench_manifest.json"))
             out.append(f"\n**Engine backfill {p}** ({first['groups']} groups x {first['days']} days = "
                        f"{first['group_days']} group-days, `results/s4/{p}/backfill_scaling.csv`; P50/P95 by "
                        f"numpy linear percentile as everywhere in this report; "
@@ -628,7 +614,7 @@ def _bench_tables(results: Path) -> str:
 
 def _targets(results: Path) -> str:
     """Ridge warm refit per fit vs the prior-design targets (merge < 500 ms, solve < 50 ms): measured, not SLAs."""
-    lab = json.loads((ROOT / "config" / "lab.json").read_text())["benchmark"]
+    lab = load_lab()["benchmark"]
     rows = []
     for p in PROFILES:
         for r in _csv(results / "ridge" / p / "timings.csv"):
@@ -712,7 +698,7 @@ def _sweep(results: Path) -> str:
         man = _json(results / "ridge_sweep" / p / "sweep_manifest.json")
         if not summary:
             continue
-        cfg = yaml.safe_load(man.get("config_text", "") or "{}")
+        cfg = _manifest_config(man)
         runs = _csv(results / "ridge_sweep" / p / "sweep_runs.csv")
         first = runs[0] if runs else {}
         out.append(f"\n**Ridge K sweep {p}** (`results/ridge_sweep/{p}/`; N={first.get('n')}, {cfg.get('days')} use "
@@ -742,7 +728,7 @@ def write_report(results: Path, rows: list[dict], status: list[dict], man: dict)
         "\n### Where the fixed overhead comes from\n\n", _overhead_text(results),
         "\n## 2. Status: semantic, tolerance numerical, bitwise\n\n", _status_section(rows, status),
         "\n## 3. Measured benchmark tables\n", _bench_tables(results), _sweep(results),
-        "\n**Ridge prior-design targets** (config/lab.json benchmark; expectations, not SLAs):\n\n", _targets(results),
+        "\n**Ridge prior-design targets** (configs/lab.json benchmark; expectations, not SLAs):\n\n", _targets(results),
         "\n## 4. PIT, fallback and full/incremental proofs\n\n", _proofs(results),
         "\n### TC04 multi-value case (analyst EPS)\n\n", _multivalue(results),
         "\n## 5. Unmet production gates\n\n", "".join(f"- {g}\n" for g in UNMET_GATES),

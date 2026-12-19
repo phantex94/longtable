@@ -4,20 +4,11 @@ from __future__ import annotations
 import argparse
 import math
 import os
-from pathlib import Path
 
-import yaml
+from ..utils.config import READ_MODES, ROOT, ConfigError, read_yaml
+from ..utils.environment import blas_env
 
-from ..utils.config import READ_MODES, ConfigError
-
-ROOT = Path(__file__).resolve().parents[2]
 CONFIGS_DIR = ROOT / "configs"
-ENV_THREADS = {
-    "OMP_NUM_THREADS": "1",
-    "OPENBLAS_NUM_THREADS": "1",
-    "MKL_NUM_THREADS": "1",
-    "POLARS_MAX_THREADS": "1",
-}
 COMMAND_OF_CASE = {
     "alpha_check": "alpha check",
     "access_grid": "access grid",
@@ -86,10 +77,10 @@ def _shipped_configs() -> dict[str, list[str]]:
     for path in sorted(CONFIGS_DIR.glob("*/*.yaml")):
         rel = path.relative_to(ROOT).as_posix()
         try:
-            raw = yaml.safe_load(path.read_text()) or {}
-        except yaml.YAMLError:
+            raw, _ = read_yaml(path)
+        except ConfigError:
             raw = {}
-        case = raw.get("case") if isinstance(raw, dict) else None
+        case = raw.get("case")
         if case is None and path.parent.name == "access":
             key = "access grid"
         else:
@@ -281,7 +272,7 @@ def sizing_guide(
             "max_workers_ram": ram_workers,
             "workers": workers,
             "threads": 1,
-            "env": dict(ENV_THREADS),
+            "env": blas_env(1),
             "raw_budget_mb": raw_budget_mb,
             "release_engine": True,
         },

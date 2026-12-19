@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .owned import fresh, mark
+from .utils.config import lab as load_lab
 from .utils.environment import _environment, _git_revision
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -159,14 +160,14 @@ def main(argv: list[str] | None = None) -> int:
     core = [r for r in rows if f"{r['test_id']}:{r['variant']}" not in DEFERRED]
     all_pass = bool(core) and all(r["actual_status"] == "PASS" and r["numeric_pass"] != "false" for r in core)
     manifest = json.loads((ROOT / "acceptance" / "run_manifest_template.json").read_text())
-    lab = json.loads((ROOT / "config" / "lab.json").read_text())
+    lab = load_lab()
     modes = {k: v for k, v in parity.items() if isinstance(v, dict)}
     manifest.update(
         run_id=f"core-acceptance-{args.profile}-{started.strftime('%Y%m%dT%H%M%SZ')}",
-        timestamp=started.isoformat(), model_used_if_host_verified="claude-opus-5-5 (declared by the host session)",
+        timestamp=started.isoformat(),
         git_revision=_git_revision(), environment=_environment(),
         seed={"barra": lab["barra"]["seed"], "ridge": lab["ridge"]["seed"]}, scenario=["base", "timing", "invalid"],
-        profile=args.profile, config_ref=["config/lab.json", "config/datasets.json"],
+        profile=args.profile, config_ref=["configs/lab.json", "configs/datasets.json"],
         input_snapshot_ref=snapshot, commands=[" ".join(["python", "-m", "quant_engine.acceptance", "--profile",
                                                            args.profile]), " ".join(command[1:])],
         correctness_csv="results/core/correctness.csv", timings_csv=None,

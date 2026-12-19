@@ -27,7 +27,7 @@ class Inputs:
 
 @dataclass(frozen=True)
 class RidgeConfig:
-    """One ridge profile (mirrors config/lab.json); feature order is the generator's alpha order."""
+    """One ridge profile (mirrors configs/lab.json); feature order is the generator's alpha order."""
     profile: str
     days: int
     k: int

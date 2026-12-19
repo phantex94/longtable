@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-from ...utils.config import ROOT
+from ...utils.config import ROOT, read_yaml
 from ...utils.environment import STAGES, blas_env, environment
 from ...operators.multivalue.case import GROUPS, case_engine
 from ...operators.multivalue.config import MultivalueConfig
@@ -65,7 +65,7 @@ def _instruments(cfg) -> int:
 
 def _daily_yaml(cfg: MultivalueConfig, work: Path) -> Path:
     """The case YAML with this repetition's work dir (the fresh process reads its own config)."""
-    raw = yaml.safe_load(Path(cfg.source).read_text())
+    raw, _ = read_yaml(cfg.source)
     raw.update(fixture=str(cfg.fixture), work_dir=str(work), out_dir=str(work / "out"))
     path = work / "daily.yaml"
     path.write_text(yaml.safe_dump(raw, sort_keys=False))

@@ -1,8 +1,8 @@
 """Scale fixture: one Barra risk basis and many raw-alpha datasets for daily-update benchmarks.
 
 Arrays, seed, calendar, faults and manifest lines come from mock/generate.py
-(imported, never edited); shapes from config/lab.json barra.profiles. The
-fixture's Data Family folder copies config/families plus barra/raw_alpha per dataset.
+(imported, never edited); shapes from configs/lab.json barra.profiles. The
+fixture's Data Family folder copies configs/families plus barra/raw_alpha per dataset.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ FAMILIES = "families"   # Data Family folder inside the fixture (LT-003 registry
 class ScaleFixture:
     """`datasets` raw-alpha datasets of `alphas_per_dataset` columns on one shared exposure/weight."""
     root: Path
-    barra_profile: str          # config/lab.json barra.profiles key: n, p, mask_groups, coverage
+    barra_profile: str          # configs/lab.json barra.profiles key: n, p, mask_groups, coverage
     days: int
     datasets: int
     alphas_per_dataset: int
@@ -60,17 +60,17 @@ def _lab() -> dict:
 
 def registry(fx: ScaleFixture) -> dict:
     """Manifest specs of the derived datasets (mock/generate.py's DATASETS format, copied from barra/raw_alpha)."""
-    base = json.loads((ROOT / "config" / "datasets.json").read_text())["datasets"]
+    base = json.loads((ROOT / "configs" / "datasets.json").read_text())["datasets"]
     return {fx.dataset(g): dict(base[RAW_ALPHA]) for g in range(fx.datasets)}
 
 
 def write_families(root: Path, fx: ScaleFixture) -> Path:
-    """`<root>/families`: config/families plus a copy of the barra/raw_alpha family per derived dataset."""
+    """`<root>/families`: configs/families plus a copy of the barra/raw_alpha family per derived dataset."""
     folder = Path(root) / FAMILIES
     if folder.exists():
         shutil.rmtree(folder) if owned(root) else clear(folder)
-    shutil.copytree(ROOT / "config" / "families", folder)
-    family = (ROOT / "config" / "families" / f"{RAW_ALPHA}.json").read_text()
+    shutil.copytree(ROOT / "configs" / "families", folder)
+    family = (ROOT / "configs" / "families" / f"{RAW_ALPHA}.json").read_text()
     for g in range(fx.datasets):
         path = folder / f"{fx.dataset(g)}.json"
         path.parent.mkdir(parents=True, exist_ok=True)

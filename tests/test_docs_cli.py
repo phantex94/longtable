@@ -88,7 +88,7 @@ def test_documented_tiny_commands_run(tmp_path):
     runs = sorted((shlex.split(t)[3:] for t in shown), key=lambda a: EXECUTE_ORDER.index(_kind(a))
                   if _kind(a) in EXECUTE_ORDER else 99)
     # Config paths and run records are relative to the installed engine root.
-    for folder in ("quant_engine", "mock", "config", "configs", "alphas", "reference"):
+    for folder in ("quant_engine", "mock", "configs", "alphas", "reference"):
         shutil.copytree(ROOT / folder, tmp_path / folder, ignore=shutil.ignore_patterns("__pycache__"))
     executed = []
     for argv in runs:

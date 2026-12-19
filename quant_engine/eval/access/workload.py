@@ -30,7 +30,7 @@ from ...storage import OutputStore
 from ...temporal import Calendar
 from ...utils.config import ConfigError, list_of, path_of, read_yaml, take, typed
 from ...utils.environment import blas_env, cluster_aggregate_rss_mb, current_rss_mb, environment, peak_rss_mb
-from ...utils.execution import contiguous_ranges, release_engine, run_groups_dask
+from ...utils.execution import contiguous_ranges, local_client, release_engine, run_groups_dask
 from .workload_alphas import BASE_OUTPUTS, make_heavy_single_alphas, make_multi_alpha, make_single_alphas
 from .workload_fixture import D4_EVENTS, FixtureSpec, build_workload_fixture
 
@@ -895,8 +895,6 @@ def run_workload(cfg: WorkloadConfig) -> dict:
 
     # ------------------------------------------------------------------ TC-B5
     if "TC-B5" in cfg.cases:
-        from dask.distributed import Client, LocalCluster
-
         details["TC-B5"] = {}
         _log("[workload] running TC-B5 B5_heavy_1x1 / single_process...")
         b5_heavy_alphas = make_heavy_single_alphas(1, fx.backdays, prefix="b5_heavy")
@@ -908,11 +906,8 @@ def run_workload(cfg: WorkloadConfig) -> dict:
         )
 
         _log(f"[workload] starting LocalCluster(workers={cfg.dask_workers}, processes=True) for TC-B5...")
-        cluster = LocalCluster(n_workers=cfg.dask_workers, threads_per_worker=1, processes=True,
-                               dashboard_address=None, env=blas_env(cfg.threads), silence_logs=40)
-        client = Client(cluster)
-        client.run(lambda: __import__("quant_engine.eval.access.workload"))
-        try:
+        with local_client(cfg.dask_workers, cfg.threads) as client:
+            client.run(lambda: __import__("quant_engine.eval.access.workload"))
             for kind, label, out_n, ref_tag, group_name, atol in (
                 ("b1", "B1_1x1", 1, "tc_b1", "b1_000", 1e-10),
                 ("b3", "B3_1x10_vec", 10, "tc_b3_vec", "b3_vec", 1e-10),
@@ -956,25 +951,17 @@ def run_workload(cfg: WorkloadConfig) -> dict:
                          f"(speedup={row_t['speedup_vs_single']}x), "
                          f"opens={row_t['opens']} (halo={row_t['halo_ratio']}x), "
                          f"agg_rss={row_t['aggregate_rss_mb']} MB, parity_ok={parity['parity_ok']}")
-        finally:
-            client.close()
-            cluster.close()
 
     # ------------------------------------------------------------------ TC-B6
     if "TC-B6" in cfg.cases:
-        from dask.distributed import Client, LocalCluster
-
         details["TC-B6"] = {}
         b6_alphas = make_heavy_single_alphas(cfg.b6_alphas, fx.backdays, prefix="b6_heavy")
         b6_groups = tuple(a.meta.name for a in b6_alphas)
 
         _log(f"[workload] starting LocalCluster(workers={cfg.dask_workers}, processes=True) for TC-B6 "
              f"({cfg.b6_alphas} heavy alphas, windows={list(cfg.b6_short_days)}d)...")
-        cluster = LocalCluster(n_workers=cfg.dask_workers, threads_per_worker=1, processes=True,
-                               dashboard_address=None, env=blas_env(cfg.threads), silence_logs=40)
-        client = Client(cluster)
-        client.run(lambda: __import__("quant_engine.eval.access.workload"))
-        try:
+        with local_client(cfg.dask_workers, cfg.threads) as client:
+            client.run(lambda: __import__("quant_engine.eval.access.workload"))
             for w_days in cfg.b6_short_days:
                 span_days = use_days[-w_days:]
                 ideal_w = _ideal_opens(fixture_root, b6_alphas[:1], span_days)
@@ -1040,9 +1027,6 @@ def run_workload(cfg: WorkloadConfig) -> dict:
                          f"sched={row_arm['scheduling_ms']} ms), opens={row_arm['opens']} "
                          f"(halo={row_arm['halo_ratio']}x), agg_rss={row_arm['aggregate_rss_mb']} MB, "
                          f"parity_ok={parity['parity_ok']}")
-        finally:
-            client.close()
-            cluster.close()
 
     csv_path = cfg.work_dir / "workload_metrics.csv"
     with csv_path.open("w", newline="") as handle:

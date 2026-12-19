@@ -26,7 +26,7 @@ Edits here never change the business contract, acceptance thresholds or referenc
 - AGENTS.md: reading-order item 0 says LT-003 ranks above the other DevKit documents and that alphas read through
   Data Families and ctx. Reason: frank's priority rule of 2026-12-18. No contract, threshold or reference change.
 - README.md, mock/README.md, IMPLEMENTATION_PLAN.md §4b, quant_engine/README.md, quant_engine/barra/README.md,
-  quant_engine/ridge/README.md: describe the access layer (config/families, alphas/, mock/tc03.py, ctx reads of
+  quant_engine/ridge/README.md: describe the access layer (configs/families, alphas/, mock/tc03.py, ctx reads of
   Barra and Ridge, `--case access`). Reason: code changed in the same commit (frank's docs-with-code rule).
 - acceptance/test_matrix.csv: added the Access rows A01..A13 and LT003-S5 (TC03 as registered in LT-003 §9).
   Reason: TC03 is new acceptance scope; no existing row, threshold or reference changed.

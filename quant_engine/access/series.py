@@ -62,14 +62,6 @@ class AlignedSeries:
         return self.raw if self.raw is not None else np.where(self.observed_valid, self.values, np.nan)
 
     @property
-    def base_filled(self) -> np.ndarray:
-        return self.raw_filled if self.raw_filled is not None else np.zeros_like(self.observed_valid)
-
-    @property
-    def original_valid(self) -> np.ndarray:
-        return self.observed_valid
-
-    @property
     def absent_fields(self) -> np.ndarray:
         return self.field_absent if self.field_absent is not None else np.zeros_like(self.observed_valid)
 

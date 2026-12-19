@@ -129,10 +129,10 @@ def main_barra(profile: str, config_path: Path | None, out: Path | None = None) 
     rel = out.relative_to(ROOT) if out.is_relative_to(ROOT) else out
     manifest.update(
         run_id=f"barra-acceptance-{profile}-{started.strftime('%Y%m%dT%H%M%SZ')}", timestamp=started.isoformat(),
-        model_used_if_host_verified="claude-opus-5-5 (declared by the host session)", git_revision=revision or None,
+        git_revision=revision or None,
         environment={**environment(), "worker_threads": config.dask.threads_per_worker}, seed=config.seed,
         scenario=[v.name for v in config.variants], profile=profile, config_ref=[str(config.source),
-                                                                                 "config/lab.json"],
+                                                                                 "configs/lab.json"],
         input_snapshot_ref=f"mock/generate.py barra {profile}, {config.shape['days']} days (rebuilt under "
                            f"{config.work_dir.relative_to(ROOT) if config.work_dir.is_relative_to(ROOT) else 'the --out folder'})",
         commands=[f"python -m quant_engine.acceptance --profile {profile} --case barra",

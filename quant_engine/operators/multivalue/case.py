@@ -16,7 +16,7 @@ AGGREGATES = {
     "median": {"how": "median", "field": "eps"},
     "dispersion": {"how": "dispersion", "field": "eps"},
     "latest": {"how": "latest", "field": "eps"},
-    "trimmed_fy1": {"how": "custom:quant_engine.multivalue.alphas:trimmed_mean", "field": "eps", "fiscal": "fy1"},
+    "trimmed_fy1": {"how": "custom:quant_engine.operators.multivalue.alphas:trimmed_mean", "field": "eps", "fiscal": "fy1"},
     "target_mean": {"how": "mean", "field": "price_target"},
 }
 GROUPS = ("mv_active", "mv_direct", "mv_agg", "mv_spread")

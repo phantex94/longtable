@@ -1,5 +1,5 @@
 # Daily-update latency benchmark, realistic: 1000 alphas over 200 raw-alpha datasets at Barra realistic density
-# (N=3000, p=60, 20 masks, 95% coverage; config/lab.json, seed unchanged). Every timed run is one row.
+# (N=3000, p=60, 20 masks, 95% coverage; configs/lab.json, seed unchanged). Every timed run is one row.
 case: benchmark
 profile: realistic
 work_dir: data/benchmark/realistic     # fixtures, base stores, repetition copies (gitignored, deleted)

@@ -11,7 +11,6 @@ import json
 import math
 import os
 import platform
-import resource
 import shutil
 import subprocess
 import sys
@@ -32,13 +31,12 @@ from ...access.alpha import Alpha, AlphaMeta, ReadDecl
 from ...access.context import DataAccess
 from ...access.family import FamilyRegistry
 from ...access.symbols import SymbolMaster
+from ...utils.config import ROOT, ConfigError, list_of, path_of, read_yaml, take, typed
+from ...utils.environment import blas_env, current_thread_env, peak_rss_mb
 
-ROOT = Path(__file__).resolve().parents[3]
 ROUTES = ("independent", "shared_scan", "shared_map", "shared_block", "shared_ring", "dask_time_slices")
 MASKS = ("correlated", "independent")
 MAPPINGS = ("identity", "symbol_master")
-THREAD_ENV = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS",
-              "POLARS_MAX_THREADS", "NUMEXPR_NUM_THREADS")
 GROUP = "bench"
 SUMMED = ("opens", "bytes_read", "file_bytes", "column_chunks", "rows_decoded", "raw_hits", "raw_misses",
           "raw_evictions", "raw_rebuilds", "layout_builds", "map_builds", "map_hits", "map_evictions", "block_builds",
@@ -50,10 +48,6 @@ CSV_COLUMNS = ("cell", "alphas", "families", "coverage", "mask", "window", "tick
                "block_hits", "layout_builds", "raw_evictions", "raw_rebuilds", "map_evictions", "axes_built",
                "scan_ms", "layout_ms", "map_ms", "gather_ms", "align_ms", "context_ms", "alpha_ms", "peak_rss_mb",
                "rss_scope", "families_touched", "output_rows", "outputs_equal", "reference_route", "dataset")
-
-
-class BenchConfigError(ValueError):
-    """Invalid benchmark config; names the file and the dotted field."""
 
 
 @dataclass(frozen=True)
@@ -104,82 +98,72 @@ class BenchConfig:
         return max(self.grid["windows"]) + self.days + 2
 
 
-def _need(cond: bool, src: str, field: str, why: str) -> None:
-    if not cond:
-        raise BenchConfigError(f"{src}: '{field}' {why}")
-
-
-def _ints(raw, src, field, low=1) -> list:
-    _need(isinstance(raw, list) and raw and all(isinstance(v, int) and v >= low for v in raw), src, field,
-          f"must be a non-empty list of integers >= {low}")
-    return list(raw)
-
-
-def _path(value, src, field) -> Path:
-    _need(isinstance(value, str) and value, src, field, "must be a path")
-    p = Path(value)
-    return p if p.is_absolute() else ROOT / p
-
-
-KEYS = {"seed", "tickers", "days", "repeats", "reads_per_alpha", "instrument_mapping", "start", "nan_rate",
-        "data_dir", "out_dir", "scratch_dir", "grid", "pinned", "routes", "access", "dask", "budget", "isolate"}
+KEYS = ("seed", "tickers", "days", "repeats", "reads_per_alpha", "instrument_mapping", "start", "nan_rate",
+        "data_dir", "out_dir", "scratch_dir", "grid", "pinned", "routes", "access", "dask", "budget", "isolate")
 
 
 def parse_config(raw: dict, src: str = "<dict>") -> BenchConfig:
-    """Validate a mapping (from YAML) into a BenchConfig; every field is required."""
-    _need(isinstance(raw, dict), src, "<root>", "must be a mapping")
-    _need(not set(raw) - KEYS, src, ",".join(sorted(set(raw) - KEYS)), "is not a benchmark field")
-    _need(not KEYS - set(raw), src, ",".join(sorted(KEYS - set(raw))), "is missing")
-    for k in ("seed", "tickers", "days", "repeats", "reads_per_alpha"):
-        _need(isinstance(raw[k], int) and raw[k] >= (0 if k == "seed" else 1), src, k, "must be a positive integer")
-    _need(raw["instrument_mapping"] in MAPPINGS, src, "instrument_mapping", f"must be one of {MAPPINGS}")
-    _need(isinstance(raw["nan_rate"], (int, float)) and 0 <= raw["nan_rate"] < 1, src, "nan_rate", "must be in [0, 1)")
+    """Validate a grid config before creating datasets or starting worker processes."""
+    take(raw, KEYS, "", src)
+    sizes = {k: typed(raw[k], int, k, src, low=1) for k in ("tickers", "days", "repeats", "reads_per_alpha")}
+    nan_rate = typed(raw["nan_rate"], float, "nan_rate", src)
+    if not 0 <= nan_rate < 1:
+        raise ConfigError(f"{src}: 'nan_rate' must be in [0, 1)")
     try:
         date.fromisoformat(str(raw["start"]))
-    except ValueError:
-        _need(False, src, "start", "must be an ISO date")
-    g = raw["grid"]
-    _need(isinstance(g, dict) and set(g) == {"alphas", "families", "coverage", "masks", "windows"}, src, "grid",
-          "needs exactly alphas, families, coverage, masks, windows")
-    grid = {"alphas": _ints(g["alphas"], src, "grid.alphas"),
-            "families": _ints(g["families"], src, "grid.families", raw["reads_per_alpha"]),
-            "windows": _ints(g["windows"], src, "grid.windows")}
-    _need(isinstance(g["coverage"], list) and g["coverage"] and
-          all(isinstance(c, (int, float)) and 0 < c <= 1 for c in g["coverage"]), src, "grid.coverage",
-          "must be a non-empty list in (0, 1]")
-    _need(isinstance(g["masks"], list) and g["masks"] and set(g["masks"]) <= set(MASKS), src, "grid.masks",
-          f"must be a non-empty subset of {MASKS}")
-    grid["coverage"], grid["masks"] = [float(c) for c in g["coverage"]], list(g["masks"])
+    except ValueError as exc:
+        raise ConfigError(f"{src}: 'start' must be an ISO date") from exc
+
+    g = take(raw["grid"], ("alphas", "families", "coverage", "masks", "windows"), "grid.", src)
+    grid = {
+        "alphas": list_of(g["alphas"], int, "grid.alphas", src, low=1),
+        "families": list_of(g["families"], int, "grid.families", src, low=sizes["reads_per_alpha"]),
+        "windows": list_of(g["windows"], int, "grid.windows", src, low=1),
+        "coverage": list_of(g["coverage"], float, "grid.coverage", src),
+        "masks": list_of(g["masks"], str, "grid.masks", src, choices=MASKS),
+    }
+    if not all(0 < c <= 1 for c in grid["coverage"]):
+        raise ConfigError(f"{src}: 'grid.coverage' values must be in (0, 1]")
     pinned = []
-    for i, p in enumerate(raw["pinned"] or []):
-        _need(isinstance(p, dict) and set(p) == {"alphas", "families", "coverage", "mask", "window"}, src,
-              f"pinned[{i}]", "needs alphas, families, coverage, mask, window")
-        cell = Cell(p["alphas"], p["families"], float(p["coverage"]), p["mask"], p["window"])
-        _need(cell in grid_cells(grid), src, f"pinned[{i}]", "must be a cell of the grid")
-        pinned.append(cell)
-    _need(isinstance(raw["routes"], list) and raw["routes"] and set(raw["routes"]) <= set(ROUTES), src, "routes",
-          f"must be a non-empty subset of {ROUTES}")
-    acc, dk, bud = raw["access"], raw["dask"], raw["budget"]
-    _need(isinstance(acc, dict) and set(acc) == {"independent_cache", "raw_budget_mb", "map_budget_mb",
-                                                 "block_budget_mb"}, src, "access",
-          "needs independent_cache, raw_budget_mb, map_budget_mb, block_budget_mb")
-    _need(isinstance(dk, dict) and set(dk) == {"shards"} and isinstance(dk["shards"], int) and dk["shards"] >= 1,
-          src, "dask", "needs shards >= 1")
-    _need(isinstance(bud, dict) and set(bud) == {"per_cell_s", "total_s", "disk_gb", "child_timeout_s", "safety"}
-          and all(isinstance(v, (int, float)) and v > 0 for v in bud.values()), src, "budget",
-          "needs positive per_cell_s, total_s, disk_gb, child_timeout_s, safety")
-    return BenchConfig(src, raw["seed"], raw["tickers"], raw["days"], raw["repeats"], raw["reads_per_alpha"],
-                       raw["instrument_mapping"], str(raw["start"]), float(raw["nan_rate"]),
-                       _path(raw["data_dir"], src, "data_dir"), _path(raw["out_dir"], src, "out_dir"),
-                       _path(raw["scratch_dir"], src, "scratch_dir"), grid, tuple(pinned), tuple(raw["routes"]),
-                       bool(acc["independent_cache"]), float(acc["raw_budget_mb"]), float(acc["map_budget_mb"]),
-                       float(acc["block_budget_mb"]), dk["shards"], float(bud["per_cell_s"]), float(bud["total_s"]),
-                       float(bud["disk_gb"]), float(bud["child_timeout_s"]), float(bud["safety"]), bool(raw["isolate"]))
+    for i, item in enumerate(typed(raw["pinned"], list, "pinned", src)):
+        field = f"pinned[{i}]"
+        p = take(item, ("alphas", "families", "coverage", "mask", "window"), f"{field}.", src)
+        pinned.append(Cell(
+            typed(p["alphas"], int, f"{field}.alphas", src, choices=grid["alphas"]),
+            typed(p["families"], int, f"{field}.families", src, choices=grid["families"]),
+            typed(p["coverage"], float, f"{field}.coverage", src, choices=grid["coverage"]),
+            typed(p["mask"], str, f"{field}.mask", src, choices=grid["masks"]),
+            typed(p["window"], int, f"{field}.window", src, choices=grid["windows"]),
+        ))
+
+    paths = {}
+    for key in ("data_dir", "out_dir", "scratch_dir"):
+        if raw[key] == "":
+            raise ConfigError(f"{src}: '{key}' must be a path")
+        paths[key] = path_of(raw[key], key, src)
+    cache_keys = ("raw_budget_mb", "map_budget_mb", "block_budget_mb")
+    acc = take(raw["access"], ("independent_cache", *cache_keys), "access.", src)
+    dk = take(raw["dask"], ("shards",), "dask.", src)
+    limits = take(raw["budget"], ("per_cell_s", "total_s", "disk_gb", "child_timeout_s", "safety"), "budget.", src)
+    budget = {k: typed(v, float, f"budget.{k}", src) for k, v in limits.items()}
+    for key, value in budget.items():
+        if not value > 0:
+            raise ConfigError(f"{src}: 'budget.{key}' must be positive")
+    return BenchConfig(
+        source=src, seed=typed(raw["seed"], int, "seed", src, low=0), **sizes, **paths,
+        instrument_mapping=typed(raw["instrument_mapping"], str, "instrument_mapping", src, choices=MAPPINGS),
+        start=str(raw["start"]), nan_rate=nan_rate, grid=grid, pinned=tuple(pinned),
+        routes=list_of(raw["routes"], str, "routes", src, choices=ROUTES),
+        independent_cache=typed(acc["independent_cache"], bool, "access.independent_cache", src),
+        **{k: typed(acc[k], float, f"access.{k}", src, low=0) for k in cache_keys},
+        dask_shards=typed(dk["shards"], int, "dask.shards", src, low=1),
+        **budget, isolate=typed(raw["isolate"], bool, "isolate", src),
+    )
 
 
 def load_config(path: Path | str, **overrides) -> BenchConfig:
-    path = Path(path)
-    cfg = parse_config(yaml.safe_load(path.read_text()), str(path))
+    raw, _ = read_yaml(path)
+    cfg = parse_config(raw, str(path))
     return replace(cfg, **overrides) if overrides else cfg
 
 
@@ -413,11 +397,6 @@ def dask_body(cfg: BenchConfig, root: Path, cell: Cell, days: tuple[date, ...]) 
     return outputs, total
 
 
-def peak_rss_mb() -> float:
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return rss / 2**20 if sys.platform == "darwin" else rss / 1024
-
-
 def run_cell_route(cfg: BenchConfig, cell: Cell, route: str, out_npz: Path) -> dict:
     """Plan once (untimed), then R measured repeats of the route; writes outputs to out_npz and returns metrics."""
     t_child = time.perf_counter()
@@ -503,10 +482,6 @@ def config_from_json(raw: dict) -> BenchConfig:
     return BenchConfig(**raw)
 
 
-def thread_env() -> dict:
-    return {k: "1" for k in THREAD_ENV}
-
-
 def run_child(cfg: BenchConfig, cell: Cell, route: str, tag: str) -> dict:
     """One cell x route: a subprocess (isolate) or in-process; result dict with status."""
     cfg.scratch_dir.mkdir(parents=True, exist_ok=True)
@@ -522,7 +497,7 @@ def run_child(cfg: BenchConfig, cell: Cell, route: str, tag: str) -> dict:
     cfg_file.write_text(json.dumps(config_to_json(cfg)))
     cmd = [sys.executable, "-m", "quant_engine.eval.access.bench", "--child-config", str(cfg_file), "--child-cell",
            json.dumps(asdict(cell)), "--child-route", route, "--child-out", str(npz), "--child-result", str(res)]
-    env = {**os.environ, **thread_env(), "PYTHONPATH": str(ROOT)}
+    env = {**os.environ, **blas_env(1), "PYTHONPATH": str(ROOT)}
     try:
         proc = subprocess.run(cmd, env=env, cwd=ROOT, capture_output=True, text=True, timeout=cfg.child_timeout_s)
     except subprocess.TimeoutExpired:
@@ -588,7 +563,7 @@ def environment(cfg: BenchConfig, argv: list[str]) -> dict:
             "ram_gb": round(mem / 2**30, 1) if mem else None, "python": sys.version.split()[0],
             "packages": {"numpy": np.__version__, "polars": pl.__version__, "pyarrow": pyarrow.__version__,
                          "dask": dask.__version__, "pyyaml": yaml.__version__},
-            "child_thread_env": thread_env() if cfg.isolate else {k: os.environ.get(k) for k in THREAD_ENV},
+            "child_thread_env": blas_env(1) if cfg.isolate else current_thread_env(),
             "seed": cfg.seed, "config": cfg.source, "command": " ".join([sys.executable, *argv]),
             "page_cache": "warm, not purged between repeats or routes (OS file cache state not controlled)"}
 

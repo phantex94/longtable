@@ -17,7 +17,7 @@ from ..fixtures import manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = os.environ.get("QE_BARRA_PROFILE", "tiny")
-SHAPE = json.loads((ROOT / "config" / "lab.json").read_text())["barra"]["profiles"][PROFILE]
+SHAPE = json.loads((ROOT / "configs" / "lab.json").read_text())["barra"]["profiles"][PROFILE]
 if os.environ.get("QE_BARRA_DAYS"):          # large profile: lab.json shape with more days (configs/barra/large.yaml)
     SHAPE = {**SHAPE, "days": int(os.environ["QE_BARRA_DAYS"])}
 REF_EVERY = int(os.environ.get("QE_BARRA_REF_EVERY", "0"))   # 0 = reference checks on every day

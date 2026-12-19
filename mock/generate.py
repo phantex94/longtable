@@ -14,8 +14,8 @@ import sys
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-LAB = json.loads((ROOT / "config/lab.json").read_text())
-DATASETS = json.loads((ROOT / "config/datasets.json").read_text())["datasets"]
+LAB = json.loads((ROOT / "configs/lab.json").read_text())
+DATASETS = json.loads((ROOT / "configs/datasets.json").read_text())["datasets"]
 TZ = timezone(timedelta(hours=8))
 HOLIDAYS = {date(2020, 1, 20)}
 

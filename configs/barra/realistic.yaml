@@ -1,4 +1,4 @@
-# Barra large profile: config/lab.json barra.profiles.realistic shape (N=3000, p=60, M=400, 20 masks, 95%)
+# Barra large profile: configs/lab.json barra.profiles.realistic shape (N=3000, p=60, M=400, 20 masks, 95%)
 # with 300 days (frank's brief; lab.json lists 252). The B suite runs here too: engine runs, statuses and
 # fallbacks on every day; the reference-heavy checks (B01-B08) on the first 10 use days + every 30th.
 case: barra

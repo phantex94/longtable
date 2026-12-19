@@ -13,8 +13,9 @@ from quant_engine.access import FamilyRegistry
 from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, Status
 from quant_engine.operators.barra import BarraRunner, NoCache, barra_spec
 from quant_engine.eval.barra.evaluate import evaluate_day
-from quant_engine.eval.barra.pipeline import compare_stores, run_dask, start_cluster, use_days
+from quant_engine.eval.barra.pipeline import compare_stores, run_dask, use_days
 from quant_engine.storage import InjectedCrash
+from quant_engine.utils.execution import local_client
 
 from . import helpers as bh
 from .helpers import BUDGET, POLICY, PROFILE, SHAPE, ROOT
@@ -238,7 +239,7 @@ def test_b10_cache_on_off_and_version_change(barra_fx, tmp_path):
     off = bh.run(fx, tmp_path / "off", cache=NoCache())
     par = compare_stores(on.store, off.store)
     assert par["bitwise_equal"]
-    reg = FamilyRegistry.load(ROOT / "config" / "families")
+    reg = FamilyRegistry.load(ROOT / "configs" / "families")
     runner = BarraRunner(path="B3")
     day = use_days(fx)[0]
     for k in range(2):
@@ -290,8 +291,7 @@ def test_b11_dask_full_incremental_restart(barra_fx, tmp_path, evidence, dask_cl
             assert all(isinstance(b, dict) and "statuses" in b for b in blocks)
             report[f"dask_w{workers}_s{shard}"] = compare_stores(store, full.store)
 
-    cluster, single = start_cluster(1, 1)
-    with cluster, single:
+    with local_client(1, set_as_default=False) as single:
         check_shards(single, 1)
     check_shards(dask_client, 2)
     (evidence / f"barra_parity_{PROFILE}.json").write_text(json.dumps(report, indent=2))
@@ -317,7 +317,7 @@ def test_b12_round_trip_and_reattempt(barra_fx, tmp_path):
     again = bh.run(fx, res.store, days=[day])
     assert (res.store / "receipts.jsonl").read_text() == lines         # idempotent retry, nothing re-published
     assert asdict(again.receipts[day.isoformat()]) == asdict(res.receipts[day.isoformat()])
-    reg = FamilyRegistry.load(ROOT / "config" / "families")
+    reg = FamilyRegistry.load(ROOT / "configs" / "families")
     for crash in ("after_stage", "after_publish"):
         store_root = tmp_path / crash
         runner = BarraRunner(path="B3")
@@ -335,7 +335,7 @@ def test_b12_round_trip_and_reattempt(barra_fx, tmp_path):
 @pytest.mark.acceptance("B10", variant="basis_identity_across_inputs")
 def test_b10_one_runner_never_reuses_a_basis_across_inputs(barra_fx, tmp_path):
     from quant_engine.api import Reason, Refusal
-    reg = FamilyRegistry.load(ROOT / "config" / "families")
+    reg = FamilyRegistry.load(ROOT / "configs" / "families")
     base, rankdef = barra_fx("base"), barra_fx("rankdef", mask_case="rank_deficient")
     day = use_days(base)[0]
     shared = BarraRunner(path="B3")

@@ -258,9 +258,9 @@ class SweepConfig:
     """Ridge K sweep at the profile's N: single process vs Dask threads / processes per K (quant_engine/eval/ridge/sweep.py)."""
     source: str
     text: str
-    profile: str                   # config/lab.json ridge profile (n, warmup, gap, refit rule, rolling L, lambda)
+    profile: str                   # configs/lab.json ridge profile (n, warmup, gap, refit rule, rolling L, lambda)
     days: int                      # use days of the sweep fixtures
-    k: tuple[int, ...]             # config/lab.json ridge.k_sweep
+    k: tuple[int, ...]             # configs/lab.json ridge.k_sweep
     ridge_config: Path             # inputs + series (configs/ridge/<profile>.yaml)
     work_dir: Path
     out_dir: Path

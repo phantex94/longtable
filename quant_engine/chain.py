@@ -23,6 +23,7 @@ from .config import ROOT, ConfigError, PipelineConfig
 from .owned import clear, fresh, mark
 from .scale import FAMILIES, ScaleFixture, build as build_scale, complete, write_families
 from .utils import fallback_logging
+from .utils.execution import local_client
 
 PARTS = "parts"
 
@@ -145,14 +146,6 @@ def status_counts(cfg: PipelineConfig) -> dict[str, int]:
     return dict(sorted(out.items()))
 
 
-def _cluster(workers: int):
-    from distributed import Client, LocalCluster
-    from .utils.environment import blas_env
-    cluster = LocalCluster(n_workers=workers, threads_per_worker=1, processes=True, dashboard_address=None,
-                           env=blas_env(1), silence_logs=40)
-    return cluster, Client(cluster)
-
-
 @fallback_logging.operation()
 def run(cfg: PipelineConfig) -> dict:
     """Every use_day of the fixture in run.mode; returns status counts and wall time."""
@@ -183,13 +176,9 @@ def run(cfg: PipelineConfig) -> dict:
 
 
 def _book_sharded(cfg, book, store, days, *, topology: str = "contiguous") -> dict:
-    cluster, client = _cluster(cfg.run.workers)
-    try:
+    with local_client(cfg.run.workers) as client:
         return book_backfill(book, store, days, client=client, shard_days=cfg.run.shard_days,
                              block_days=cfg.run.block_days, topology=topology, workers=cfg.run.workers)
-    finally:
-        client.close()
-        cluster.close()
 
 
 @fallback_logging.operation()

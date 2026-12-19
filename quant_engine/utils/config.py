@@ -18,7 +18,7 @@ def take(raw: dict, keys: tuple[str, ...], where: str, src: str, optional: tuple
     """The mapping, refused on unknown or missing fields (optional ones may be absent)."""
     if not isinstance(raw, dict):
         raise ConfigError(f"{src}: '{where or '<root>'}' must be a mapping, got {type(raw).__name__}")
-    unknown = sorted(set(raw) - set(keys) - set(optional))
+    unknown = sorted(set(raw) - set(keys) - set(optional), key=str)
     missing = [k for k in keys if k not in raw]
     if unknown:
         raise ConfigError(f"{src}: unknown field(s) {', '.join(f'{where}{k}' for k in unknown)}")
@@ -64,14 +64,19 @@ def read_yaml(path: str | Path) -> tuple[dict, str]:
     if not path.is_file():
         raise ConfigError(f"{path}: config file not found")
     text = path.read_text()
+    return parse_yaml(text, str(path)), text
+
+
+def parse_yaml(text: str, src: str) -> dict:
+    """Validate YAML from a config file or a run manifest's embedded config text."""
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise ConfigError(f"{path}: not valid YAML ({exc})") from exc
+        raise ConfigError(f"{src}: not valid YAML ({exc})") from exc
     if not isinstance(raw, dict):
-        raise ConfigError(f"{path}: top level must be a mapping")
-    return raw, text
+        raise ConfigError(f"{src}: top level must be a mapping")
+    return raw
 
 
 def lab() -> dict:
-    return json.loads((ROOT / "config" / "lab.json").read_text())
+    return json.loads((ROOT / "configs" / "lab.json").read_text())

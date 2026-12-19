@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 
 ROOT = Path(__file__).resolve().parents[1]
-DATASETS = ROOT / "config" / "datasets.json"
+DATASETS = ROOT / "configs" / "datasets.json"
 
 
 def generate(out: Path, case: str, scenario: str, profile: str = "tiny") -> Path:
