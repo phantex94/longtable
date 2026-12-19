@@ -1,0 +1,14 @@
+{
+  "name": "example_multi_output",
+  "version": "1",
+  "level": "L1",
+  "outputs": ["sum_raw", "sum_dm", "sum_z"],
+  "reads": [
+    {"family": "example/a", "fields": ["value"], "lookback": 1},
+    {"family": "example/b", "fields": ["value"], "lookback": 1}
+  ],
+  "anchor": null,
+  "sample_policy": "include_filled",
+  "params": {"coverage": "union", "fill": 0},
+  "description": "LT-003 M4 example: multi-output ctx.emit(series.with_values(...)) with xs_demean and xs_zscore"
+}

@@ -93,6 +93,10 @@ def compare_store(a: Path, b: Path, *, legacy: bool = False) -> dict:
             if left != right and not (legacy and left is None):
                 out["bindings_exact"] = False
                 out["differences"].append({"key": key, "binding_field": field})
+        if legacy and isinstance(da["diagnostics"].get("evidence"), dict) and isinstance(db["diagnostics"].get("evidence"), dict):
+            for ev_field in ("inf_columns", "inf_by_column"):
+                if ev_field not in da["diagnostics"]["evidence"]:
+                    db["diagnostics"]["evidence"].pop(ev_field, None)
         if da != db:
             out["semantic_exact"] = False
             out["differences"].append({"key": key, "fields": sorted(k for k in da if da[k] != db.get(k))})

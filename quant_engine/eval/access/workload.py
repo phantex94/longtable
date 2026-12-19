@@ -590,14 +590,52 @@ def _verify_b4_pit_checks(fixture_root: Path, store_root: Path, group_name: str,
             "late_excluded_before": lay_b.late, "late_excluded_after": lay_v.late, "pit_ok": ok,
         })
 
-    # 3) +/-inf zero-volume day behavior check (Before M4: whole-group QUARANTINED)
+    # 3) +/-inf zero-volume day sanitization check (M4: FRESH with per-column inf_sanitized & healthy siblings)
     inf_days = []
     for item in manifest.get("d2_zero_vol_days", []):
         rec = store.receipt(group_name, item["use_day"], snap)
+        status = rec.status.value if rec else None
+        inf_sanitized = dict(rec.diagnostics.get("inf_sanitized", {})) if rec else {}
+        inf_total = int(rec.diagnostics.get("inf_sanitized_total", 0)) if rec else 0
+        marks_present = False
+        no_inf_emitted = False
+        siblings_healthy = False
+        sanitized_nan_exact = False
+        if rec is not None and rec.status == Status.FRESH:
+            frame = store.read(rec)
+            marks_present = all(
+                f"{c}__filled" in frame.columns and f"{c}__absent" in frame.columns
+                for c in BASE_OUTPUTS
+            )
+            no_inf_emitted = all(not np.isinf(frame[c].to_numpy()).any() for c in BASE_OUTPUTS)
+            sub = frame.filter(pl.col("instrument_id").is_in(item["instrument_ids"]))
+            siblings_healthy = (
+                all(int(np.isfinite(frame[c].to_numpy()).sum()) > 0 for c in BASE_OUTPUTS[:9])
+                and sub.height == len(item["instrument_ids"])
+                and all(np.isfinite(sub[c].to_numpy()).all() for c in BASE_OUTPUTS[:9])
+            )
+            sig9_sub = sub["sig_09"].to_numpy()
+            fill9_sub = sub["sig_09__filled"].to_numpy() if "sig_09__filled" in sub.columns else np.zeros(0, bool)
+            sanitized_nan_exact = (
+                sub.height == len(item["instrument_ids"])
+                and bool(np.isnan(sig9_sub).all())
+                and (not bool(fill9_sub.any()))
+            )
+        day_ok = (
+            status == "FRESH"
+            and inf_sanitized == {"sig_09": item["count"]}
+            and inf_total == item["count"]
+            and marks_present
+            and no_inf_emitted
+            and siblings_healthy
+            and sanitized_nan_exact
+        )
         inf_days.append({
             "use_day": item["use_day"], "zero_vol_rows": item["count"],
-            "status": rec.status.value if rec else None,
-            "inf_values": (rec.diagnostics.get("evidence", {}).get("inf_values") if rec else None),
+            "status": status, "inf_sanitized": inf_sanitized, "inf_sanitized_total": inf_total,
+            "marks_present": marks_present, "no_inf_emitted": no_inf_emitted,
+            "siblings_healthy": siblings_healthy, "sanitized_nan_exact": sanitized_nan_exact,
+            "ok": day_ok,
         })
 
     return {
@@ -606,7 +644,10 @@ def _verify_b4_pit_checks(fixture_root: Path, store_root: Path, group_name: str,
         "d4_late_known_at_checks": late_checks,
         "d4_late_known_at_pit_ok": bool(late_checks) and all(c["pit_ok"] for c in late_checks),
         "d2_zero_vol_inf_days": inf_days,
-        "inf_group_quarantined": bool(inf_days) and all(d["status"] == "QUARANTINED" for d in inf_days),
+        "inf_sanitized_ok": bool(inf_days) and all(d["ok"] for d in inf_days),
+        "inf_sanitized_total": sum(d["inf_sanitized_total"] for d in inf_days),
+        "marks_present_ok": bool(inf_days) and all(d["marks_present"] for d in inf_days),
+        "inf_group_quarantined": any(d["status"] == "QUARANTINED" for d in inf_days),
     }
 
 
@@ -769,9 +810,17 @@ def run_workload(cfg: WorkloadConfig) -> dict:
                 row = _row_from_run(case_id="TC-B3", variant=f"1x10_{variant}", topology="single_process",
                                     alphas_n=1, outputs_per_alpha=10, cfg=cfg, workers=1, shards=1,
                                     run=r_b3, ideal_opens=ideal_opens, store_root=s_b3, parity=parity, notes=notes)
+                b3_store = OutputStore(s_b3)
+                b3_rec = b3_store.receipt(f"b3_{variant}", use_days[0].isoformat(), snap)
+                b3_frame = b3_store.read(b3_rec) if b3_rec is not None else None
+                b3_marks_ok = (
+                    b3_frame is not None
+                    and all(f"{c}__filled" in b3_frame.columns and f"{c}__absent" in b3_frame.columns
+                            for c in BASE_OUTPUTS)
+                )
                 rows.append(row)
-                details["TC-B3"][f"1x10_{variant}"] = {**row, "parity_detail": parity}
-                if row["fresh_group_days"] != fx.days:
+                details["TC-B3"][f"1x10_{variant}"] = {**row, "parity_detail": parity, "marks_present": b3_marks_ok}
+                if row["fresh_group_days"] != fx.days or not b3_marks_ok:
                     all_checks_ok = False
                 _log(f"[workload] TC-B3 {variant} done: {row['total_wall_ms']:.0f} ms total, "
                      f"{row['median_day_ms']:.1f} ms/day, files={row['output_files']}, parity_ok={row['parity_ok']}")
@@ -811,16 +860,25 @@ def run_workload(cfg: WorkloadConfig) -> dict:
                 if isinstance(v, (int, float)):
                     inc_acc_sum[k] = inc_acc_sum.get(k, 0) + v
         b4_parity = compare_stores_numeric(s_b4_full, ["b4_stress"], s_b4_inc, ["b4_stress"], parity_days, snap)
-        b4_ok = (pit_checks["d4_revision_pit_ok"] and pit_checks["d4_late_known_at_pit_ok"]
-                 and b4_parity["parity_ok"])
-        if not b4_ok:
-            all_checks_ok = False
-        b4_note = (f"raw_budget_mb={cfg.b4_raw_budget_mb}; inf_quarantined={pit_checks['inf_group_quarantined']}; "
-                   f"parity_days={len(parity_days)}")
+        b4_note = (f"raw_budget_mb={cfg.b4_raw_budget_mb}; inf_sanitized_total={pit_checks['inf_sanitized_total']}; "
+                   f"marks_ok={pit_checks['marks_present_ok']}; parity_days={len(parity_days)}")
         row_b4 = _row_from_run(case_id="TC-B4", variant="1x10_stress", topology="single_process",
                                alphas_n=1, outputs_per_alpha=10, cfg=cfg, workers=1, shards=1,
                                run=r_b4_full, ideal_opens=ideal_opens, store_root=s_b4_full,
                                parity=b4_parity, notes=b4_note)
+        b4_ok = (
+            pit_checks["d4_revision_pit_ok"]
+            and pit_checks["d4_late_known_at_pit_ok"]
+            and pit_checks["inf_sanitized_ok"]
+            and pit_checks["marks_present_ok"]
+            and row_b4["quarantined_group_days"] == 0
+            and row_b4["fresh_group_days"] == fx.days
+            and b4_parity["parity_ok"]
+            and b4_parity["max_abs_diff"] == 0.0
+            and (b4_parity["min_rank_ic"] is None or b4_parity["min_rank_ic"] >= 1.0 - 1e-12)
+        )
+        if not b4_ok:
+            all_checks_ok = False
         rows.append(row_b4)
         details["TC-B4"] = {
             **row_b4,
@@ -830,7 +888,8 @@ def run_workload(cfg: WorkloadConfig) -> dict:
             "incremental_wall_ms": round((time.perf_counter() - t_inc) * 1e3, 2),
             "incremental_median_day_ms": round(float(np.median(inc_walls)), 3) if inc_walls else 0.0,
         }
-        _log(f"[workload] TC-B4 done: {row_b4['total_wall_ms']:.0f} ms, quarantined={row_b4['quarantined_group_days']}, "
+        _log(f"[workload] TC-B4 done: {row_b4['total_wall_ms']:.0f} ms, fresh={row_b4['fresh_group_days']}/{fx.days}, "
+             f"quarantined={row_b4['quarantined_group_days']}, inf_sanitized={pit_checks['inf_sanitized_total']}, "
              f"raw_evictions={row_b4['raw_evictions']}, rev_pit={pit_checks['d4_revision_pit_ok']}, "
              f"late_pit={pit_checks['d4_late_known_at_pit_ok']}, parity_ok={b4_parity['parity_ok']}")
 

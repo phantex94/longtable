@@ -28,9 +28,22 @@ QUARANTINE_REASONS = frozenset({Reason.INVALID_INPUT})
 RUNTIME_FALLBACK_REASONS = frozenset({Reason.PARENT_DEGRADED, Reason.MODEL_NOT_READY})
 
 
-def _check_finite(values: np.ndarray, label: str) -> None:
-    if np.isinf(values).any():
-        raise Refusal(Reason.INVALID_INPUT, {"source": label, "inf_values": int(np.isinf(values).sum())})
+def _check_finite(values: np.ndarray, label: str, columns: Sequence[str] | None = None) -> None:
+    if values.size and np.isinf(values).any():
+        mask = np.isinf(values)
+        evidence: dict[str, Any] = {"source": label, "inf_values": int(mask.sum())}
+        if columns is not None:
+            if values.ndim >= 2 and values.shape[-1] == len(columns):
+                counts = mask.reshape(-1, len(columns)).sum(axis=0)
+                bad = {col: int(cnt) for col, cnt in zip(columns, counts) if cnt}
+            elif len(columns) == 1:
+                bad = {columns[0]: int(mask.sum())}
+            else:
+                bad = {}
+            if bad:
+                evidence["inf_columns"] = list(bad)
+                evidence["inf_by_column"] = bad
+        raise Refusal(Reason.INVALID_INPUT, evidence)
 
 
 def _frame_values(frame: pl.DataFrame, columns: tuple[str, ...]) -> np.ndarray:
@@ -80,7 +93,7 @@ def load_aligned_day(plan: DayPlan, alpha: AlphaSpec, catalog: Catalog,
     for name, days in raw.items():
         stack, mask = [], []
         for src_ids, values in days:
-            _check_finite(values, name)
+            _check_finite(values, name, columns[name])
             gmap = gather_map(ids, src_ids, label=name)
             stack.append(gather(values, gmap))
             mask.append(gmap >= 0)
@@ -123,7 +136,8 @@ def _source_versions(plan: DayPlan) -> list[str]:
     return [v for parent in plan.parents for v in _source_versions(parent)]
 
 
-def run_operator(block: AlignedBlock, operator: Operator, params: Mapping[str, Any]) -> OperatorResult:
+def run_operator(block: AlignedBlock, operator: Operator, params: Mapping[str, Any],
+                 outputs: Sequence[str] | None = None) -> OperatorResult:
     """Run one kernel on one block and check its output contract."""
     ids, values, *extra = operator.fn(block, dict(params))
     provenance = dict(extra[0]) if extra else {}
@@ -147,7 +161,8 @@ def run_operator(block: AlignedBlock, operator: Operator, params: Mapping[str, A
                 raise Refusal(Reason.INVALID_INPUT, {"operator": operator.name, "mark": k, "shape": list(arr.shape)})
             checked[k] = arr[order] if order is not None else arr
         provenance["marks"] = checked
-    _check_finite(values, f"{operator.name}:output")
+    col_names = outputs if outputs is not None else getattr(operator.context, "outputs", None)
+    _check_finite(values, f"{operator.name}:output", columns=col_names)
     return OperatorResult(sorted_ids, values, (), Status.FRESH, provenance)
 
 
@@ -244,6 +259,7 @@ class Engine:
         self._block_frames: dict[tuple[str, date], pl.DataFrame] = {}
         self._checked_receipts: set[tuple[str, int]] = set()
         self._model_refs: dict[tuple[str, date], str | None] = {}  # operator provenance (L2 model id)
+        self._compute_diag: dict[tuple[str, date], dict[str, Any]] = {}  # compute diagnostics (e.g. inf_sanitized)
         self._evidence: dict[tuple[str, date], dict] = {}
         self._manifest_planner = Planner(catalog, calendar, dag, watch=self.watch)
         self._bindings: dict[str, dict] = {}
@@ -357,11 +373,18 @@ class Engine:
                 block = load_aligned_day(plan, alpha, self.catalog, parents)
         t1 = time.perf_counter()
         with self.watch.section("kernel"):
-            result = run_operator(block, alpha.operator, dict(alpha.params))
+            result = run_operator(block, alpha.operator, dict(alpha.params), outputs=alpha.outputs)
         marks = result.diagnostics.pop("marks", None)   # ctx.emit: fill / absence marks committed with the values
         t2 = time.perf_counter()
         self.kernel_runs.append((alpha.name, plan.requested_di.isoformat()))
         self._model_refs[(alpha.name, plan.requested_di)] = result.diagnostics.get("model_ref")
+        if "inf_sanitized" in result.diagnostics:
+            self._compute_diag[(alpha.name, plan.requested_di)] = {
+                "inf_sanitized": result.diagnostics["inf_sanitized"],
+                "inf_sanitized_total": result.diagnostics["inf_sanitized_total"],
+            }
+        else:
+            self._compute_diag.pop((alpha.name, plan.requested_di), None)
         self.stage_ms.append({"alpha": alpha.name, "day": plan.requested_di.isoformat(), "stage": "compute",
                               "load_ms": (t1 - t0) * 1e3, "kernel_ms": (t2 - t1) * 1e3})
         segments = result.diagnostics.pop("segments", None)   # ctx.emit_segments: multi-value rows (LTQE-5)
@@ -401,6 +424,8 @@ class Engine:
         """Drop per-day cached frames and shared day axis once the use_day completes."""
         for k in [k for k in self._day_frames if k[1] == di]:
             del self._day_frames[k]
+        for k in [k for k in self._compute_diag if k[1] == di]:
+            del self._compute_diag[k]
         if self.access is not None:
             self.access.release_day(di)
 
@@ -408,6 +433,7 @@ class Engine:
         """Drop in-block and per-day cached frames after the block commits."""
         self._block_frames.clear()
         self._day_frames.clear()
+        self._compute_diag.clear()
 
     def materialize(self, name: str, day: date) -> pl.DataFrame | None:
         """FRESH output of (name, day): committed copy or the cached computation; None if not FRESH."""
@@ -444,8 +470,9 @@ class Engine:
                 self._day_frames[(name, di)] = frame
             if keep_block_frame:
                 self._block_frames[(name, di)] = frame
+            diag = {"binding": self._output_binding(plan), **self._compute_diag.pop((name, di), {})}
             draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate,
-                                  diagnostics={"binding": self._output_binding(plan)})
+                                  diagnostics=diag)
             draft = replace(draft, model_ref=self._model_refs.get((name, di)))
             return draft, frame
         if plan.status == Status.QUARANTINED:

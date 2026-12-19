@@ -194,15 +194,22 @@ def test_workload_tiny_end_to_end(tmp_path, capsys):
     assert b3_vec["parity_ok"] == "True"
     assert int(b2_10["output_files"]) == 10 * int(b3_vec["output_files"])
 
-    # TC-B4: honest current-main quarantine on +/-inf, PIT checks pass, tight budget triggers evictions
+    # TC-B4: M4 +/-inf -> NaN sanitization keeps all days FRESH with exact per-column diagnostics & masks
     summary = json.loads(summary_path.read_text())
     b4_detail = summary["details"]["TC-B4"]
+    assert summary["details"]["TC-B3"]["1x10_vec"]["marks_present"] is True
+    assert summary["details"]["TC-B3"]["1x10_loop"]["marks_present"] is True
     assert b4_detail["pit_checks"]["d4_revision_pit_ok"] is True
     assert b4_detail["pit_checks"]["d4_late_known_at_pit_ok"] is True
-    assert b4_detail["pit_checks"]["inf_group_quarantined"] is True
-    assert int(by_key[("TC-B4", "1x10_stress", "single_process")]["quarantined_group_days"]) == 2
+    assert b4_detail["pit_checks"]["inf_sanitized_ok"] is True
+    assert b4_detail["pit_checks"]["marks_present_ok"] is True
+    assert b4_detail["pit_checks"]["inf_group_quarantined"] is False
+    assert int(by_key[("TC-B4", "1x10_stress", "single_process")]["quarantined_group_days"]) == 0
+    assert int(by_key[("TC-B4", "1x10_stress", "single_process")]["fresh_group_days"]) == 30
     assert int(by_key[("TC-B4", "1x10_stress", "single_process")]["raw_evictions"]) > 0
     assert b4_detail["incremental_parity"]["parity_ok"] is True
+    assert b4_detail["incremental_parity"]["max_abs_diff"] == 0.0
+    assert b4_detail["incremental_parity"]["min_rank_ic"] >= 1.0 - 1e-12
 
     # TC-B5: cold shards have higher halo amplification than contiguous ranges; parity holds (incl. heavy)
     for var in ("B1_1x1", "B5_heavy_1x1"):

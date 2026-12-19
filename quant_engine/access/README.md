@@ -88,6 +88,25 @@ upstream null. Results computed from filled operands keep their value when re-al
 no value are filled again). Ridge declares its J_t sample in YAML (`inputs.sample_policy`,
 `inputs.feature_fill`).
 
+### Multi-output authoring, views & compute-side `±inf -> NaN` (M4)
+
+- `series.with_values(values, *, fields=None)` constructs a derived `AlignedSeries` from a NumPy array of
+  shape `[N]`, `[N, C]` (latest decision row `t = -1`), or `[W, N, C]`, inheriting `axis`, `dates`, `domain`,
+  `key_coverage`, `observed_valid` (refined by `np.isfinite`), `filled`, `structural_absent`, `lineage`, and
+  `file_days`.
+- `ctx.emit(series)` accepts a single- or multi-field `AlignedSeries` natively (matching `meta.outputs`),
+  emitting strictly over `series.domain[-1]` while preserving per-column `__filled` and `__absent` marks.
+  Keyword `ctx.emit(col=series, ...)` and kernel-level `ctx.emit_rows(...)` remain supported.
+- `series.last()` returns a read-only view of `values[-1]` (`[N, C]`); `series.observed()` masks values to
+  `NaN` outside `effective_valid`.
+- `xs_demean`, `xs_rank`, and `xs_zscore` (methods on `AlignedSeries` and exported from `quant_engine.access`)
+  compute cross-sectional transforms strictly over `effective_valid` finite cells (zero pollution from absent,
+  out-of-domain, or non-finite rows).
+- Compute-side `±inf` cells emitted by an alpha are sanitized to `NaN` with per-column counts recorded in
+  receipt diagnostics (`diagnostics["inf_sanitized"]`, `diagnostics["inf_sanitized_total"]`), keeping healthy
+  sibling columns `FRESH`. Upstream raw-partition `±inf` inputs continue to refuse (quarantine) and include
+  exact offending column names (`inf_columns`, `inf_by_column`) in refusal evidence.
+
 ## Rings (one `DataAccess` per run / shard / worker)
 
 | Ring | Key | Saves |

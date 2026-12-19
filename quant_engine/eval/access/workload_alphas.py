@@ -152,9 +152,9 @@ class SingleOutputAlpha(Alpha):
         backdays = int(ctx.params["backdays"])
         sig_idx = int(ctx.params["sig_idx"])
         horizon = ctx.params.get("horizon")
-        aligned, dom = _read_and_align(ctx, backdays)
+        aligned, _ = _read_and_align(ctx, backdays)
         vals = _compute_signal(aligned, sig_idx, horizon=horizon, allow_inf=False)
-        ctx.emit_rows(ctx.axis.ids[dom], vals[dom][:, None])
+        ctx.emit(aligned[0].with_values(vals, fields=self.meta.outputs))
 
 
 class MultiOutputLoopAlpha(Alpha):
@@ -163,10 +163,10 @@ class MultiOutputLoopAlpha(Alpha):
     def compute(self, ctx) -> None:
         backdays = int(ctx.params["backdays"])
         allow_inf = bool(ctx.params.get("allow_inf", False))
-        aligned, dom = _read_and_align(ctx, backdays)
+        aligned, _ = _read_and_align(ctx, backdays)
         cols = [_compute_signal(aligned, j, allow_inf=allow_inf) for j in range(10)]
         out = np.column_stack(cols)
-        ctx.emit_rows(ctx.axis.ids[dom], out[dom])
+        ctx.emit(aligned[0].with_values(out, fields=self.meta.outputs))
 
 
 class MultiOutputVecAlpha(Alpha):
@@ -175,9 +175,9 @@ class MultiOutputVecAlpha(Alpha):
     def compute(self, ctx) -> None:
         backdays = int(ctx.params["backdays"])
         allow_inf = bool(ctx.params.get("allow_inf", False))
-        aligned, dom = _read_and_align(ctx, backdays)
+        aligned, _ = _read_and_align(ctx, backdays)
         out = _compute_all_vectorized(aligned, allow_inf=allow_inf)
-        ctx.emit_rows(ctx.axis.ids[dom], out[dom])
+        ctx.emit(aligned[0].with_values(out, fields=self.meta.outputs))
 
 
 def make_single_alphas(count: int, backdays: int, *, prefix: str = "single") -> list[Alpha]:
@@ -324,8 +324,9 @@ class HeavySingleOutputAlpha(Alpha):
         half_life = float(ctx.params["half_life"])
         variant_idx = int(ctx.params["variant_idx"])
         aligned, dom = _read_and_align(ctx, backdays)
-        vals = _compute_heavy_signal(aligned, dom, half_life=half_life, variant_idx=variant_idx)
-        ctx.emit_rows(ctx.axis.ids[dom], vals[:, None])
+        full = np.full(ctx.axis.size, np.nan, dtype=np.float64)
+        full[dom] = _compute_heavy_signal(aligned, dom, half_life=half_life, variant_idx=variant_idx)
+        ctx.emit(aligned[0].with_values(full, fields=self.meta.outputs))
 
 
 def make_heavy_single_alphas(count: int, backdays: int, *, prefix: str = "heavy") -> list[Alpha]:

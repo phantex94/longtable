@@ -100,6 +100,107 @@ class AlignedSeries:
             raise Refusal(Reason.INVALID_INPUT, {"series": self.name, "vector_of_fields": list(self.fields)})
         return self.values[t][:, 0]
 
+    def last(self) -> np.ndarray:
+        """Read-only view of the latest decision row values[-1] ([N, C])."""
+        view = self.values[-1].view()
+        view.setflags(write=False)
+        return view
+
+    def observed(self) -> np.ndarray:
+        """Values [W, N, C] masked to NaN outside observed_valid (or effective_valid if include_filled)."""
+        return np.where(self.effective_valid, self.values, np.nan)
+
+    def with_values(self, values, *, fields: Sequence[str] | str | None = None) -> AlignedSeries:
+        """Build a derived series from [N], [N, C] (latest row), or [W, N, C], inheriting masks and lineage."""
+        w, n, c_self = self.values.shape
+        try:
+            arr = np.array(values, dtype=np.float64, copy=True)
+        except (TypeError, ValueError) as exc:
+            raise Refusal(Reason.INVALID_INPUT, {"series": self.name, "with_values": str(exc)}) from exc
+        if arr.ndim == 1:
+            if arr.shape != (n,):
+                raise Refusal(Reason.INVALID_INPUT, {"series": self.name, "values_shape": list(arr.shape),
+                                                     "expected_axis_size": n})
+            vals = arr.reshape(1, n, 1)
+            sl = slice(w - 1, w)
+        elif arr.ndim == 2:
+            if arr.shape[0] != n or arr.shape[1] < 1:
+                raise Refusal(Reason.INVALID_INPUT, {"series": self.name, "values_shape": list(arr.shape),
+                                                     "expected_axis_size": n})
+            vals = arr.reshape(1, n, arr.shape[1])
+            sl = slice(w - 1, w)
+        elif arr.ndim == 3:
+            if arr.shape[0] != w or arr.shape[1] != n or arr.shape[2] < 1:
+                raise Refusal(Reason.INVALID_INPUT, {"series": self.name, "values_shape": list(arr.shape),
+                                                     "expected_window": w, "expected_axis_size": n})
+            vals = arr
+            sl = slice(None)
+        else:
+            raise Refusal(Reason.INVALID_INPUT, {"series": self.name, "values_shape": list(arr.shape),
+                                                 "rule": "values must have shape [N], [N, C], or [W, N, C]"})
+        c_out = vals.shape[2]
+        if fields is None:
+            if c_out != c_self:
+                raise Refusal(Reason.INVALID_INPUT, {"series": self.name, "columns": c_out,
+                                                     "template_fields": list(self.fields),
+                                                     "rule": "pass fields=... when column count differs from template"})
+            out_fields = self.fields
+        else:
+            out_fields = (fields,) if isinstance(fields, str) else tuple(fields)
+            if (len(out_fields) != c_out or not all(isinstance(f, str) and f for f in out_fields)
+                    or len(set(out_fields)) != len(out_fields)):
+                raise Refusal(Reason.INVALID_INPUT, {"series": self.name, "fields": list(out_fields),
+                                                     "columns": c_out, "rule": "fields must be C unique non-empty names"})
+        finite = np.isfinite(vals)
+        domain = self.domain[sl].copy()
+        tpl_obs = self.observed_valid[sl]
+        tpl_filled = self.filled[sl]
+        tpl_absent = self.structural_absent[sl]
+        if out_fields == self.fields:
+            key_coverage = self.key_coverage[sl].copy()
+            observed_valid = tpl_obs & finite
+            filled = tpl_filled & finite
+            field_absent = None if self.field_absent is None else self.field_absent[sl].copy()
+        elif all(f in self.fields for f in out_fields):
+            idx = [self.fields.index(f) for f in out_fields]
+            obs_sel = tpl_obs[..., idx]
+            fill_sel = tpl_filled[..., idx]
+            abs_sel = tpl_absent[..., idx]
+            key_coverage = (~abs_sel).any(axis=-1)
+            observed_valid = obs_sel & finite
+            filled = fill_sel & finite
+            field_absent = None if self.field_absent is None else (abs_sel & key_coverage[..., None])
+        else:
+            obs_row = tpl_obs.all(axis=-1, keepdims=True)
+            fill_row = tpl_filled.any(axis=-1, keepdims=True)
+            all_absent = tpl_absent.all(axis=-1)
+            key_coverage = ~all_absent
+            observed_valid = obs_row & finite
+            filled = fill_row & finite
+            field_absent = None
+        computed = domain[..., None] & finite
+        out_name = self.name if out_fields == self.fields else f"{self.name}[{','.join(out_fields)}]"
+        out_dates = self.dates[sl] if len(self.dates) == w else self.dates
+        out_file_days = self.file_days[sl] if len(self.file_days) == w else self.file_days
+        return replace(
+            self, name=out_name, fields=out_fields, dates=out_dates, values=vals,
+            key_coverage=key_coverage, observed_valid=observed_valid, filled=filled, domain=domain,
+            dtype="float64", file_days=out_file_days, raw=np.where(computed, vals, np.nan),
+            raw_filled=filled & computed, field_absent=field_absent,
+        )
+
+    def xs_demean(self, mask: np.ndarray | None = None) -> AlignedSeries:
+        """Cross-sectionally demean over effective_valid (and optional extra mask) cells."""
+        return xs_demean(self, mask=mask)
+
+    def xs_rank(self, mask: np.ndarray | None = None) -> AlignedSeries:
+        """Cross-sectional average-tie rank in [0, 1] over effective_valid cells."""
+        return xs_rank(self, mask=mask)
+
+    def xs_zscore(self, mask: np.ndarray | None = None) -> AlignedSeries:
+        """Cross-sectional z-score over effective_valid cells (NaN if std == 0)."""
+        return xs_zscore(self, mask=mask)
+
     def field(self, name: str) -> AlignedSeries:
         """One field as its own series; key coverage becomes that field's own (as if read alone)."""
         if name not in self.fields:
@@ -280,3 +381,112 @@ def align(*series: AlignedSeries, coverage: str = "intersection", fill_value=Non
     if sample is not None and sample not in SAMPLE_POLICIES:
         raise Refusal(Reason.INVALID_INPUT, {"sample_policy": sample, "allowed": list(SAMPLE_POLICIES)})
     return tuple(out)
+
+
+def _broadcast_xs_mask(mask, shape: tuple[int, ...]) -> np.ndarray:
+    """Broadcast a boolean mask onto [N], [N, C], or [W, N, C] values."""
+    m = np.asarray(mask, dtype=bool)
+    if m.shape == shape:
+        return m
+    if len(shape) == 2 and m.shape == (shape[0],):
+        return m[:, None]
+    if len(shape) == 3:
+        if m.shape == (shape[0], shape[1]):
+            return m[:, :, None]
+        if m.shape == (shape[1],):
+            return m[None, :, None]
+        if m.shape == (shape[1], shape[2]):
+            return m[None, :, :]
+    raise Refusal(Reason.INVALID_INPUT, {"mask_shape": list(m.shape), "values_shape": list(shape)})
+
+
+def _xs_prepare(series_or_arr, mask) -> tuple[np.ndarray, np.ndarray, int, AlignedSeries | None]:
+    """Normalize input and cross-sectional valid mask for xs_* helpers."""
+    if isinstance(series_or_arr, AlignedSeries):
+        arr = series_or_arr.values
+        valid = series_or_arr.effective_valid
+        if mask is not None:
+            valid = valid & _broadcast_xs_mask(mask, arr.shape)
+        return arr, valid, 1, series_or_arr
+    try:
+        arr = np.asarray(series_or_arr, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise Refusal(Reason.INVALID_INPUT, {"xs": str(exc)}) from exc
+    if arr.ndim not in (1, 2, 3):
+        raise Refusal(Reason.INVALID_INPUT, {"values_shape": list(arr.shape),
+                                             "rule": "expected 1D [N], 2D [N, C], or 3D [W, N, C]"})
+    valid = np.isfinite(arr)
+    if mask is not None:
+        valid = valid & _broadcast_xs_mask(mask, arr.shape)
+    return arr, valid, (0 if arr.ndim <= 2 else 1), None
+
+
+def _rank_1d(vec: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """Average-tie cross-sectional rank normalized to [0, 1] over valid finite cells."""
+    out = np.full(vec.shape[0], np.nan, dtype=np.float64)
+    idx = np.flatnonzero(valid)
+    k = idx.size
+    if k == 0:
+        return out
+    if k == 1:
+        out[idx[0]] = 0.5
+        return out
+    v = vec[idx]
+    order = np.argsort(v, kind="mergesort")
+    sv = v[order]
+    diff = np.empty(k, dtype=bool)
+    diff[0] = True
+    diff[1:] = sv[1:] != sv[:-1]
+    starts = np.flatnonzero(diff)
+    ends = np.empty_like(starts)
+    ends[:-1] = starts[1:]
+    ends[-1] = k
+    avg = 0.5 * (starts + ends - 1)
+    ranks = np.empty(k, dtype=np.float64)
+    ranks[order] = np.repeat(avg, ends - starts)
+    out[idx] = ranks / (k - 1)
+    return out
+
+
+def xs_demean(series_or_arr: AlignedSeries | np.ndarray, mask: np.ndarray | None = None):
+    """Cross-sectional demean strictly over domain/effective_valid finite cells."""
+    arr, valid, xs_axis, series = _xs_prepare(series_or_arr, mask)
+    safe = np.where(valid, arr, 0.0)
+    cnt = valid.sum(axis=xs_axis, keepdims=True)
+    mean = np.divide(safe.sum(axis=xs_axis, keepdims=True), cnt,
+                     out=np.full(cnt.shape, np.nan, dtype=np.float64), where=cnt > 0)
+    out = np.where(valid, arr - mean, np.nan)
+    return series.with_values(out) if series is not None else out
+
+
+def xs_zscore(series_or_arr: AlignedSeries | np.ndarray, mask: np.ndarray | None = None):
+    """Cross-sectional z-score strictly over domain/effective_valid finite cells (NaN if std == 0)."""
+    arr, valid, xs_axis, series = _xs_prepare(series_or_arr, mask)
+    safe = np.where(valid, arr, 0.0)
+    cnt = valid.sum(axis=xs_axis, keepdims=True)
+    mean = np.divide(safe.sum(axis=xs_axis, keepdims=True), cnt,
+                     out=np.full(cnt.shape, np.nan, dtype=np.float64), where=cnt > 0)
+    diff = np.where(valid, arr - mean, 0.0)
+    var = np.divide((diff * diff).sum(axis=xs_axis, keepdims=True), cnt,
+                    out=np.full(cnt.shape, np.nan, dtype=np.float64), where=cnt > 0)
+    sd = np.sqrt(var)
+    out = np.full(arr.shape, np.nan, dtype=np.float64)
+    np.divide(diff, sd, out=out, where=valid & (sd > 0.0))
+    return series.with_values(out) if series is not None else out
+
+
+def xs_rank(series_or_arr: AlignedSeries | np.ndarray, mask: np.ndarray | None = None):
+    """Cross-sectional average-tie rank in [0, 1] strictly over domain/effective_valid finite cells."""
+    arr, valid, _, series = _xs_prepare(series_or_arr, mask)
+    if arr.ndim == 1:
+        out = _rank_1d(arr, valid)
+    elif arr.ndim == 2:
+        out = np.empty(arr.shape, dtype=np.float64)
+        for c in range(arr.shape[1]):
+            out[:, c] = _rank_1d(arr[:, c], valid[:, c])
+    else:
+        out = np.empty(arr.shape, dtype=np.float64)
+        for t in range(arr.shape[0]):
+            for c in range(arr.shape[2]):
+                out[t, :, c] = _rank_1d(arr[t, :, c], valid[t, :, c])
+    return series.with_values(out) if series is not None else out

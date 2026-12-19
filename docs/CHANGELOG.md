@@ -94,3 +94,9 @@ Edits here never change the business contract, acceptance thresholds or referenc
   fit-only families before inference and explains how the guard resolves literal dynamic imports.
 - The AST guard now distinguishes the two dynamic import signatures. Relative `__import__`
   calls can specify a different package in their globals dictionary, including through importlib aliases.
+
+## 2026-12-19 — LTQE-20 (M4 multi-output emit, xs helpers & compute-side inf->NaN)
+- Updated `quant_engine/access/README.md` and `alphas/README.md` with `AlignedSeries.with_values()`,
+  `last()`, `observed()`, `xs_demean`/`xs_rank`/`xs_zscore`, native multi-field `ctx.emit(series)`,
+  compute-side `±inf -> NaN` sanitization with per-column receipt diagnostics, and column-named raw-input
+  refusal evidence. Upstream raw-input `±inf` quarantine, PIT contracts, and acceptance thresholds are unchanged.
