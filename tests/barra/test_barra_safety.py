@@ -1,4 +1,4 @@
-"""Regression tests for LTQE-7 Barra critical findings #11, #12 (Barra), #13 (Barra), #14, #20."""
+"""Barra rank loss, invalid weights, snapshot isolation, export and baseline safety."""
 from __future__ import annotations
 
 import json
@@ -18,10 +18,9 @@ from quant_engine.eval.barra.evaluate import evaluate_day
 from reference.oracles import raw_wls_residual
 
 
-# --------------------------------------------------------------------------- #11 Residual risk
 @pytest.mark.parametrize("path", ["B1", "B2", "B3"])
-def test_c11_lost_masked_risk_direction_is_quarantined(path):
-    """LTQE-7 probe #11: masking out dominant factor leaves 1e-16 direction active; never publish EXACT_ZERO."""
+def test_lost_masked_risk_direction_is_quarantined(path):
+    """masking out dominant factor leaves 1e-16 direction active; never publish EXACT_ZERO."""
     x = np.array([[1.0, 0.0], [0.0, 1e-16], [0.0, 1e-16]])
     w = np.ones(3)
     y = np.array([np.nan, 1.0, 1.0])
@@ -35,7 +34,7 @@ def test_c11_lost_masked_risk_direction_is_quarantined(path):
 
 
 @pytest.mark.parametrize("path", ["B1", "B2", "B3"])
-def test_c11_lost_secondary_risk_direction_with_nonzero_qi_is_quarantined(path):
+def test_lost_secondary_risk_direction_with_nonzero_qi_is_quarantined(path):
     """When Q_I is non-zero (rank 1) but misses a second direction active on the masked subset, quarantine."""
     x = np.array([
         [1e8, 0.0, 0.0],
@@ -53,7 +52,7 @@ def test_c11_lost_secondary_risk_direction_with_nonzero_qi_is_quarantined(path):
     assert np.isnan(res.residual).all()
 
 
-def test_c11_true_zero_design_on_masked_rows_remains_exact_zero():
+def test_true_zero_design_on_masked_rows_remains_exact_zero():
     """Genuine all-zero raw exposures on the masked subset still publish EXACT_ZERO."""
     x = np.array([[1.0, 0.0], [0.0, 0.0], [0.0, 0.0]])
     w = np.ones(3)
@@ -64,7 +63,7 @@ def test_c11_true_zero_design_on_masked_rows_remains_exact_zero():
     np.testing.assert_allclose(res.residual[1:, 0], [1.0, 1.0], atol=0.0)
 
 
-def test_c11_engine_quarantines_group_and_pipeline_retains_both_ranks_and_gates_raw_exposure(tmp_path):
+def test_engine_quarantines_group_and_pipeline_retains_both_ranks_and_gates_raw_exposure(tmp_path):
     """Engine quarantines the whole group on lost risk direction; pipeline gate checks raw exposure too."""
     cfg = replace(load_config(ROOT / "configs" / "barra" / "tiny.yaml"),
                   work_dir=tmp_path / "work", out_dir=tmp_path / "out")
@@ -116,9 +115,8 @@ def test_c11_engine_quarantines_group_and_pipeline_retains_both_ranks_and_gates_
     assert gate["numeric_tolerance_pass"] is False
 
 
-# --------------------------------------------------------------------------- #12 (Barra) Negative weight hidden
-def test_c12_legal_axis_rejects_negative_weight_without_exposure():
-    """LTQE-7 probe #12: weight -1 on a row without exposure must raise Refusal, not return False."""
+def test_legal_axis_rejects_negative_weight_without_exposure():
+    """weight -1 on a row without exposure must raise Refusal, not return False."""
     x = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
     w = np.array([1.0, -1.0, 1.0])
     present = np.array([True, False, True])
@@ -128,7 +126,7 @@ def test_c12_legal_axis_rejects_negative_weight_without_exposure():
     assert err.value.evidence["barra"] == "negative_weight"
 
 
-def test_c12_engine_quarantines_negative_weight_missing_from_exposure(tmp_path):
+def test_engine_quarantines_negative_weight_missing_from_exposure(tmp_path):
     """Visible negative weight in barra/weight whose instrument_id is absent from barra/exposure quarantines the day."""
     cfg = replace(load_config(ROOT / "configs" / "barra" / "tiny.yaml"),
                   work_dir=tmp_path / "work", out_dir=tmp_path / "out")
@@ -155,9 +153,8 @@ def test_c12_engine_quarantines_negative_weight_missing_from_exposure(tmp_path):
     assert rec.diagnostics["evidence"]["barra"] == "negative_weight"
 
 
-# --------------------------------------------------------------------------- #13 (Barra) Wrong fixture reuse
-def test_c13_fixture_compares_spec_and_allocates_snapshot_on_mismatch(tmp_path):
-    """LTQE-7 probe #13: requesting seed 1234 after seed 261217 allocates a new snapshot without clobbering."""
+def test_fixture_compares_spec_and_allocates_snapshot_on_mismatch(tmp_path):
+    """requesting seed 1234 after seed 261217 allocates a new snapshot without clobbering."""
     cfg = replace(load_config(ROOT / "configs" / "barra" / "tiny.yaml"),
                   work_dir=tmp_path / "work", out_dir=tmp_path / "out")
     base = cfg.variants[0]
@@ -204,9 +201,8 @@ def test_c13_fixture_compares_spec_and_allocates_snapshot_on_mismatch(tmp_path):
     assert json.loads(spec_path.read_text())["registry"]["families"]["barra/weight"]["di_shift_back_days"] == 99
 
 
-# --------------------------------------------------------------------------- #14 Mixed export
-def test_c14_dump_selects_requested_identity_and_enforces_uniqueness(tmp_path):
-    """LTQE-7 probe #14: running base then timing into one store must dump only the requested snapshot cleanly."""
+def test_dump_selects_requested_identity_and_enforces_uniqueness(tmp_path):
+    """running base then timing into one store must dump only the requested snapshot cleanly."""
     q = load_config(ROOT / "configs" / "barra" / "tiny.yaml")
     store = tmp_path / "store"
     dump_path = tmp_path / "dump.parquet"
@@ -264,9 +260,8 @@ def test_c14_dump_selects_requested_identity_and_enforces_uniqueness(tmp_path):
     assert err.value.reason == Reason.CONTENT_CONFLICT
 
 
-# --------------------------------------------------------------------------- #20 Biased B0
-def test_c20_b0_branches_before_basis_build_and_avoids_basis_rank_refusals(tmp_path):
-    """LTQE-7 probe #20: B0 must build 0 bases, charge 0 basis_ms, and avoid basis rank refusals."""
+def test_b0_branches_before_basis_build_and_avoids_basis_rank_refusals(tmp_path):
+    """B0 must build 0 bases, charge 0 basis_ms, and avoid basis rank refusals."""
     cfg = replace(load_config(ROOT / "configs" / "barra" / "tiny.yaml"),
                   work_dir=tmp_path / "work", out_dir=tmp_path / "out")
     fx_base = bp.fixture(cfg, cfg.variants[0])

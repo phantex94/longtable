@@ -81,6 +81,7 @@ Quick compression commands:
 ## Standard Verification
 
 - Isolated venv setup: `python -m pip install -r requirements-dev.txt` (includes `loguru>=0.7,<0.9`)
-- `python -m pytest -q` (must pass `test_architecture_layers.py`, `test_cli.py`, `test_docs_cli.py`, `test_agent_ops.py`) and `python -m pytest -q tests/test_cli.py -k timing_fallback`
+- Fast development suite: `python -m pytest -q -m "not slow"`. All tests live under `tests/`, including mock generator and Parquet checks in `tests/core/test_mock_generator.py`.
+- Full suite including slow end-to-end and multiprocess tests: `python -m pytest -q` (must pass `test_architecture_layers.py`, `test_cli.py`, `test_docs_cli.py`, `test_agent_ops.py`) and `python -m pytest -q tests/test_cli.py -k timing_fallback`
 - `python -m quant_engine acceptance -c configs/acceptance/tiny.yaml` (61/61 mandatory IDs; run in a disposable checkout or restore `results/REPORT.md` if only verifying)
 - Every engine CLI literal in `.md` / `.yaml` files is executed with `--dry-run` by `tests/test_docs_cli.py`.

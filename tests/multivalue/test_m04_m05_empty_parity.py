@@ -54,6 +54,7 @@ def _faulted(root, w: int) -> tuple[str, str]:
 
 
 @pytest.mark.acceptance("M-05")
+@pytest.mark.slow
 def test_m05_every_run_mode_commits_the_same(tc04_copy, tmp_path, mv_evidence, P):
     fixture, faults = tc04_copy, _faulted(tc04_copy, P.lookback)
     days = oracle.sessions(fixture)

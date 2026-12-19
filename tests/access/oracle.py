@@ -10,18 +10,13 @@ from pathlib import Path
 
 import polars as pl
 
-
-def manifest(root: Path) -> list[dict]:
-    return [json.loads(t) for t in (root / "partitions.jsonl").read_text().splitlines() if t.strip()]
+from ..fixtures import manifest
+from ..fixtures import sessions as sessions
 
 
 def family(root: Path, name: str) -> dict:
     raw = json.loads((root / "families" / f"{name}.json").read_text())
     return {"key": [raw["di_index"], raw["ii_index"]], "mapping": "symbol_master", **raw}
-
-
-def sessions(root: Path) -> list[date]:
-    return [date.fromisoformat(s) for s in json.loads((root / "calendar.json").read_text())["sessions"]]
 
 
 def ticker_table(root: Path, day: date) -> dict[str, int]:

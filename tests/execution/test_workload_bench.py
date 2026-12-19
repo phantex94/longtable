@@ -1,4 +1,4 @@
-"""Tests for Issue #5 realistic workload benchmark harness (TC-B1..B6)."""
+"""Tests for realistic workload benchmark harness (TC-B1..B6)."""
 from __future__ import annotations
 
 import csv
@@ -16,13 +16,19 @@ from quant_engine.access.family import FamilyRegistry
 from quant_engine.catalog import Catalog
 from quant_engine.eval.access.workload import CSV_COLUMNS, load_config
 from quant_engine.eval.access.workload_fixture import (
-    ALL_FAMILIES, D1_OHLCV, D2_MICRO, D3_VALUATION, D4_EVENTS, D5_SENTIMENT,
-    FixtureSpec, build_workload_fixture,
+    ALL_FAMILIES,
+    D1_OHLCV,
+    D2_MICRO,
+    D3_VALUATION,
+    D4_EVENTS,
+    D5_SENTIMENT,
+    FixtureSpec,
+    build_workload_fixture,
 )
 from quant_engine.temporal import Calendar
 from quant_engine.utils.config import ConfigError
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_fixture_heterogeneity_and_pit_properties(tmp_path):
@@ -108,19 +114,6 @@ def test_fixture_symbol_master_mode(tmp_path):
     assert acc.symbols is not None
 
 
-@pytest.mark.parametrize("cfg_rel", [
-    "configs/access/workload_tiny.yaml",
-    "configs/access/workload_realistic.yaml",
-])
-def test_workload_configs_dry_run_valid(cfg_rel, capsys):
-    path = ROOT / cfg_rel
-    assert cli.main(["access", "workload", "-c", str(path), "--dry-run"]) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["valid"] is True
-    assert out["command"] == "access"
-    assert out["action"] == "workload"
-
-
 def test_workload_invalid_config_refused(tmp_path, capsys):
     base = yaml.safe_load((ROOT / "configs/access/workload_tiny.yaml").read_text())
     bad_cases = (
@@ -141,6 +134,7 @@ def test_workload_invalid_config_refused(tmp_path, capsys):
         assert "invalid_config" in capsys.readouterr().err
 
 
+@pytest.mark.slow
 def test_workload_tiny_end_to_end(tmp_path, capsys):
     raw = yaml.safe_load((ROOT / "configs/access/workload_tiny.yaml").read_text())
     raw["work_dir"] = str(tmp_path / "tiny_run")
@@ -194,7 +188,7 @@ def test_workload_tiny_end_to_end(tmp_path, capsys):
     assert b3_vec["parity_ok"] == "True"
     assert int(b2_10["output_files"]) == 10 * int(b3_vec["output_files"])
 
-    # TC-B4: M4 +/-inf -> NaN sanitization keeps all days FRESH with exact per-column diagnostics & masks
+    # TC-B4: +/-inf -> NaN sanitization keeps all days FRESH with exact per-column diagnostics & masks
     summary = json.loads(summary_path.read_text())
     b4_detail = summary["details"]["TC-B4"]
     assert summary["details"]["TC-B3"]["1x10_vec"]["marks_present"] is True

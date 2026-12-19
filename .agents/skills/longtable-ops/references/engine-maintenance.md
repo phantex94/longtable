@@ -44,7 +44,10 @@ python -m pytest -q tests/test_cli.py -k timing_fallback
 # Agent context, skill wiring & guide CLI
 python -m pytest -q tests/test_agent_ops.py
 
-# Full test suite
+# Fast development suite
+python -m pytest -q -m "not slow"
+
+# Full suite including multiprocess replay, end-to-end and large workloads
 python -m pytest -q
 
 # Mandatory acceptance (61/61 IDs; run in a disposable checkout or restore results/REPORT.md)
@@ -54,7 +57,7 @@ python -m quant_engine access workload -c configs/access/workload_tiny.yaml --dr
 
 ## 3. Repository Hygiene & Guardrails
 
-- **No doc/code drift**: every `python -m quant_engine <command>` literal inside any `.md` or `.yaml` file (outside `docs/archive/`, `data/`, `results/`, `docs/CHANGELOG.md`, `results/DECISIONS.md`) is executed with `--dry-run` by `tests/test_docs_cli.py`. Cheap `tiny` examples are executed for real.
+- **No doc/code drift**: every `python -m quant_engine <command>` literal inside any `.md` or `.yaml` file (outside `docs/archive/`, `data/`, `results/`, `docs/CHANGELOG.md`, `results/DECISIONS.md`) is executed with `--dry-run` by `tests/test_docs_cli.py`. The full suite executes selected `tiny` examples in a temporary project.
 - **Ownership guard**: write only to `.quant_engine_owned` directories (`quant_engine/owned.py`); never clear non-empty unowned folders.
 - **Config validation**: all parameters come from YAML validated strictly via `quant_engine/utils/config.py`; unknown/missing/mistyped fields exit `2` naming `<file>: <dotted.field>`.
 - **Immutability of gates**: never modify seed data, independent reference oracles, or thresholds in `acceptance/test_matrix.csv` to make tests pass.

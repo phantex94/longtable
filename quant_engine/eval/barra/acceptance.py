@@ -20,7 +20,6 @@ from ...utils.environment import _git_revision, environment
 from .pipeline import run_barra
 
 SUPPORTED_PROFILES = ("tiny", "dev", "realistic")
-TEST_FILES = ("tests/test_barra_kernel.py", "tests/test_barra_engine.py")
 SCOPE_NOTE = ("Bitwise equality is measured on this machine's backend for B3 sequential vs B4 Dask / incremental / "
               "restart only; it is not a strict production approval (O2). Certificates use a sqrt(n) rounding "
               "model, not interval arithmetic (results/DECISIONS.md B-series).")
@@ -104,7 +103,7 @@ def main_barra(profile: str, config_path: Path | None, out: Path | None = None) 
     run_dir = fresh(scratch / "run")
     outcomes_path = run_dir / "outcomes.json"
     started = datetime.now(timezone.utc)
-    command = [sys.executable, "-m", "pytest", *TEST_FILES, "-v", "-p", "no:cacheprovider"]
+    command = [sys.executable, "-m", "pytest", "tests/barra", "-v", "-p", "no:cacheprovider"]
     env = {**os.environ, "QE_BARRA_PROFILE": profile, "QE_EVIDENCE_DIR": str(out),
            "QE_ACCEPTANCE_OUT": str(outcomes_path), "QE_BARRA_REF_EVERY": str(config.reference_every)}
     if config.days:

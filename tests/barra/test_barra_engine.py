@@ -16,8 +16,8 @@ from quant_engine.eval.barra.evaluate import evaluate_day
 from quant_engine.eval.barra.pipeline import compare_stores, run_dask, start_cluster, use_days
 from quant_engine.storage import InjectedCrash
 
-from . import barra_helpers as bh
-from .barra_helpers import BUDGET, POLICY, PROFILE, SHAPE, ROOT
+from . import helpers as bh
+from .helpers import BUDGET, POLICY, PROFILE, SHAPE, ROOT
 
 
 @pytest.fixture(scope="session")
@@ -270,7 +270,8 @@ def test_b10_cache_on_off_and_version_change(barra_fx, tmp_path):
 
 
 @pytest.mark.acceptance("B11")
-def test_b11_dask_full_incremental_restart(barra_fx, tmp_path, evidence):
+@pytest.mark.slow
+def test_b11_dask_full_incremental_restart(barra_fx, tmp_path, evidence, dask_client):
     fx = barra_fx("timing", scenario="timing")
     days = use_days(fx)
     full = bh.run(fx, tmp_path / "full")
@@ -281,17 +282,18 @@ def test_b11_dask_full_incremental_restart(barra_fx, tmp_path, evidence):
     bh.run(fx, restart, days=days[:3])
     bh.run(fx, restart, days=days[::-1])                               # resumes, shuffled order
     report = {"incremental": compare_stores(inc, full.store), "restart_shuffled": compare_stores(restart, full.store)}
-    for workers in (1, 2):
-        cluster, client = start_cluster(workers, 1)
-        try:
-            for shard in (1, 3):
-                store = tmp_path / f"dask_w{workers}_s{shard}"
-                _, blocks = run_dask(client, fx, store, shard_days=shard, policy=POLICY, shape=SHAPE)
-                assert all(isinstance(b, dict) and "statuses" in b for b in blocks)    # small refs only
-                report[f"dask_w{workers}_s{shard}"] = compare_stores(store, full.store)
-        finally:
-            client.close()
-            cluster.close()
+
+    def check_shards(client, workers):
+        for shard in (1, 3):
+            store = tmp_path / f"dask_w{workers}_s{shard}"
+            _, blocks = run_dask(client, fx, store, shard_days=shard, policy=POLICY, shape=SHAPE)
+            assert all(isinstance(b, dict) and "statuses" in b for b in blocks)
+            report[f"dask_w{workers}_s{shard}"] = compare_stores(store, full.store)
+
+    cluster, single = start_cluster(1, 1)
+    with cluster, single:
+        check_shards(single, 1)
+    check_shards(dask_client, 2)
     (evidence / f"barra_parity_{PROFILE}.json").write_text(json.dumps(report, indent=2))
     for name, par in report.items():
         assert par["semantic_exact"] and par["mask_exact"], name

@@ -33,7 +33,7 @@ directly (`fixture_spec.json`) and allocates a sibling snapshot directory on mis
 Many Barra groups on one Engine (shared basis, one store) are the alpha book in `quant_engine/book.py`.
 
 Acceptance: `python -m quant_engine.acceptance --profile tiny|dev --case barra [--config ...]` runs
-`tests/test_barra_kernel.py` and `tests/test_barra_engine.py` at that profile, then `run_barra`, and writes
+the full `tests/barra/` directory, including the safety regressions, at that profile, then `run_barra`, and writes
 `correctness.csv`, `run_manifest.json`, `test_log.txt`.
 
 ## Data flow for one use_day

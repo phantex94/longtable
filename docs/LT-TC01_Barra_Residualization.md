@@ -754,7 +754,7 @@ quant_engine/operators/barra/{basis,kernel,operator,config}.py   # Barra L1 算�
 quant_engine/eval/barra/{pipeline,evaluate,acceptance}.py        # B4 Dask 日期块、误差/路线表、计时与验收
 quant_engine/{book,chain,benchmark}.py                           # 多组 Alpha、组合链、日更延迟基准
 configs/barra/{tiny,dev,realistic}.yaml                          # 全部运行参数（YAML，加载时校验）
-tests/test_barra_{kernel,engine,config}.py、tests/barra/
+tests/barra/
 results/barra/<profile>/ 与 results/{timings.csv, correctness.csv, run_manifest.json, REPORT.md}
 ```
 

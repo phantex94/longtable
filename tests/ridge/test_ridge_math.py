@@ -4,8 +4,18 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from quant_engine.api import Refusal, Status
-from quant_engine.models.ridge import Contribution, WindowState, canonical_reduce, daily_gram, predict, solve_ridge, split
+from quant_engine.api import Reason, Refusal, Status
+from quant_engine.models.ridge import (
+    Contribution,
+    SeriesSpec,
+    WindowState,
+    canonical_reduce,
+    daily_gram,
+    predict,
+    solve_ridge,
+    split,
+)
+from reference.oracles import raw_ridge
 
 from .helpers import attempts, checkpoints, ckpt_n_used, oracle_of
 from .oracle import ORACLES
@@ -122,3 +132,14 @@ def test_r10_spec_mixing_refused():
     for lam, beta in betas.items():
         g, h = split(s)["G"], split(s)["h"]
         assert np.allclose((g + lam * np.eye(2)) @ beta, h, atol=1e-12)
+
+
+def test_close_lambdas_have_distinct_series():
+    assert SeriesSpec("rolling", 1.).name != SeriesSpec("rolling", 1.0000001).name
+
+
+def test_zero_residual_cannot_certify_ill_conditioned_gram():
+    x, y, w = np.array([[1e5, 1e5]]), np.array([1e5]), np.ones(1)
+    np.testing.assert_allclose(raw_ridge(x, y, w, 1.)[0], [0.5, 0.5], atol=1e-9, rtol=0)
+    with pytest.raises(Refusal, match=Reason.INVALID_INPUT.value):
+        solve_ridge(daily_gram(x, y, w)[0], 1.)

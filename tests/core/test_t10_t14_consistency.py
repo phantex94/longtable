@@ -14,8 +14,8 @@ from quant_engine.api import (AlphaSpec, Calendar, Catalog, Dag, OutputStore, Re
                               frames_identical, read_partition, resolve_training_day, run_use_day)
 from quant_engine.storage import InjectedCrash
 
-from . import fixtures as fx
-from .toy_ops import COPY, LINCOMB, barra_l1, engine, registry, ridge_dag
+from .. import fixtures as fx
+from ..toy_ops import COPY, LINCOMB, barra_l1, engine, registry, ridge_dag
 
 VOLATILE = ("commit_seq", "path")
 

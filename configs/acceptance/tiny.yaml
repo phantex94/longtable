@@ -3,7 +3,7 @@
 case: acceptance
 profile: tiny
 results: results                        # deliverables: correctness.csv, timings.csv, run_manifest.json, REPORT.md
-core: true                              # T-01..T-14 (pytest tests checks) -> results/core
+core: true                              # T-01..T-14 (pytest tests) -> results/core
 barra: configs/barra/tiny.yaml          # B01..B12 + Barra evidence -> results/barra/tiny
 ridge: configs/ridge/tiny.yaml          # R01..R14 + ridge T variants -> results/ridge/tiny
 ridge_timings: true

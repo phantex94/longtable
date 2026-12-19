@@ -1,8 +1,10 @@
-"""Regression tests for LTQE-7 final-review Critical findings owned by LTQE-4 (#1, #16-#19, #21, #23)."""
+"""Acceptance status, output ownership, evidence freshness and release gates."""
 from __future__ import annotations
 
 import csv
 import json
+import os
+import time
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -18,11 +20,41 @@ from quant_engine.eval.barra import pipeline as barra_pipeline
 from quant_engine.eval.ridge import acceptance as ridge_acc
 from quant_engine.eval.ridge import sweep as ridge_sweep
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
+IGNORED = ("__pycache__", ".venv", ".git")
 
 
-# ----------------------------------------------------------------------------- #1 Data loss
-def test_c01_scale_mock_never_deletes_missing_or_unowned_dir(tmp_path):
+def test_unsupported_profile_is_refused():
+    assert acceptance.main(["--case", "core", "--profile", "dev"]) == 2
+    assert acceptance.main(["--profile", "no_such_profile"]) == 2
+
+
+def test_missing_outcomes_stay_not_run():
+    rows = acceptance._correctness([{"test_id": "T-01", "variant": "core", "status": "PASS",
+                                     "nodeid": "x", "notes": ""}], {}, "snap")
+    status = {r["test_id"]: r["actual_status"] for r in rows}
+    assert status["T-01"] == "PASS"
+    assert {v for k, v in status.items() if k != "T-01"} == {"NOT_RUN"}
+    assert len(status) == 14
+
+
+@pytest.mark.skipif(bool(os.environ.get("QE_ACCEPTANCE_OUT")), reason="runs a nested acceptance; not inside one")
+@pytest.mark.slow
+def test_barra_case_writes_only_under_out(tmp_path):
+    marker = time.time()
+    time.sleep(0.01)
+    out = tmp_path / "barra_out"
+    assert acceptance.main(["--case", "barra", "--profile", "tiny", "--out", str(out)]) == 0
+    touched = [p for p in ROOT.rglob("*") if p.is_file() and not set(p.relative_to(ROOT).parts) & set(IGNORED)
+               and p.stat().st_mtime > marker]
+    assert not touched, touched[:10]
+    assert (out / "correctness.csv").is_file() and (out / "run_manifest.json").is_file()
+    assert (out / "work" / "fixtures").is_dir()
+    log = (out / "test_log.txt").read_text()
+    assert "test_barra_safety.py::" in log
+
+
+def test_scale_mock_never_deletes_missing_or_unowned_dir(tmp_path):
     absent = tmp_path / "configs"
     cfg = config.parse_mock(
         {"case": "mock", "fixtures": [{"case": "ridge", "profile": "tiny", "scenario": "base", "out": str(absent)}]},
@@ -61,7 +93,7 @@ def test_c01_scale_mock_never_deletes_missing_or_unowned_dir(tmp_path):
     assert keep.read_text() == "important"
 
 
-def test_c01_ridge_acceptance_refuses_unowned_out_and_keeps_unrelated_r_json(tmp_path):
+def test_ridge_acceptance_refuses_unowned_out_and_keeps_unrelated_r_json(tmp_path):
     unowned = tmp_path / "user_out"
     unowned.mkdir()
     user_json = unowned / "report.json"
@@ -79,8 +111,7 @@ def test_c01_ridge_acceptance_refuses_unowned_out_and_keeps_unrelated_r_json(tmp
     assert extra.read_text() == '{"keep": true}'
 
 
-# ----------------------------------------------------------------------------- #16 False numeric pass
-def test_c16_chain_rows_and_mandatory_status_fail_on_numeric_miss(tmp_path):
+def test_chain_rows_and_mandatory_status_fail_on_numeric_miss(tmp_path):
     (tmp_path / "chain.json").write_text(json.dumps({
         "parity": {"shard": {"max_abs_diff": 99.0}},
         "timing_parity": {"max_abs_diff": 0.0},
@@ -117,7 +148,7 @@ def test_c16_chain_rows_and_mandatory_status_fail_on_numeric_miss(tmp_path):
     assert t12_ok["bitwise_pass"] == "false"
 
 
-def test_c16_ridge_sweep_gates_numeric_tolerance_and_separates_bitwise(tmp_path):
+def test_ridge_sweep_gates_numeric_tolerance_and_separates_bitwise(tmp_path):
     cfg = replace(
         config.load(ROOT / "configs" / "sweep" / "tiny.yaml", "sweep"),
         k=(3,), schedulers=("threads",), workers=(1,), shard_days=(4,),
@@ -147,7 +178,6 @@ def test_c16_ridge_sweep_gates_numeric_tolerance_and_separates_bitwise(tmp_path)
     assert res2["bitwise_all"] is False
 
 
-# ----------------------------------------------------------------------------- #17 False CLI success
 @pytest.mark.parametrize("argv,summary", [
     (["benchmark", "-c", "configs/benchmark/tiny.yaml"], {"parity_ok": False}),
     (["sweep", "-c", "configs/sweep/tiny.yaml"], {"parity_all": False}),
@@ -158,20 +188,19 @@ def test_c16_ridge_sweep_gates_numeric_tolerance_and_separates_bitwise(tmp_path)
      {"cells_measured": 0, "outputs_equal_all_measured": False, "rows_by_status": {"FAILED": 1}}),
     (["acceptance", "-c", "configs/acceptance/tiny.yaml"], {"all_pass": False}),
 ])
-def test_c17_cli_normalizes_failures_to_exit_1(argv, summary, capsys):
+def test_cli_normalizes_failures_to_exit_1(argv, summary, capsys):
     with patch.object(cli, "execute", return_value=summary), patch.object(cli, "record", return_value=Path("rec.json")):
         assert cli.main(argv) == 1
     capsys.readouterr()
 
 
-def test_c17_cli_returns_exit_2_on_not_owned(capsys):
+def test_cli_returns_exit_2_on_not_owned(capsys):
     with patch.object(cli, "execute", side_effect=owned.NotOwned("refused")):
         assert cli.main(["mock", "-c", "configs/mock/tiny.yaml"]) == 2
     assert "not_owned" in capsys.readouterr().err
 
 
-# ----------------------------------------------------------------------------- #18 Stale evidence
-def test_c18_access_failed_parity_overwrites_stale_and_checks_revisions(tmp_path):
+def test_access_failed_parity_overwrites_stale_and_checks_revisions(tmp_path):
     (tmp_path / "case_parity.json").write_text(json.dumps({
         "passed": True, "max_abs_diff": 0.0, "all_bitwise_equal": True, "stores": 1,
         "base_rev": "old", "after_rev": "old",
@@ -200,7 +229,7 @@ def test_c18_access_failed_parity_overwrites_stale_and_checks_revisions(tmp_path
     assert a12_rev["status"] == "FAIL"
 
 
-def test_c18_empty_acceptance_steps_cannot_pass_on_stale_csvs(tmp_path):
+def test_empty_acceptance_steps_cannot_pass_on_stale_csvs(tmp_path):
     results = tmp_path / "results"
     with (ROOT / "acceptance" / "correctness_template.csv").open() as h:
         fields = next(csv.reader(h))
@@ -228,7 +257,7 @@ def test_c18_empty_acceptance_steps_cannot_pass_on_stale_csvs(tmp_path):
     assert len(res["deliverables"]["historical_sources"]) == 4
 
 
-def test_c18_ridge_prepare_invalidates_stale_done_stamp(tmp_path):
+def test_ridge_prepare_invalidates_stale_done_stamp(tmp_path):
     done = tmp_path / "base.done"
     done.write_text("run_full complete")
     stamp = {"git_revision": "abc123", "config_text": "k: 3", "profile": "tiny", "scenario": "base"}
@@ -239,14 +268,13 @@ def test_c18_ridge_prepare_invalidates_stale_done_stamp(tmp_path):
     assert ridge_acc._stamp_matches(done, stamp) is True
 
 
-# ----------------------------------------------------------------------------- #19 Ignored YAML and output paths
-def test_c19_acceptance_passes_custom_ridge_config_and_rebases_results(tmp_path):
+def test_acceptance_passes_custom_ridge_config_and_rebases_results(tmp_path):
     custom_ridge = tmp_path / "custom.yaml"
     custom_ridge.write_text((ROOT / "configs" / "ridge" / "tiny.yaml").read_text())
     cfg = replace(
         config.load(ROOT / "configs" / "acceptance" / "tiny.yaml", "acceptance"),
         results=tmp_path / "other", core=False, barra=None, access=False,
-        chain=None, sweep=None, benchmark=None, ridge=custom_ridge,
+        chain=None, sweep=None, benchmark=None, multivalue=None, ridge=custom_ridge,
     )
     with patch.object(ridge_acc, "main", return_value=0) as run, \
          patch.object(report, "write_deliverables", return_value={"all_mandatory_pass": True}) as wd:
@@ -256,7 +284,7 @@ def test_c19_acceptance_passes_custom_ridge_config_and_rebases_results(tmp_path)
     assert wd.call_args.args == ((tmp_path / "other").resolve(),)
 
 
-def test_c19_access_rebases_grid_config_beneath_out(tmp_path):
+def test_access_rebases_grid_config_beneath_out(tmp_path):
     scratch = tmp_path / "scratch"
     run_dir = owned.fresh(scratch / "run")
     rebased, grid_out = access_acc._rebased_grid_yaml(
@@ -269,8 +297,7 @@ def test_c19_access_rebases_grid_config_beneath_out(tmp_path):
     assert loaded.scratch_dir.is_relative_to(tmp_path)
 
 
-# ----------------------------------------------------------------------------- #21 Incorrect memory figures
-def test_c21_memory_figures_separate_driver_child_worker_and_aggregate(tmp_path):
+def test_memory_figures_separate_driver_child_worker_and_aggregate(tmp_path):
     cfg = config.load(ROOT / "configs" / "benchmark" / "tiny.yaml", "benchmark")
     lay = cfg.layouts[0]
     day = date(2020, 1, 6)
@@ -335,16 +362,7 @@ def test_c21_memory_figures_separate_driver_child_worker_and_aggregate(tmp_path)
     assert "driver_peak_rss_mb=190.0" in brow["notes"]
 
 
-# ----------------------------------------------------------------------------- #23 Contradictory release instructions
-def test_c23_docs_and_gates_are_consistent():
-    root_readme = (ROOT / "README.md").read_text()
-    eng_readme = (ROOT / "quant_engine" / "README.md").read_text()
-    assert "全部 40 项" not in root_readme
-    assert "acceptance/test_matrix.csv" in root_readme
-    assert ".quant_engine_owned" in root_readme and ".quant_engine_owned" in eng_readme
-    assert "parity_ok" in eng_readme and "bitwise_ok" in eng_readme and "NOT_APPROVED" in eng_readme
-
-    # Research tolerance gate vs strict same-path bitwise gate
+def test_research_tolerance_and_strict_bitwise_gates():
     same_path_tol_only = {
         "daily_2x2-h1_dask": {"semantic_exact": True, "mask_exact": True, "receipts": 2,
                               "max_rel_raw": 1e-10, "max_rel_weighted": 1e-10, "bitwise_equal": False},

@@ -8,9 +8,17 @@ from datetime import date
 import numpy as np
 import pytest
 
-from quant_engine.api import OutputStore, frames_identical
-from quant_engine.models.ridge import canonical_reduce, daily_gram
-from quant_engine.models.ridge.lab import ATTEMPT, PIN, STATS, _contribution_from, run_fits, run_full, run_incremental, run_sharded
+from quant_engine.api import Engine, OutputStore, frames_identical
+from quant_engine.models.ridge import RidgeLab, canonical_reduce, daily_gram, load_config
+from quant_engine.models.ridge.lab import (
+    ATTEMPT,
+    PIN,
+    STATS,
+    _contribution_from,
+    run_fits,
+    run_incremental,
+    run_sharded,
+)
 from quant_engine.storage import InjectedCrash
 
 from .conftest import PROFILE, make_lab, sample
@@ -93,6 +101,7 @@ def _run_mode(mode: str, factory) -> None:
 @pytest.mark.acceptance("R11")
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("scenario", SCENARIOS)
+@pytest.mark.slow
 def test_r11_full_incremental_restart_shards(scenario, mode, full_run, ridge_src, ridge_cfg, tmp_path, ridge_evidence):
     """Each run mode against the one full run of its scenario (shared, computed once)."""
     reference = full_run(scenario)
@@ -107,6 +116,8 @@ def test_r11_full_incremental_restart_shards(scenario, mode, full_run, ridge_src
                                                          "note": R11_NOTE})
     assert res["keys_equal"] and res["semantic_exact"] and res["masks_equal"], (scenario, mode)
     assert res["numeric_tolerance_pass"], (scenario, mode)
+    if PROFILE == "tiny" and scenario == "timing" and mode == "incremental":
+        assert res["bitwise_equal"] and res["max_abs_diff"] == 0.0
 
 
 class _CrashAt(OutputStore):
@@ -137,6 +148,7 @@ class _CrashBeforeMarker(OutputStore):
 
 
 @pytest.mark.acceptance("R12")
+@pytest.mark.slow
 def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, ridge_evidence):
     shared = full_run("base")
     shutil.copytree(shared.out, tmp_path / "copy")                      # the shared run stays untouched
@@ -147,8 +159,9 @@ def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, rid
     # roundtrip: a stored J reads back bit-equal to a recomputation from the same frozen rows
     rec = next(r for r in lab.ridge_store.receipts(STATS) if r.diagnostics["n_used"] > 0)
     t = date.fromisoformat(rec.use_day.split(":")[0])
-    from quant_engine.api import resolve_training_day
     from datetime import datetime
+
+    from quant_engine.api import resolve_training_day
     fit_cutoff = datetime.fromisoformat(rec.diagnostics["fit_cutoff"])
     feat_day = lab.calendar.next_td(t, 1)
     need = resolve_training_day(t, "ridge/label", "ridge/weight", eng.catalog, lab.calendar, fit_cutoff,
@@ -220,3 +233,33 @@ def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, rid
                                           "crash_between_pin_and_marker": pin_day, "retry_artifacts_equal": len(full_state),
                                           "pack_month": month,
                                           "pack_days": len(month_keys), "used_days": len(used_days(lab, ck))})
+
+
+def test_ridge_sharded_respects_shard_and_block_bounds(mock_root, tmp_path, monkeypatch):
+    """Ridge Dask workers preload, stage and commit per bounded shard/block rather than flattening all shards."""
+    cfg = load_config("configs/ridge/tiny.yaml")
+    src = mock_root("ridge", "base")
+    lab = RidgeLab(src, tmp_path / "shd", cfg.profile, cfg.series)
+
+    preload_lens: list[int] = []
+    alpha_batch_lens: list[int] = []
+    orig_prep = Engine.prepare_block
+    orig_commit_batch = OutputStore.commit_batch
+
+    def spy_prep(self, days, names=None):
+        preload_lens.append(len(days))
+        return orig_prep(self, days, names)
+
+    def spy_commit(self, staged_list, *, fsync_files=False):
+        if self.root.name == "alpha" and staged_list:
+            alpha_batch_lens.append(len(staged_list))
+        return orig_commit_batch(self, staged_list, fsync_files=fsync_files)
+
+    monkeypatch.setattr(Engine, "prepare_block", spy_prep)
+    monkeypatch.setattr(OutputStore, "commit_batch", spy_commit)
+
+    detail = run_sharded(lab, workers=2, shard_days=2, seed=7, scheduler="threads")
+    assert len(detail["blocks"]) == 8
+    assert len(preload_lens) == 8 and max(preload_lens) <= 2
+    # 2 days x 2 L1 groups = 4 outputs max; 2 days x 3 upper groups = 6 outputs max.
+    assert alpha_batch_lens and max(alpha_batch_lens) <= 6

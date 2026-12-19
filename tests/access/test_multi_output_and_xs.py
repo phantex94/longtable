@@ -1,7 +1,6 @@
-"""M4 unit, mask, cross-sectional helper, and compute-side +/-inf -> NaN tests."""
+"""Multi-output mask, cross-sectional helper, and compute-side +/-inf -> NaN tests."""
 from __future__ import annotations
 
-from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -10,44 +9,13 @@ import pytest
 from scipy.stats import rankdata
 
 from mock.tc03 import Writer, stamp
-from quant_engine.access import (
-    Alpha, AlphaMeta, FamilyRegistry, ReadDecl, load_alpha,
-    xs_demean, xs_rank, xs_zscore,
-)
-from quant_engine.api import (
-    Calendar, Catalog, Dag, Engine, Operator, OutputStore, Reason, Refusal, Status, run_use_day,
-)
+from quant_engine.access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl, load_alpha, xs_demean, xs_rank, xs_zscore
+from quant_engine.api import Calendar, Catalog, Dag, Engine, Operator, OutputStore, Reason, Refusal, Status, run_use_day
 from quant_engine.runtime import run_operator
 
-from .helpers import S5_DAYS, plan_ctx, s5_fixture
-from .test_a04_a06_policies import _fill_fixture
+from .helpers import DAYS, S5_DAYS, _fill_fixture, _multi_day_fixture, plan_ctx, s5_fixture
 
 ROOT = Path(__file__).resolve().parents[2]
-DAYS = [date(2020, 1, 2), date(2020, 1, 3), date(2020, 1, 6), date(2020, 1, 7)]
-
-
-def _multi_day_fixture(root: Path) -> Path:
-    """Two daily families over 3 physical days with distinct coverage and a NaN cell."""
-    w = Writer(root)
-    w.calendar(DAYS)
-    w.symbols([{"ticker": t, "instrument_id": i, "valid_from": "2020-01-01", "valid_to": None}
-               for i, t in enumerate(["A", "B", "C", "D", "E"], start=1)])
-    w.family("m/a", {"di_index": "day", "ii_index": "tk", "di_shift_back_days": 0})
-    w.family("m/b", {"di_index": "day", "ii_index": "tk", "di_shift_back_days": 0})
-    for k, d in enumerate(DAYS[:3]):
-        at = stamp(d)
-        w.partition("m/a", d, pl.DataFrame({
-            "day": [d] * 4, "tk": ["A", "B", "C", "E"],
-            "x": [10.0 + k, np.nan, 30.0 + k, 50.0 + k],
-            "y": [1.0 + k, 2.0 + k, 3.0 + k, 5.0 + k],
-            "available_time": [at] * 4,
-        }), at)
-        w.partition("m/b", d, pl.DataFrame({
-            "day": [d] * 3, "tk": ["B", "C", "D"],
-            "z": [2.0 + k, 3.0 + k, 4.0 + k],
-            "available_time": [at] * 3,
-        }), at)
-    return root
 
 
 def test_with_values_shapes_masks_and_validation(tmp_path):

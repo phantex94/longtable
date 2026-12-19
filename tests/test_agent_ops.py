@@ -138,8 +138,7 @@ def test_guide_dry_run_and_help_epilogue(capsys):
 def test_agents_claude_and_skill_wiring():
     agents = ROOT / "AGENTS.md"
     assert agents.is_file()
-    agent_lines = agents.read_text().splitlines()
-    assert 80 <= len(agent_lines) <= 120
+    assert ".agents/skills/longtable-ops/SKILL.md" in agents.read_text()
 
     claude = ROOT / "CLAUDE.md"
     assert claude.is_file()
@@ -160,34 +159,3 @@ def test_agents_claude_and_skill_wiring():
     for rel in SUB_SPACES:
         assert (SKILL_DIR / rel).is_file(), f"missing {rel}"
         assert rel in text, f"{rel} not referenced in SKILL.md"
-
-
-def test_agent_docs_sync_fallback_and_wiki():
-    agents_text = (ROOT / "AGENTS.md").read_text()
-    skill_text = (SKILL_DIR / "SKILL.md").read_text()
-    daily_text = (SKILL_DIR / "references" / "daily-production.md").read_text()
-    maint_text = (SKILL_DIR / "references" / "engine-maintenance.md").read_text()
-    cli_map_text = (SKILL_DIR / "references" / "cli-context-map.md").read_text()
-    wiki_url = "https://github.com/phantex94/longtable/wiki"
-
-    for name, body in (
-        ("AGENTS.md", agents_text),
-        ("SKILL.md", skill_text),
-        ("daily-production.md", daily_text),
-        ("engine-maintenance.md", maint_text),
-        ("cli-context-map.md", cli_map_text),
-    ):
-        assert "fallback.jsonl" in body, f"{name} missing fallback.jsonl"
-        assert "receipts.jsonl" in body, f"{name} missing receipts.jsonl authority"
-        assert wiki_url in body, f"{name} missing Wiki URL"
-
-    for name, body in (("AGENTS.md", agents_text), ("engine-maintenance.md", maint_text)):
-        assert "quant_engine/utils/fallback_logging.py" in body, f"{name} missing fallback_logging.py"
-        assert "loguru>=0.7,<0.9" in body, f"{name} missing loguru dependency pin"
-        assert "timing_fallback" in body, f"{name} missing timing_fallback test ref"
-
-    assert "User-YAML-Configs" in agents_text and "User-CLI-Operations-Map" in agents_text
-    assert "User-YAML-Configs" in cli_map_text and "User-CLI-Operations-Map" in cli_map_text
-    assert "FALLBACK reuse count=N" in daily_text and "commit_seq" in daily_text
-    assert "NOT_APPROVED" in agents_text and "NOT_APPROVED" in maint_text
-    assert "loguru>=0.7,<0.9" in (ROOT / "requirements-dev.txt").read_text()

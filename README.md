@@ -101,7 +101,7 @@ python -m quant_engine backfill -c configs/pipeline/tiny.yaml --start 2020-01-02
 若只需检查底层种子数学工具或单独生成合成夹具：
 
 ```bash
-python -m unittest discover -s checks -v
+python -m pytest -q tests/core/test_mock_generator.py tests/barra/test_barra_kernel.py tests/ridge/test_ridge_math.py
 python mock/generate.py --case barra --profile tiny --dry-run
 python mock/generate.py --case ridge --profile tiny --dry-run
 python mock/generate.py --case barra --profile tiny --out data/barra_tiny
@@ -174,11 +174,12 @@ python -m quant_engine multivalue latency -c configs/multivalue/tiny.yaml
 - **严格生产发布门禁（strict release gate）**：要求同路径逐位一致（`bitwise_ok`）、跨机/多线程证明（O2）以及已设定的 `max_fallback_depth`（D1），当前保持 `NOT_APPROVED`。
 - **性能与测试纪律**：历史设计中的季度 expanding warm merge `<0.5s`、Ridge solve `<50ms`、95% 覆盖率/20 masks 等指标属于理论假设而非通用保证；本机与 Linux 环境的真实分阶段耗时、RSS 与吞吐记录见 [results/REPORT.md](results/REPORT.md)。并行运行须固定 `tasks == P`、`processes=True`、`threads=1`（`OMP`/`OPENBLAS`/`MKL`/`POLARS_MAX_THREADS=1`），并在任务结束后调用 `release_engine`。
 
-常用本地验证命令：
+日常开发用快速测试，提交前运行全套测试。全套测试包含多进程回放、端到端验收和大型工作负载。
 
 ```bash
+python -m pytest -q -m "not slow"  # 快速测试
+python -m pytest -q                 # 全套测试
 python -m pytest -q tests/test_docs_cli.py tests/test_cli.py tests/test_agent_ops.py
-python -m pytest -q
 ```
 
 ## 仓库目录与规范优先级
@@ -191,7 +192,7 @@ python -m pytest -q
 | [docs/LT-001_Architecture.md](docs/LT-001_Architecture.md)、[docs/LT-TC01_Barra_Residualization.md](docs/LT-TC01_Barra_Residualization.md)、[docs/LT-TC02_Rolling_WLS_Ridge.md](docs/LT-TC02_Rolling_WLS_Ridge.md) | 总体架构与 Barra / Ridge 案例规格 |
 | [quant_engine/access/README.md](quant_engine/access/README.md)、[quant_engine/operators/barra/README.md](quant_engine/operators/barra/README.md)、[quant_engine/operators/multivalue/README.md](quant_engine/operators/multivalue/README.md)、[quant_engine/models/ridge/README.md](quant_engine/models/ridge/README.md) | 各子系统说明 |
 | [alphas/README.md](alphas/README.md)、[configs/](configs/)、[config/families/](config/families/)、[config/lab.json](config/lab.json) | Alpha 示例、YAML 配置、Data Family 定义与实验参数 |
-| [mock/](mock/README.md)、[reference/oracles.py](reference/oracles.py)、[checks/](checks/)、[tests/](tests/) | 合成数据生成器、独立数值参考、种子检查与测试套件 |
+| [mock/](mock/README.md)、[reference/oracles.py](reference/oracles.py)、[tests/](tests/) | 合成数据生成器、独立数值参考、种子检查与测试套件 |
 | [acceptance/ACCEPTANCE.md](acceptance/ACCEPTANCE.md)、[acceptance/test_matrix.csv](acceptance/test_matrix.csv)、[results/REPORT.md](results/REPORT.md)、[results/DECISIONS.md](results/DECISIONS.md) | 验收规范、必选矩阵与已跟踪的 Markdown 报告 |
 
 **文档冲突优先级**：`LT-003` > `LT-002` > `ARCHITECTURE_LAYERS` / `acceptance/ACCEPTANCE` / `config/lab.json` > `LT-001` / `LT-TC01` / `LT-TC02` > `docs/archive/references/`。

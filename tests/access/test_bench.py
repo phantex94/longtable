@@ -23,6 +23,7 @@ def grid(tmp_path_factory):
     return cfg, summary, rows
 
 
+@pytest.mark.slow
 @pytest.mark.acceptance("A13", variant="smoke_grid")
 def test_csv_columns_and_all_routes_measured(grid):
     cfg, summary, rows = grid
@@ -32,6 +33,7 @@ def test_csv_columns_and_all_routes_measured(grid):
     assert (cfg.out_dir / "scale_grid_summary.json").is_file() and summary["cells_measured"] == len(bench.grid_cells(cfg.grid))
 
 
+@pytest.mark.slow
 @pytest.mark.acceptance("A13", variant="smoke_route_parity")
 def test_routes_give_identical_outputs(grid):
     _, summary, rows = grid
@@ -40,6 +42,7 @@ def test_routes_give_identical_outputs(grid):
     assert summary["outputs_equal_all_measured"] is True
 
 
+@pytest.mark.slow
 @pytest.mark.acceptance("A13", variant="smoke_sharing")
 def test_opens_ladder_and_map_builds_flat_in_alpha_count(grid):
     cfg, _, rows = grid

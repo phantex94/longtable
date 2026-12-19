@@ -26,6 +26,7 @@ def _days(root) -> list[date]:
 
 
 @pytest.mark.acceptance("A10")
+@pytest.mark.slow
 def test_a10_every_run_mode_commits_the_same(tc03_root, tmp_path, access_evidence):
     days = _days(tc03_root)
     stores = {}
@@ -112,7 +113,7 @@ def test_a11_whole_group_fallback_and_legal_absence(tc03_root, tmp_path, access_
 @pytest.mark.acceptance("A12", variant="barra")
 def test_a12_barra_orthogonal_on_observed_sample(tmp_path):
     """Barra through ctx: residual orthogonal to the weighted exposures on its observed valid sample only."""
-    from tests.barra_helpers import generate, run
+    from tests.barra.helpers import generate, run
     fx = generate(tmp_path / "fx", mask_case="independent", coverage=0.6)
     res = run(fx, tmp_path / "store", keep_arrays=True)
     checked = 0
@@ -187,6 +188,7 @@ def test_a12_ridge_sample_policy_decides_filled_rows(tmp_path):
 
 
 @pytest.mark.acceptance("A13", variant="stage_timings")
+@pytest.mark.slow
 def test_a13_stage_timings_cold_warm_fixed_input(tc03_root, tmp_path, access_evidence):
     """Fixed TC03 input, one process: scan / layout / map / gather / align / operator / commit ms, I/O and maps."""
     import os

@@ -24,7 +24,7 @@ python mock/generate.py --case barra --profile dev --mask-case high_leverage_mis
 python mock/generate.py --case ridge --profile tiny --scenario timing --out data/r_timing
 ```
 
-`--dry-run` 检查 arrays、时间 metadata、计划写入数量，不写实际文件；除 tiny 外仅预览 2 日。种子资产与 Parquet round-trip 由 `checks/` 检查（`python -m unittest discover -s checks -v`）。
+`--dry-run` 检查 arrays、时间 metadata、计划写入数量，不写实际文件；除 tiny 外仅预览 2 日。种子资产与 Parquet round-trip 由 `python -m pytest -q tests/core/test_mock_generator.py` 检查。
 
 ## TC03 mock Data Families
 

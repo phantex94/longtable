@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+from datetime import date, timezone
 
 import numpy as np
 import polars as pl
 import pytest
 
 from quant_engine.access import FamilyError, parse_family
+from quant_engine.access.multivalue import DAY_NS, asof_view
 from quant_engine.api import Refusal
 from quant_engine.operators.multivalue.alphas import trimmed_mean
 from quant_engine.segmented import SegmentedBlock, aggregate
@@ -106,3 +108,25 @@ def test_true_duplicate_record_quarantines_and_children_fall_back(tc04_copy, tmp
     assert (child.status.value, child.fallback_reason) == ("FALLBACK", "parent_degraded")
     mv_evidence(f"m02_true_duplicate_{where}.json", {"di": cal[k + 1], "status": r.status.value,
                                                      "evidence": r.diagnostics, "child": child.status.value})
+
+
+def test_impossible_future_forecast_quarantined():
+    """Jan 1 view with EPS dated Jan 3 (event > known and event > file_day) is refused."""
+    z = SegmentedBlock.build(
+        [1], [1], [[88.0]], ("eps",), ("analyst",),
+        {"analyst": [1], "revision": [1], "sequence": [1],
+         "event_ns": [2 * DAY_NS], "known_ns": [0], "file_day": [0]},
+    )
+    with pytest.raises(Refusal, match="event_after_known"):
+        asof_view(z, date(1970, 1, 1), 7, timezone.utc)
+
+
+def test_event_after_file_day_quarantined_even_when_known_later():
+    """A partition for file_day Jan 1 cannot hold a record whose event_day is Jan 3."""
+    z = SegmentedBlock.build(
+        [1], [1], [[88.0]], ("eps",), ("analyst",),
+        {"analyst": [1], "revision": [1], "sequence": [1],
+         "event_ns": [2 * DAY_NS], "known_ns": [2 * DAY_NS + 3600 * 10**9], "file_day": [0]},
+    )
+    with pytest.raises(Refusal, match="event_after_file_day"):
+        asof_view(z, date(1970, 1, 3), 7, timezone.utc)

@@ -138,7 +138,7 @@ def test_a01_di_column_is_not_rewritten(tmp_path):
     assert err.value.evidence["unknown_instruments"] == 1
 
 
-NON_SEED_FAMILIES = {"analyst/eps"}   # added after the seed conversion (LTQE-5 TC04 multi-value)
+NON_SEED_FAMILIES = {"analyst/eps"}   # added after the seed conversion (TC04 multi-value)
 
 
 @pytest.mark.acceptance("A01", variant="registry_validation")
