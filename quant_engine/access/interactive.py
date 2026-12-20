@@ -10,6 +10,7 @@ from ..planner import Dag, Planner, resolve_day, validate_sources
 from ..records import DayPlan, Reason, Refusal, Status
 from ..storage import OutputStore
 from ..temporal import Calendar
+from ..utils.config import resolve_region
 from .alpha import Alpha, load_alpha
 from .context import AlphaContext, DataAccess, FrameInput
 from .family import FamilyRegistry
@@ -19,12 +20,17 @@ def _option(cfg, name, default=None):
     return cfg.get(name, default) if isinstance(cfg, Mapping) else getattr(cfg, name, default)
 
 
-def fixture_access(cfg_or_fixture, *, snapshot=None, raw_budget_mb=512.0) -> DataAccess:
+def fixture_access(cfg_or_fixture, *, snapshot=None, raw_budget_mb=512.0, region=None) -> DataAccess:
     """Open a fixture path or a configuration with fixture, families and snapshot."""
     root = Path(_option(cfg_or_fixture, "fixture", cfg_or_fixture))
+    spec = resolve_region(_option(cfg_or_fixture, "region", region or "DEFAULT"), _option(cfg_or_fixture, "region_spec"))
+    bound = spec.region if spec else "DEFAULT"
+    if region is not None and region != bound:
+        raise Refusal(Reason.INVALID_INPUT, {"region": bound, "alpha_region": region})
     registry = FamilyRegistry.load(_option(cfg_or_fixture, "families") or root / "families")
     catalog = Catalog(root, registry, snapshot=snapshot or _option(cfg_or_fixture, "snapshot"))
-    return DataAccess(catalog, Calendar.from_json(root / "calendar.json"), raw_budget_mb=raw_budget_mb)
+    calendar = Calendar.from_json(root / (spec.calendar if spec else "calendar.json"))
+    return DataAccess(catalog, calendar, raw_budget_mb=raw_budget_mb, region_spec=spec)
 
 
 class _InteractiveContext(AlphaContext):
@@ -53,6 +59,7 @@ def _from_parents(access, store, alpha, day):
         raise ValueError(f"{meta.level} requires a store of committed parent outputs")
     if not isinstance(store, OutputStore):
         store = OutputStore(store)
+    store.require_region(meta.region)
     frames = []
     parents = []
     cutoff = access.calendar.cutoff(day)
@@ -63,6 +70,8 @@ def _from_parents(access, store, alpha, day):
         if rec is None or rec.status != Status.FRESH:
             raise Refusal(Reason.PARENT_DEGRADED, {"parent": name, "day": day.isoformat()})
         level = rec.diagnostics.get("binding", {}).get("level")
+        if access.region_spec:
+            access.region_spec.check_receipt(rec)
         if (rec.cutoff != cutoff.isoformat() or level != expected_level
                 or not rec.origin_data_day or (origin and rec.origin_data_day != origin)):
             raise Refusal(Reason.CONTENT_CONFLICT, {"parent": rec.key})
@@ -84,11 +93,12 @@ def open_context(cfg_or_fixture, alpha: Alpha | Path | str, day: date | str, *,
                  snapshot=None, raw_budget_mb=512.0) -> AlphaContext:
     """Open a live AlphaContext for one use day, directly or as a context manager."""
     if isinstance(alpha, (Path, str)):
-        alpha = load_alpha(alpha)
+        spec = _option(cfg_or_fixture, "region_spec")
+        alpha = load_alpha(alpha, region=_option(cfg_or_fixture, "region", spec.region if spec else None))
     if isinstance(day, str):
         day = date.fromisoformat(day)
-    access = fixture_access(cfg_or_fixture, snapshot=snapshot, raw_budget_mb=raw_budget_mb)
     meta = alpha.meta
+    access = fixture_access(cfg_or_fixture, snapshot=snapshot, raw_budget_mb=raw_budget_mb, region=meta.region)
     if meta.level == "L1":
         plan = resolve_day(day, alpha.spec(access.registry), access.catalog, access.calendar)
         if plan.status != Status.FRESH:

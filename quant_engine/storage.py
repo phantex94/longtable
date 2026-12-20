@@ -21,10 +21,12 @@ import polars as pl
 import pyarrow.parquet as pq
 
 from .catalog import Catalog
+from .owned import ensure_target, owned
 from .profiling import Stopwatch
 from .records import PartitionRef, Reason, Receipt, Refusal, Status
 from .temporal import known_ns, to_ns
 from .utils import fallback_logging
+from .utils.config import REGION_CODE, ROOT, region_name
 
 _STAGE_SEQUENCE = itertools.count()
 _TAIL_CHUNK = 4096
@@ -110,7 +112,23 @@ class StagedOutput:
 
 PROVENANCE_FIELDS = ("status", "requested_di", "resolved_di", "origin_data_day", "fallback_depth",
                      "fallback_reason", "source_file_days", "source_snapshots", "parents",
-                     "operator_version", "model_ref", "row_count")
+                     "operator_version", "model_ref", "row_count", "region", "model_id", "factor_count")
+
+
+def region_store_root(store: Path | str, region: str = "DEFAULT") -> Path:
+    """Keep legacy store/alpha and put each named market's writer under store/<region>/alpha."""
+    root = Path(store)
+    return root / "alpha" if region_name(region) == "DEFAULT" else root / region / "alpha"
+
+
+def _store_region(root: Path) -> str:
+    """Reserve store/<code>/alpha and registered markets without claiming legacy paths like B3/alpha."""
+    code = root.parent.name
+    if root.name != "alpha" or not REGION_CODE.fullmatch(code):
+        return "DEFAULT"
+    if root.parent.parent.name == "store" or (ROOT / "configs/regions" / f"{code}.yaml").is_file():
+        return code
+    return "DEFAULT"
 
 
 def _receipt_from_json(raw: dict) -> Receipt:
@@ -185,7 +203,13 @@ class OutputStore:
 
     def __init__(self, root: Path, *, crash_at: str | None = None):
         self.root = Path(root)
+        self.region = _store_region(self.root.absolute())
+        physical_region = _store_region(self.root.resolve())
+        if self.region != physical_region:
+            raise Refusal(Reason.INVALID_INPUT, {"store_region": self.region, "physical_region": physical_region})
         self.root.mkdir(parents=True, exist_ok=True)
+        if self.region != "DEFAULT" and not owned(self.root):
+            ensure_target(self.root)
         (self.root / "_staging").mkdir(exist_ok=True)
         self.log = self.root / "receipts.jsonl"
         self.log.touch()
@@ -200,6 +224,11 @@ class OutputStore:
         self._created_dirs: set[Path] = set()
         self.commit_count = 0
         self.watch = Stopwatch()  # the Engine shares its own
+
+    def require_region(self, region: str) -> None:
+        """Refuse unscoped writers, including aliases pointing into another market."""
+        if self.region != region:
+            raise Refusal(Reason.INVALID_INPUT, {"store_region": self.region, "expected_region": region})
 
     @contextmanager
     def _lock(self):
@@ -276,6 +305,7 @@ class OutputStore:
             handle.seek(off)
             raw = handle.read(length)
         rec = _receipt_from_json(json.loads(raw))
+        self.require_region(rec.region)
         self._parsed[idx] = rec
         if self._latest_idx.get(key) == idx:
             self._latest[key] = rec
@@ -341,12 +371,14 @@ class OutputStore:
         return self._receipt_loaded(f"{kind}:{group}:{use_day}:{snapshot}")
 
     def read(self, receipt: Receipt) -> pl.DataFrame:
+        self.require_region(receipt.region)
         if receipt.path is None:
             raise Refusal(Reason.NO_LEGAL_PREDECESSOR, {"receipt": receipt.key, "status": receipt.status})
         with self.watch.section("output_read"):
             return pl.read_parquet(self.root / receipt.path)
 
     def _stage(self, draft: Receipt, frame: pl.DataFrame | None, *, verify_full: bool) -> StagedOutput:
+        self.require_region(draft.region)
         if frame is None:
             return StagedOutput(replace(draft, row_count=0, path=None), None, None)
         _check_unique_keys(draft, frame)
@@ -409,6 +441,7 @@ class OutputStore:
 
             for i, staged in enumerate(staged_list):
                 draft = staged.receipt
+                self.require_region(draft.region)
                 existing = self._receipt_loaded(draft.key)
                 if existing is not None:
                     same = _same_receipt(existing, draft)
@@ -579,29 +612,30 @@ class OutputStore:
             handle.truncate(0)
             self._stat_sig = None
 
+    def _artifact(self, kind: str, group: str, day: str, snapshot: str, diagnostics: dict | None) -> Receipt:
+        if kind == "alpha":
+            raise Refusal(Reason.INVALID_INPUT, {"artifact_kind": kind})
+        diag = diagnostics or {}
+        trace = diag if "region" in diag else {}
+        self.require_region(trace.get("region", self.region))
+        return Receipt(output_group=group, use_day=day, requested_di=day, resolved_di=day,
+                       origin_data_day=None, status=Status.FRESH, fallback_depth=0, fallback_reason=None,
+                       source_file_days={}, source_snapshots=[], cutoff="", parents=[],
+                       operator_version="", model_ref=None, path=None, row_count=0, commit_seq=0,
+                       snapshot=snapshot, release_gate=[], kind=kind, diagnostics=diag, region=self.region,
+                       model_id=trace.get("model_id"), factor_count=trace.get("factor_count"))
+
     def put_artifact(self, kind: str, group: str, day: str, frame: pl.DataFrame, *,
                      snapshot: str, diagnostics: dict | None = None) -> Receipt:
         """Commit a non-LongTable artifact (daily stats, candidate model, pin) by readable key."""
-        if kind == "alpha":
-            raise Refusal(Reason.INVALID_INPUT, {"artifact_kind": kind})
-        draft = Receipt(output_group=group, use_day=day, requested_di=day, resolved_di=day,
-                        origin_data_day=None, status=Status.FRESH, fallback_depth=0, fallback_reason=None,
-                        source_file_days={}, source_snapshots=[], cutoff="", parents=[],
-                        operator_version="", model_ref=None, path=None, row_count=0, commit_seq=0,
-                        snapshot=snapshot, release_gate=[], kind=kind, diagnostics=diagnostics or {})
+        draft = self._artifact(kind, group, day, snapshot, diagnostics)
         return self.commit(self.stage(draft, frame))
 
     def put_artifacts_batch(self, items: Sequence[tuple[str, str, str, pl.DataFrame, str, dict | None]]) -> list[Receipt]:
         """Batch-commit non-LongTable artifacts: (kind, group, day, frame, snapshot, diagnostics)."""
         staged = []
         for kind, group, day, frame, snapshot, diagnostics in items:
-            if kind == "alpha":
-                raise Refusal(Reason.INVALID_INPUT, {"artifact_kind": kind})
-            draft = Receipt(output_group=group, use_day=day, requested_di=day, resolved_di=day,
-                            origin_data_day=None, status=Status.FRESH, fallback_depth=0, fallback_reason=None,
-                            source_file_days={}, source_snapshots=[], cutoff="", parents=[],
-                            operator_version="", model_ref=None, path=None, row_count=0, commit_seq=0,
-                            snapshot=snapshot, release_gate=[], kind=kind, diagnostics=diagnostics or {})
+            draft = self._artifact(kind, group, day, snapshot, diagnostics)
             staged.append(self.stage_fast(draft, frame))
         return self.commit_batch(staged)
 

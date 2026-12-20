@@ -28,7 +28,7 @@ from ...runtime import partition_blocks
 from ...utils.comparison import compare_stores
 from ...utils.config import ROOT, lab
 from ...utils.environment import cluster_aggregate_rss_mb, current_rss_mb, environment, peak_rss_mb
-from ...utils.execution import local_client
+from ...utils.execution import local_client, release_engine
 from ...utils.fixtures import FIXTURE_SPEC_FILE, FixtureSpec, allocate_snapshot, generator
 from ...utils.tables import write_csv
 from .evaluate import ERROR_FIELDS, UNPUBLISHED, evaluate_day
@@ -153,9 +153,10 @@ def fixture(config: BarraConfig, variant: Variant) -> Path:
 
 def engine_for(fixture_root: Path, store: Path, runner: BarraRunner, shape: dict) -> Engine:
     reg = FamilyRegistry.load(ROOT / "configs" / "families")
-    spec = barra_spec(reg, runner, p=shape["p"], m=shape["m"], name=GROUP)
-    return Engine(Catalog(fixture_root, reg), Calendar.from_json(fixture_root / "calendar.json"), Dag((spec,)),
-                  OutputStore(store))
+    spec = barra_spec(reg, runner, p=shape.get("p"), m=shape["m"], name=GROUP)
+    calendar = runner.region_spec.calendar if runner.region_spec else "calendar.json"
+    return Engine(Catalog(fixture_root, reg), Calendar.from_json(fixture_root / calendar), Dag((spec,)),
+                  OutputStore(store), region_spec=runner.region_spec)
 
 
 ROUTE_ARTIFACT = "barra_route"
@@ -178,9 +179,12 @@ def commit_routes(store: OutputStore, runner: BarraRunner, receipts: dict, snaps
                                      "r2_explained": pl.Float64})
         if isinstance(runner.policy, LegacyPolicy):
             frame = frame.drop("n_excluded", "n_padded", "r2_explained")
-        items.append((ROUTE_ARTIFACT, GROUP, day, frame, snapshot,
-                      {"basis_identity": rep.basis_identity, "basis_route": rep.basis_route,
-                       "basis_rank": rep.basis_rank, "path": rep.path}))
+        diagnostics = {"basis_identity": rep.basis_identity, "basis_route": rep.basis_route,
+                       "basis_rank": rep.basis_rank, "path": rep.path}
+        if runner.region_spec:
+            runner.region_spec.check_receipt(rec)
+            diagnostics.update(runner.region_spec.trace)
+        items.append((ROUTE_ARTIFACT, GROUP, day, frame, snapshot, diagnostics))
     if items:
         store.put_artifacts_batch(items)
 
@@ -207,12 +211,19 @@ def _stage_sums(eng: Engine, runner: BarraRunner) -> dict:
     return out
 
 
-def run_days(fixture_root: Path, store: Path, days: list[date], *, path: str, policy: Policy, shape: dict,
+def run_days(fixture_root: Path, store: Path, days: list[date], *, path: str, policy: Policy | None, shape: dict,
              keep_arrays: bool = False, cache: FactorCache | None = None,
-             block_days: int | None = None) -> RunResult:
+             block_days: int | None = None, region: str = "DEFAULT") -> RunResult:
     """Run one path over `days` (in the given order) into `store` with block preload and commit_batch."""
-    runner = BarraRunner(path=path, policy=policy, cache=cache, keep_arrays=keep_arrays)
+    runner = BarraRunner(path=path, policy=policy, cache=cache, keep_arrays=keep_arrays, region=region)
     eng = engine_for(fixture_root, store, runner, shape)
+    try:
+        return _run_days(eng, runner, days, block_days)
+    finally:
+        release_engine(eng)
+
+
+def _run_days(eng: Engine, runner: BarraRunner, days: list[date], block_days: int | None) -> RunResult:
     t0 = time.perf_counter()
     receipts: dict[str, object] = {}
     for blk in partition_blocks(days, block_days):
@@ -244,7 +255,7 @@ def run_days(fixture_root: Path, store: Path, days: list[date], *, path: str, po
     elapsed = (time.perf_counter() - t0) * 1e3
     commit_routes(eng.store, runner, receipts, eng.catalog.snapshot)
     reads, nbytes = _bytes_read(eng.catalog)
-    return RunResult(path, store, receipts, elapsed, _stage_sums(eng, runner), runner.reports,
+    return RunResult(runner.path, eng.store.root, receipts, elapsed, _stage_sums(eng, runner), runner.reports,
                      len(eng.kernel_runs), reads, nbytes, peak_rss_mb(), runner.basis_builds)
 
 

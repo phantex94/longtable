@@ -1,0 +1,62 @@
+# Illustrative exposure names for this example registry.
+region: CN
+timezone: Asia/Shanghai
+calendar: calendar.json
+cutoff_time: "08:30:00"
+symbol_master: symbol_master.json
+barra:
+  model_id: BARRA_CNE
+  exposure_family: barra/CN/exposure
+  weight_family: barra/CN/weight
+  basis_family: barra/CN/basis
+  decomp_mode: finite
+  bundle_mask: per_column
+  factor_count: 47
+  factors:
+    - cn_market
+    - cn_size
+    - cn_mid_cap
+    - cn_momentum
+    - cn_beta
+    - cn_residual_volatility
+    - cn_liquidity
+    - cn_book_to_price
+    - cn_earnings_yield
+    - cn_growth
+    - cn_leverage
+    - cn_dividend_yield
+    - cn_profitability
+    - cn_earnings_quality
+    - cn_investment
+    - cn_earnings_variability
+    - cn_short_term_reversal
+    - cn_long_term_reversal
+    - cn_banks
+    - cn_insurance
+    - cn_securities
+    - cn_real_estate
+    - cn_construction
+    - cn_materials
+    - cn_steel
+    - cn_metals
+    - cn_mining
+    - cn_chemicals
+    - cn_oil_gas
+    - cn_electricity
+    - cn_gas_utilities
+    - cn_machinery
+    - cn_electrical_equipment
+    - cn_electronics
+    - cn_semiconductors
+    - cn_computing_hardware
+    - cn_software
+    - cn_telecom
+    - cn_media
+    - cn_autos
+    - cn_agriculture
+    - cn_coal
+    - cn_building_products
+    - cn_household_appliances
+    - cn_consumer_goods
+    - cn_defense
+    - cn_environmental_services

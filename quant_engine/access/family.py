@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..records import FULL_SNAPSHOT, MULTI_VALUE, SPARSE_EVENT, TRAINING_ONLY, Reason, Refusal, SourceSpec
+from ..utils.config import region_name
 
 GRAINS = (FULL_SNAPSHOT, SPARSE_EVENT, TRAINING_ONLY, MULTI_VALUE)
 MAPPINGS = ("symbol_master", "identity")
@@ -20,6 +21,7 @@ DEFAULTS = {
     "version_policy": "latest_visible_revision", "instrument_mapping": "symbol_master", "unknown_instrument": "refuse",
     "tie_breaker": None, "key": None, "asof_tolerance_sessions": None, "fields": None, "availability": None,
     "description": None, "record_key": None, "revision": None, "event_time": None, "sequence": None,
+    "region": "DEFAULT",
 }
 MULTI_MEMBERS = ("record_key", "revision", "event_time", "sequence")
 
@@ -53,6 +55,10 @@ class DataFamily:
     event_time: str | None = None          # multi_value: economic time of the record (tz-aware)
     sequence: str | None = None            # multi_value: publication order column
     source: str = field(default="", compare=False)
+    region: str = "DEFAULT"
+
+    def __post_init__(self):
+        region_name(self.region, self.source or self.name)
 
     @property
     def is_sparse(self) -> bool:
@@ -62,6 +68,9 @@ class DataFamily:
     def event_key(self) -> bool:
         """True when the declared key is wider than (di, ii): duplicates of (di, ii) are legal events."""
         return len(self.key) > 2
+
+
+FamilySpec = DataFamily
 
 
 def _check(cond: bool, src: str, member: str, why: str) -> None:
@@ -117,7 +126,7 @@ def parse_family(name: str, raw: dict, src: str = "<memory>") -> DataFamily:
                       tie_breaker=tie, key=key, asof_tolerance_sessions=tol, fields=fields,
                       availability=vals["availability"], description=vals["description"],
                       record_key=tuple(vals["record_key"] or ()), revision=vals["revision"],
-                      event_time=vals["event_time"], sequence=vals["sequence"], source=src)
+                      event_time=vals["event_time"], sequence=vals["sequence"], source=src, region=vals["region"])
 
 
 class FamilyRegistry:
@@ -150,6 +159,11 @@ class FamilyRegistry:
         if name not in self.families:
             raise Refusal(Reason.INVALID_INPUT, {"unknown_family": name})
         return self.families[name]
+
+    def require_region(self, name: str, region: str) -> None:
+        declared = self[name].region
+        if declared not in ("DEFAULT", region):
+            raise Refusal(Reason.INVALID_INPUT, {"family": name, "family_region": declared, "region": region})
 
     def spec(self, dataset: str, columns: tuple[str, ...], *, lookback_sessions: int = 0,
              shift_override: int | None = None) -> SourceSpec:

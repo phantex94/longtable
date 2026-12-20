@@ -20,6 +20,26 @@ folder (`<work_dir>/runs/`, `data/runs/`). `--dry-run` validates only. Profiles:
 (+ `realistic` where run). Exit 1 means a run or gate failed (also for `benchmark`, `sweep`, `barra evaluate`
 and `access grid`). `tests/test_docs_cli.py` checks every command shown in the docs and config comments.
 
+## Regional binding
+
+`python -m quant_engine guide regions` validates and lists the [region registry](../configs/regions/)
+without a run record. The three declarations also appear under `regions` in `guide configs`.
+They describe markets. Supply a job YAML to `-c`.
+
+| Region | Decision zone | Example model | Ordered factors |
+|---|---|---|---:|
+| JP | Asia/Tokyo | BARRA_JPE4 | 63 |
+| TW | Asia/Taipei | BARRA_TWE | 61 |
+| CN | Asia/Shanghai | BARRA_CNE | 47 |
+
+The names are illustrative. Match the ordered list to the actual exposure feed before use.
+`calendar` and `symbol_master` are fixture-relative. The sessions come from the calendar,
+and `cutoff_time` is local to the declared IANA time zone. Keep one Engine and one output
+store per region. `region_store_root(work_dir / "store", "JP")` yields `store/JP/alpha/`
+under the work directory, with a separate writer lock and receipt sequence. Omit the region
+for the synthetic `DEFAULT` profiles and the original `store/alpha/` layout.
+See [Barra regional execution](operators/barra/README.md#regional-execution) for Stage 0 and L2.
+
 ## Check an alpha and inspect its output
 
 ```bash
@@ -34,13 +54,24 @@ Use an importable `module`, `class` and inline `meta` as shown, or set `alpha` t
 of a trusted Alpha with a sibling Python file. Supply parent definitions in the `upstream`
 list for L2/L3. Paths are relative to the repository root unless absolute.
 
-The CLI writes `work_dir/alpha_check.json` and prints a summary. Each invocation uses fresh stores
+Add `region: JP` at the top level of the example YAML to bind the same class and metadata
+to Japan. The setting also applies to upstream templates. A conflicting explicit region on
+an alpha, parent or Data Family fails validation. Families without a region remain shareable.
+For interactive work use `load_alpha(path, region="JP")` or `open_context({"fixture": root, "region": "JP"}, path, day)`.
+
+The CLI writes `work_dir/alpha_check.json` and prints a single JSON object with readable
+`summary` lines and per-column counts. Pipe it to `jq -r '.summary[]'` for the table.
+Each invocation uses fresh stores
 under `store` (default `work_dir/stores`). The full run preloads date blocks. Incremental execution
 opens a fresh engine each day. The independent run gives each group its own reads. The check
 compares receipts, keys, masks, numerical differences, daily cross-sectional Spearman correlations
 between runs and bit patterns. Any non-FRESH target day or failed research parity fails the check.
 Bitwise parity is reported separately. A passing check does not authorize production release.
 
+- The report includes `region`, `model_id`, `factor_count` and `stores` by execution mode.
+  For each output, `active` counts finite nonzero values and `zero` counts finite zeros.
+  Their sum is `finite`. The three `_pct` values use all emitted FRESH rows, including NaNs,
+  as the denominator and are null when no rows were emitted.
 - The PIT ledger counts late rows once per partition per decision cutoff. Timings in milliseconds
   cover incremental days, including projected reads and commits.
 - Coverage is emitted rows divided by the day's PIT axis, pooled over fresh days. Observed means
@@ -173,6 +204,10 @@ Each new whole-group FALLBACK emits one Loguru WARNING on the committing process
 appends one UTF-8 line to `fallback.jsonl` beside `receipts.jsonl`. A replay emits one
 `FALLBACK reuse count=N` summary for distinct reused outputs and leaves the event file unchanged.
 Planning and ordinary sparse carry-in are silent. CLI stdout stays JSON.
+
+Regional warnings, event records and receipts carry `region`, `model_id` and `factor_count`.
+Use `jq 'select(.region=="JP")' "$work_dir"/store/*/alpha/fallback.jsonl` to inspect one
+market. Match each event to a receipt by `commit_seq` within that market's store.
 
 For pipeline, daily and backfill, set `work_dir` to the YAML work directory. These queries
 show the affected groups on one day and the history of one group in the tiny timing scenario.

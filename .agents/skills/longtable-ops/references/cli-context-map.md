@@ -1,6 +1,6 @@
-# Sub-Space 6: CLI Context-Compression Map (13 Live Commands, 24 Call Paths)
+# Sub-Space 6: CLI Context-Compression Map (13 Live Commands, 25 Call Paths)
 
-The guide lists only YAML profiles. Shared settings and seed metadata live in `configs/lab.json` and `configs/datasets.json`, with Data Families under `configs/families/`.
+`guide configs` includes job profiles and region declarations. Shared settings and seed metadata live in `configs/lab.json` and `configs/datasets.json`, with Data Families under `configs/families/`.
 
 Use the CLI itself as the cheapest, always-current source of schema and routing truth — avoid reading large Python modules (`config.py`, `benchmark.py`, `workload.py`) to guess flags.
 
@@ -9,6 +9,7 @@ Use the CLI itself as the cheapest, always-current source of schema and routing 
 ```bash
 python -m quant_engine guide commands
 python -m quant_engine guide configs
+python -m quant_engine guide regions
 python -m quant_engine guide layers
 python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
 python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alphas 50 --kernel-ms 80 --ram-gb 32
@@ -21,7 +22,7 @@ Every command supports `--help` (with concise agent epilogue) and `--dry-run` (v
 
 | Command | Actions / Key Flags | `configs/` Directory | Purpose |
 |---|---|---|---|
-| `guide` | `commands` \| `configs` \| `layers` \| `sizing` | none (read-only) | Compact JSON index of commands, configs, layers, and SOP sizing |
+| `guide` | `commands` \| `configs` \| `regions` \| `layers` \| `sizing` | none (read-only) | Compact JSON index of commands, configs, regions, layers and SOP sizing |
 | `alpha` | `check` | `configs/alpha/` | M5 PIT ledger, 3-path parity, quality diagnostics, `raw_budget_mb` |
 | `mock` | — | `configs/mock/` | Generate listed mock fixtures via `mock/generate.py` |
 | `barra` | `residualize` \| `dump` \| `evaluate` | `configs/barra/` | LT-TC01 Barra case (store / Parquet dump / B0..B4 eval) |
@@ -35,7 +36,9 @@ Every command supports `--help` (with concise agent epilogue) and `--dry-run` (v
 | `access` | `grid` \| `workload` | `configs/access/` | LT-003 A13 scale grid (`grid`) and TC-B1..B6 workload (`workload`) |
 | `multivalue` | `prepare` \| `run` \| `daily --date D` \| `latency` | `configs/multivalue/` | TC04 analyst EPS multi-value case |
 
-## 3. Config Map (25 YAMLs Across 10 Subfolders / 11 Config Families)
+## 3. Config Map (25 Job YAMLs and 3 Region Declarations)
+
+Set a top-level `region: JP` in the alpha check YAML to bind the target and upstream templates. Use `--dry-run` to detect region conflicts. Check `region`, `model_id`, `factor_count` and each column's `active_pct`, `zero_pct` and `finite_pct` in `alpha_check.json`.
 
 `configs/access/` hosts two distinct config families: `access grid` (no `case:` field) and `access workload` (`case: access_workload`).
 
@@ -49,6 +52,7 @@ Every command supports `--help` (with concise agent epilogue) and `--dry-run` (v
 | `configs/mock/` | `tiny` | `mock` |
 | `configs/multivalue/` | `tiny`, `dev`, `realistic` | `multivalue prepare\|run\|daily\|latency` |
 | `configs/pipeline/` | `tiny`, `dev` | `pipeline`, `daily`, `backfill` |
+| `configs/regions/` | `JP`, `TW`, `CN` | `guide regions` reads these declarations without `-c` |
 | `configs/ridge/` | `tiny`, `dev`, `realistic` | `ridge fit\|infer\|run` |
 | `configs/sweep/` | `tiny`, `realistic` | `sweep` |
 

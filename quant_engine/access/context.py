@@ -15,7 +15,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import polars as pl
 
-from ..records import FULL_SNAPSHOT, MULTI_VALUE, SPARSE_EVENT, DayPlan, PartitionRef, Reason, Refusal, SourceNeed
+from ..records import FULL_SNAPSHOT, MULTI_VALUE, SPARSE_EVENT, DayPlan, PartitionRef, Reason, Refusal, RegionSpec, SourceNeed
 from ..segmented import SEGMENT_POS, is_segmented
 from ..temporal import known_ns as _known_ns, to_ns
 from ..utils.validation import check_finite
@@ -108,12 +108,14 @@ class DataAccess:
     def __init__(self, catalog, calendar, *, registry: FamilyRegistry | None = None,
                  symbols: SymbolMaster | None = None, raw_budget_mb: float = 512.0,
                  layout_budget_mb: float = 128.0, map_budget_mb: float = 256.0,
-                 block_budget_mb: float = 256.0, cache: bool = True, universe: np.ndarray | None = None):
-        self.catalog, self.calendar = catalog, calendar
+                 block_budget_mb: float = 256.0, cache: bool = True, universe: np.ndarray | None = None,
+                 region_spec: RegionSpec | None = None):
+        self.region_spec = region_spec
+        self.catalog, self.calendar = catalog, calendar.for_region(region_spec)
         self.registry = registry if registry is not None else catalog.registry
         if not isinstance(self.registry, FamilyRegistry):
             raise Refusal(Reason.INVALID_INPUT, {"access": "needs a FamilyRegistry (configs/families)"})
-        master = Path(catalog.root) / SYMBOL_MASTER_FILE
+        master = Path(catalog.root) / (region_spec.symbol_master if region_spec else SYMBOL_MASTER_FILE)
         self.symbols = symbols if symbols is not None else (SymbolMaster.load(master) if master.is_file() else None)
         self.cache = cache
         self.raw = Ring("raw", int(raw_budget_mb * MB) if cache else 0)

@@ -1,5 +1,6 @@
 # python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml
 case: alpha_check
+# Set region: JP, TW or CN to bind this template and its upstream alphas.
 work_dir: data/alpha/check_tiny
 fixture:
   workload: configs/access/workload_tiny.yaml
