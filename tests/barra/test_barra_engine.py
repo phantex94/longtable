@@ -107,6 +107,12 @@ def test_b04_dense_95_complement_vs_direct(barra_fx, tmp_path):
 def test_b05_sparse_10_compact(barra_fx, tmp_path):
     fx = barra_fx("cov010", coverage=0.1)
     res = bh.run(fx, tmp_path / "B3", keep_arrays=True, days=bh.ref_days(fx))
+    if round(SHAPE["n"] * .1) <= SHAPE["p"]:
+        for rep in res.reports.values():
+            assert {c["route"] for c in rep.columns} == {"UNDERDETERMINED"}
+            assert np.isnan(rep.arrays["residual"]).all()
+            assert rep.counts["factorizations"] == 0
+        return
     rows = assert_published_within_budget(res)
     assert not any(r["route"] == "COMPLEMENT" for r in rows)         # sparse groups never take the dense route
 

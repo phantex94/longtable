@@ -10,11 +10,13 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import numpy as np
+from loguru import logger
 
-from .basis import EPS, Basis, Policy, mp_left_basis, rank_verdict
+from .basis import EPS, Basis, LegacyPolicy, Policy, mp_left_basis, rank_verdict
 
 PATHS = ("B1", "B2", "B3")
-ROUTES = ("DIRECT", "COMPLEMENT", "SVD", "HIGH_PRECISION", "EMPTY", "EXACT_ZERO", "QUARANTINE")
+ROUTES = ("DIRECT", "COMPLEMENT", "SVD", "HIGH_PRECISION", "EMPTY", "EXACT_ZERO",
+          "COLLINEAR_ZERO", "UNDERDETERMINED", "QUARANTINE")
 
 
 @dataclass
@@ -28,6 +30,9 @@ class ColumnReport:
     cert_raw: float
     note: str = ""
     raw_exposure: float = 0.0
+    n_excluded: int = 0
+    n_padded: int = 0
+    r2_explained: float | None = None
 
 
 @dataclass
@@ -127,14 +132,16 @@ def apply_gram(qi: np.ndarray, f: Factor, z: np.ndarray, h: np.ndarray | None = 
     return r, bound
 
 
-def apply_svd(f: Factor, z: np.ndarray):
+def apply_svd(f: Factor, z: np.ndarray, *, ortho_defect: float | None = None):
     """Residual against the kept left singular subspace and its bound per column."""
     if f.rank == 0:
         return z.copy(), np.full(z.shape[1], EPS) * _norms(z)
     uk = f.uk
     r = z - uk @ (uk.T @ z)
     gamma = 4.0 * np.sqrt(uk.shape[0]) * EPS
-    defect = float(np.abs(uk.T @ uk - np.eye(f.rank)).max()) * f.rank
+    if ortho_defect is None:
+        ortho_defect = float(np.abs(uk.T @ uk - np.eye(f.rank)).max())
+    defect = ortho_defect * f.rank
     g = uk.T @ r
     bound = (_norms(g) + gamma * _norms(r)) / max(1.0 - defect, 0.5) + (f.angle + gamma) * _norms(z)
     return r, bound
@@ -174,12 +181,70 @@ def mask_groups(valid: np.ndarray) -> list[tuple[np.ndarray, list[int], bytes]]:
     return [(valid[:, cols[0]].copy(), cols, key) for key, cols in groups.items()]
 
 
+def decomposition_inputs(y: np.ndarray, policy: Policy) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Apply the bundle's regression masks before computing each column's scale."""
+    valid = np.isfinite(y)
+    if isinstance(policy, LegacyPolicy):
+        return y, valid, np.ones(y.shape[1])
+    scaled = np.array(y, dtype=np.float64, copy=True)
+    if policy.decomp_mode == "padding":
+        scaled[~valid] = 0.0
+        valid.fill(True)
+    else:
+        if policy.decomp_mode == "nonzero":
+            valid &= y != 0
+        if policy.bundle_mask == "common_intersection":
+            valid[:] = valid.all(axis=1, keepdims=True)
+        scaled[~valid] = np.nan
+    scale = np.max(np.abs(scaled), axis=0, where=valid, initial=0.0)
+    scale[scale == 0] = 1.0
+    scaled /= scale
+    return scaled, valid, scale
+
+
+def finish_decomposition(y: np.ndarray, policy: Policy, residual: np.ndarray, columns: list[ColumnReport],
+                         scaled: np.ndarray, scale: np.ndarray, sqrt_w: np.ndarray) -> dict:
+    """Check weighted collinearity in normalized units, then restore units and output masks."""
+    if isinstance(policy, LegacyPolicy):
+        return {}
+    for col in columns:
+        j = col.column
+        raw = y[:, j]
+        out = residual[:, j]
+        col.n_excluded = y.shape[0] - col.n_valid
+        if policy.decomp_mode == "padding":
+            col.n_padded = int((~np.isfinite(raw)).sum())
+        if col.route in ("UNDERDETERMINED", "QUARANTINE"):
+            continue
+        rows = np.isfinite(scaled[:, j])
+        if col.route == "EXACT_ZERO":
+            out[rows] = np.where(np.isfinite(raw[rows]), raw[rows], 0.0)
+            col.r2_explained = 0.0
+        elif col.n_valid:
+            s = sqrt_w[rows]
+            z_norm = np.linalg.norm(s * scaled[rows, j])
+            if z_norm:
+                ratio = float(np.linalg.norm(s * out[rows]) / z_norm)
+                col.r2_explained = 1.0 - ratio ** 2
+                if ratio <= policy.collinear_tol:
+                    col.route = "COLLINEAR_ZERO"
+                    out[rows] = 0.0
+                    logger.warning("Barra COLLINEAR_ZERO column={} n_valid={} residual_ratio={}",
+                                   j, col.n_valid, ratio)
+            out *= scale[j]
+        if policy.decomp_mode == "nonzero" and policy.zero_output == "preserve_zero":
+            out[raw == 0] = 0.0
+        if policy.decomp_mode == "padding" and policy.mask_back_padded:
+            out[~np.isfinite(raw)] = np.nan
+    return {"excluded": sum(c.n_excluded for c in columns), "padded": sum(c.n_padded for c in columns)}
+
+
 class _Run:
     """One kernel call: shared state, timers and reports."""
 
     def __init__(self, basis: Basis, y: np.ndarray, policy: Policy, cache: FactorCache):
-        self.b, self.y, self.policy, self.cache = basis, y, policy, cache
-        self.valid = np.isfinite(y)
+        self.b, self.policy, self.cache = basis, policy, cache
+        self.y, self.valid, self.scale = decomposition_inputs(y, policy)
         self.out = np.full(y.shape, np.nan)
         self.reports: dict[int, ColumnReport] = {}
         self.ms = dict.fromkeys(("gram_ms", "rhs_ms", "solve_ms", "verify_ms"), 0.0)
@@ -202,10 +267,13 @@ class _Run:
                                            float(raw_expo[k]) if raw_expo is not None else 0.0)
 
     def trivial(self, rows, cols, group) -> bool:
-        """EMPTY / EXACT_ZERO columns; True when handled."""
+        """Resolve empty, underdetermined and zero-design groups without fitting."""
         n = int(rows.sum())
         if n == 0 or self.b.route == "EMPTY_AXIS":
             self.report(cols, group, "EMPTY", n, 0)
+            return True
+        if n <= self.b.rank and not isinstance(self.policy, LegacyPolicy):
+            self.report(cols, group, "UNDERDETERMINED", n, self.b.rank, note="n_valid <= basis.rank")
             return True
         if self.b.rank == 0:
             s_i = self.b.sqrt_w[rows]
@@ -221,6 +289,27 @@ class _Run:
 
     def publish(self, rows, cols, r, s_i):
         self.out[np.ix_(rows, cols)] = r / s_i[:, None]
+
+    def padded(self):
+        """Use the complete stored left singular basis directly for every right-hand side."""
+        b = self.b
+        rows = np.ones(b.axis_ids.size, dtype=bool)
+        cols = list(range(self.y.shape[1]))
+        if self.trivial(rows, cols, 0):
+            return
+        t0 = time.perf_counter()
+        z = b.sqrt_w[:, None] * self.y
+        r, bound = apply_svd(Factor("svd", b.rank, uk=b.q), z, ortho_defect=b.ortho_defect)
+        t0 = self.tick("solve_ms", t0)
+        ok, cw, craw = certified(bound, z, self.y, b.sqrt_w, self.policy)
+        expo, _ = _raw_exposure(b, rows, r, z, b.weighted_x.T @ r if b.weighted_x is not None else None)
+        ok &= expo <= _raw_exposure_limit(self.policy)
+        self.tick("verify_ms", t0)
+        good = np.flatnonzero(ok).tolist()
+        np.divide(r, b.sqrt_w[:, None], out=self.out, where=ok[None, :])
+        self.report(good, 0, "DIRECT", rows.size, b.rank, cw[ok], craw[ok], "full_axis", expo[ok])
+        if not ok.all():
+            self.robust(rows, np.flatnonzero(~ok).tolist(), 0, note="full_axis_uncertified")
 
     def robust(self, rows, cols, group, packed=None, note=""):
         """SVD of Q_I, then 80 digits, then QUARANTINE; certificate and raw exposure checked before publish."""
@@ -391,11 +480,14 @@ def residualize(basis: Basis, y: np.ndarray, *, path: str, policy: Policy,
     """Residuals of alphas y [N_axis, M] (NaN = not observed) against one prepared basis."""
     if path not in PATHS:
         raise ValueError(f"path must be one of {PATHS}")
-    if y.shape[0] != basis.axis_ids.size:
+    if y.ndim != 2 or y.shape[0] != basis.axis_ids.size:
         raise ValueError("alpha block is not on the basis axis")
     cache = NoCache() if path == "B1" or cache is None else cache
     run = _Run(basis, y, policy, cache)
-    if path == "B1":
+    if policy.decomp_mode == "padding":
+        n_groups = 1
+        run.padded()
+    elif path == "B1" and policy.bundle_mask == "per_column":
         n_groups = y.shape[1]
         for j in range(y.shape[1]):
             rows = run.valid[:, j]
@@ -415,4 +507,5 @@ def residualize(basis: Basis, y: np.ndarray, *, path: str, policy: Policy,
         if dense:
             run.dense(dense)
     columns = [run.reports[j] for j in range(y.shape[1])]
-    return KernelResult(run.out, columns, run.counts(n_groups), run.ms)
+    counts = finish_decomposition(y, policy, run.out, columns, run.y, run.scale, basis.sqrt_w)
+    return KernelResult(run.out, columns, {**run.counts(n_groups), **counts}, run.ms)
