@@ -76,8 +76,8 @@ def _from_parents(access, store, alpha, day):
                 or not rec.origin_data_day or (origin and rec.origin_data_day != origin)):
             raise Refusal(Reason.CONTENT_CONFLICT, {"parent": rec.key})
         origin = rec.origin_data_day
-        fields = tuple(f for r in meta.reads if r.source == name for f in r.fields)
-        frames.append(FrameInput(name, store.read(rec), rec.key, fields))
+        fields = meta.parent_fields(name)
+        frames.append(FrameInput(name, store.read(rec, columns=fields), rec.key, fields))
         parents.append(DayPlan(day, day, rec.status, name, level, date.fromisoformat(origin), cutoff,
                                (), (), 0, None, rec.snapshot, effective=True))
     spec = alpha.spec(access.registry)

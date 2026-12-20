@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..records import Refusal
 from ..utils.config import READ_MODES, ROOT, ConfigError, load_regions, read_yaml
+from ..utils.dictionary import DICTIONARY, read_dictionary
 from ..utils.environment import blas_env
 from ..utils.specs import SpecLedger
 
@@ -78,6 +79,8 @@ def _shipped_configs() -> dict[str, list[str]]:
     if not CONFIGS_DIR.is_dir():
         return grouped
     for path in sorted(CONFIGS_DIR.glob("*/*.yaml")):
+        if path.parent.name == "taxonomy":
+            continue
         rel = path.relative_to(ROOT).as_posix()
         try:
             raw, _ = read_yaml(path)
@@ -131,6 +134,7 @@ def configs_guide() -> dict:
         "topic": "configs",
         "root": "configs",
         "total_files": sum(len(v) for v in by_cmd.values()),
+        "runnable_files": sum(len(v) for k, v in by_cmd.items() if k != "regions"),
         "by_command": by_cmd,
     }
 
@@ -331,6 +335,26 @@ def specs_guide(store: Path | None) -> dict:
     return {**result, "store": str(store), "count": len(specs), "specs": specs}
 
 
+def dictionary_guide(store: Path, tag: str | None) -> dict:
+    """Read one atomic snapshot without constructing a store, opening Parquet or writing a run."""
+    path = store / DICTIONARY
+    try:
+        data = read_dictionary(path)
+        groups, fields, by_tag = data["groups"], data["fields"], data["by_tag"]
+        if tag is not None:
+            key = tag.replace("=", ":")
+            matches = by_tag.get(key, [])
+            selected = set(matches)
+            data.update(tag=tag, matches=matches, by_tag={key: matches},
+                        groups={k: v for k, v in groups.items() if k in selected},
+                        fields={k: v for k, v in fields.items() if k in selected},
+                        field_lineage=[e for e in data["field_lineage"] if e["from"] in selected or e["to"] in selected])
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+    return {**data, "ok": True, "topic": "dictionary", "store": str(store),
+            "count": len(data["groups"]) + len(data["fields"])}
+
+
 def run_guide(args, registry: dict) -> dict:
     """Dispatch a read-only guide topic."""
     topic = args.action or "commands"
@@ -342,6 +366,8 @@ def run_guide(args, registry: dict) -> dict:
         return regions_guide()
     if topic == "specs":
         return specs_guide(args.store)
+    if topic == "dictionary":
+        return dictionary_guide(args.store, args.tag)
     if topic == "layers":
         return layers_guide()
     return sizing_guide(

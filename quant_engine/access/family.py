@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..records import FULL_SNAPSHOT, MULTI_VALUE, SPARSE_EVENT, TRAINING_ONLY, Reason, Refusal, SourceSpec
-from ..utils.config import region_name
+from ..utils.config import ConfigError, region_name
+from ..utils.taxonomy import normalize_tags
 
 GRAINS = (FULL_SNAPSHOT, SPARSE_EVENT, TRAINING_ONLY, MULTI_VALUE)
 MAPPINGS = ("symbol_master", "identity")
@@ -21,7 +22,7 @@ DEFAULTS = {
     "version_policy": "latest_visible_revision", "instrument_mapping": "symbol_master", "unknown_instrument": "refuse",
     "tie_breaker": None, "key": None, "asof_tolerance_sessions": None, "fields": None, "availability": None,
     "description": None, "record_key": None, "revision": None, "event_time": None, "sequence": None,
-    "region": "DEFAULT",
+    "region": "DEFAULT", "data_source_type": None,
 }
 MULTI_MEMBERS = ("record_key", "revision", "event_time", "sequence")
 
@@ -56,9 +57,17 @@ class DataFamily:
     sequence: str | None = None            # multi_value: publication order column
     source: str = field(default="", compare=False)
     region: str = "DEFAULT"
+    data_source_type: str | None = None
 
     def __post_init__(self):
-        region_name(self.region, self.source or self.name)
+        source = self.source or self.name
+        region_name(self.region, source)
+        if self.data_source_type is not None:
+            _check(isinstance(self.data_source_type, str), source, "data_source_type", "must be a single tag")
+            try:
+                normalize_tags({"data_source_type": self.data_source_type}, source)
+            except ConfigError as exc:
+                raise FamilyError(str(exc)) from exc
 
     @property
     def is_sparse(self) -> bool:
@@ -126,7 +135,8 @@ def parse_family(name: str, raw: dict, src: str = "<memory>") -> DataFamily:
                       tie_breaker=tie, key=key, asof_tolerance_sessions=tol, fields=fields,
                       availability=vals["availability"], description=vals["description"],
                       record_key=tuple(vals["record_key"] or ()), revision=vals["revision"],
-                      event_time=vals["event_time"], sequence=vals["sequence"], source=src, region=vals["region"])
+                      event_time=vals["event_time"], sequence=vals["sequence"], source=src, region=vals["region"],
+                      data_source_type=vals["data_source_type"])
 
 
 class FamilyRegistry:

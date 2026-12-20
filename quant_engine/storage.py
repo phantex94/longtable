@@ -11,7 +11,7 @@ import json
 import os
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple, Sequence
@@ -27,7 +27,9 @@ from .records import (DECOMP_MODES, DayPlan, PartitionRef, Reason, Receipt, Refu
                       receipt_key, semantic_version)
 from .temporal import known_ns, to_ns
 from .utils import fallback_logging
+from .utils.columns import projected_columns, validate_nulls, validate_schema
 from .utils.config import REGION_CODE, ROOT, region_name
+from .utils.dictionary import AlphaDictionary
 from .utils.receipts import decode_receipt, encode_receipt
 from .utils.specs import SpecLedger, spec_ref
 
@@ -112,6 +114,30 @@ class StagedOutput:
     staging_path: Path | None
     fallback_trigger: dict | None = None
     origin: DayPlan | None = None
+    descriptions: dict = field(default_factory=dict)
+
+
+def _declared_alpha(receipt: Receipt) -> bool:
+    binding = receipt.diagnostics.get("binding", {})
+    return receipt.kind == "alpha" and (receipt.spec_ref is not None or "outputs" in binding)
+
+
+def _verify_alpha(staged: StagedOutput) -> None:
+    """Recheck the final staged bytes against the declaration before publishing any batch member."""
+    receipt, frame, path = staged.receipt, staged.frame, staged.staging_path
+    if frame is None and path is None and receipt.status not in (Status.FRESH, Status.FALLBACK):
+        return
+    if frame is None or path is None or receipt.status not in (Status.FRESH, Status.FALLBACK):
+        raise Refusal(Reason.INVALID_INPUT, {"receipt": receipt.key, "status": receipt.status})
+    try:
+        footer = pq.read_metadata(path)
+        schema = pl.Schema(footer.schema.to_arrow_schema())
+    except (OSError, ValueError, TypeError, pl.exceptions.PolarsError) as exc:
+        raise Refusal(Reason.CORRUPT_PARTITION, {"receipt": receipt.key, "footer": str(exc)}) from exc
+    validate_schema(receipt, schema)
+    if not (receipt.row_count == frame.height == footer.num_rows) or list(frame.schema.items()) != list(schema.items()):
+        raise Refusal(Reason.CORRUPT_PARTITION, {"receipt": receipt.key, "staging": "schema or row count changed"})
+    validate_nulls(receipt, frame)
 
 
 PROVENANCE_FIELDS = ("status", "requested_di", "resolved_di", "origin_data_day", "fallback_depth",
@@ -222,6 +248,7 @@ class OutputStore:
         if not self.log.exists():
             self.log.touch()
         self.specs = SpecLedger(self.root)
+        self.dictionary = AlphaDictionary(self.root)
         self._idx_path = self.root / ".receipts.idx"
         self.crash_at = crash_at
         self._entries: list[_Entry] = []
@@ -430,12 +457,20 @@ class OutputStore:
             return self._alpha_receipt(group, use_day, snapshot, decomp_mode)
         return self._receipt_loaded(receipt_key(kind, group, use_day, snapshot))
 
-    def read(self, receipt: Receipt) -> pl.DataFrame:
+    def read(self, receipt: Receipt, columns: Sequence[str] | None = None, include_marks: bool = True) -> pl.DataFrame:
+        """Validate the footer before pushing the requested alpha fields into the Parquet scan."""
         self.require_region(receipt.region)
         if receipt.path is None:
             raise Refusal(Reason.NO_LEGAL_PREDECESSOR, {"receipt": receipt.key, "status": receipt.status})
         with self.watch.section("output_read"):
-            return pl.read_parquet(self.root / receipt.path)
+            path = self.root / receipt.path
+            schema = pl.read_parquet_schema(path)
+            if receipt.kind == "alpha":
+                validate_schema(receipt, schema, reading=True)
+                needed = projected_columns(schema, columns, include_marks)
+            else:
+                needed = list(schema) if columns is None else columns
+            return pl.scan_parquet(path).select(pl.selectors.by_name(needed)).collect()
 
     def _stage(self, draft: Receipt, frame: pl.DataFrame | None, *, verify_full: bool) -> StagedOutput:
         self.require_region(draft.region)
@@ -492,9 +527,34 @@ class OutputStore:
             if s.staging_path is not None:
                 s.staging_path.unlink(missing_ok=True)
 
+    def refresh_dictionary(self, descriptions: dict) -> None:
+        """Apply current descriptions on verified replay without appending a receipt or spec."""
+        with self._lock():
+            self._refresh()
+            self.dictionary.refresh(len(self._entries))
+            self._index_alphas(descriptions, {})
+
+    def _index_alphas(self, descriptions: dict, frames: dict) -> None:
+        for i in range(self.dictionary.commit_seq, len(self._entries)):
+            if self._entries[i].kind == "alpha":
+                self.dictionary.record(self._materialize(i, cache=False), frames.get(i + 1))
+        if self.dictionary.publish(len(self._entries), descriptions):
+            _fsync_dir(self.root)
+
     def _commit_batch(self, staged_list: Sequence[StagedOutput], *, fsync_files: bool) -> list[Receipt]:
         with self._lock():
             self._refresh()
+            descriptions = {}
+            alphas = [s for s in staged_list if _declared_alpha(s.receipt)]
+            try:
+                if alphas:
+                    self.dictionary.refresh(len(self._entries))
+                for staged in alphas:
+                    _verify_alpha(staged)
+                    descriptions.update(staged.descriptions)
+            except Refusal:
+                self._cleanup_staging(staged_list)
+                raise
             results: list[Receipt | None] = [None] * len(staged_list)
             new_indices: list[int] = []
             pending_by_key: dict[str, tuple[int, StagedOutput]] = {}
@@ -536,6 +596,8 @@ class OutputStore:
                 if existing is not None:
                     fallback_logging.reused(self.root, existing)
             if not new_indices:
+                if alphas:
+                    self._index_alphas(descriptions, {})
                 self.commit_count += len(results)
                 return results  # type: ignore[return-value]
 
@@ -627,6 +689,8 @@ class OutputStore:
             self._parsed_bytes = pos
             self._stat_sig = (st.st_ino, st.st_size, st.st_mtime_ns)
             self._update_idx(base_off, idx_chunk)
+            if alphas:
+                self._index_alphas(descriptions, {r.commit_seq: staged_list[i].frame for i, r in published})
 
             for slot, first_pos in dup_of_new:
                 results[slot] = results[first_pos]

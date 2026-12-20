@@ -46,11 +46,53 @@ L2 can additionally declare `{"family": "barra/basis", "fields": ["sqrt_w"], "pu
 The family follows its own PIT clock. A shift of one selects the session two trading days before DI.
 The parent stays at DI. Both inputs must be ready for a fresh group. Training-only families are excluded.
 
+## Declare output columns
+
+Keep `"outputs": ["alpha_001"]` for a nullable `float64` signal or supply an object for every
+output. The [multi-output example](../../alphas/example_multi_output.json) uses this form.
+
+```json
+{
+  "name": "volume", "version": "1", "level": "L1", "owner": "research",
+  "reads": [{"family": "example/a", "fields": ["value"]}],
+  "tags": {"horizon": "daily", "economic_driver": ["trading_flow"]},
+  "outputs": [
+    {"name": "shares", "dtype": "float64", "semantic": "volume", "nullable": true,
+     "unit": "shares", "description": "Daily traded volume",
+     "tags": {"signal_style": "time_series"}}
+  ]
+}
+```
+
+`AlphaMeta.outputs` remains the ordered tuple of names. `AlphaMeta.columns` holds the definitions.
+Only `name` is required. The defaults are `float64`, `semantic="signal"` and `nullable=true`.
+The kernel computes in float64. Explicit `float32` permits rounding, while `int64`, `int32`
+and `bool` require an exact conversion. A missing integer or boolean becomes null.
+`nullable=false` rejects null and NaN. The writer checks the staged footer, ordered outputs,
+keys, types and any boolean marks before publishing the batch. A change to physical type
+or nullability needs a new version.
+
+Use [the taxonomy](../../configs/taxonomy/tags.yaml) for `data_source_type`, `economic_driver`,
+`horizon` and `signal_style`. Each facet accepts one value or a non-empty list. Unknown facets
+or values fail validation, including on dry runs. Put free text in `description` or group `notes`.
+A field's own declaration overrides the group default for that facet. The dictionary combines
+these declarations with the source family types and upstream field tags in `effective_tags`,
+keeping `declared_tags` and `inherited_tags` separate. Only the fields declared in parent reads
+contribute. General kernels can use each declared input in every output. Barra residuals retain
+the corresponding input column's lineage. See [dictionary queries](../README.md#find-fields-by-tag).
+
+For a persisted parent, `store.read(receipt, columns=["shares"])` validates the whole footer
+and scans only `use_day`, `instrument_id`, the value and its available `__filled` and `__absent`
+marks. Use `include_marks=False` to omit the marks. Segmented reads also keep the record keys
+and PIT metadata needed by `read_multi`. L2 and L3 project their declared fields automatically,
+using the same columns from cached frames without copying value buffers.
+
 ## Data Family JSON (`configs/families/<group>/<name>.json` is family `<group>/<name>`)
 
 | Member | Default | Meaning |
 |---|---|---|
 | `region` | `DEFAULT` | A named family may only be read by alphas in the same region. Shared families retain the default. |
+| `data_source_type` | none | One controlled source tag inherited by alpha fields that read this family. |
 | `di_index`, `ii_index`, `di_shift_back_days` | required | time column, instrument column, extra sessions back (LT-002) |
 | `grain` | `full_snapshot` | or `sparse_event` (backward as-of) / `sample_day_training_only` |
 | `instrument_mapping` | `symbol_master` | tickers → instrument_id via `<fixture>/symbol_master.json` on the file day; `identity` = column already holds int ids |

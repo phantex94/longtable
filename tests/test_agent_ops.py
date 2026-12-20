@@ -47,9 +47,12 @@ def test_guide_commands_and_default(capsys):
 
 def test_guide_configs_lists_shipped_yamls(capsys):
     out = _run_json(capsys, ["guide", "configs"])
-    shipped = sorted(p.relative_to(ROOT).as_posix() for p in ROOT.glob("configs/*/*.yaml"))
+    shipped = sorted(p.relative_to(ROOT).as_posix() for p in ROOT.glob("configs/*/*.yaml")
+                     if p.parent.name != "taxonomy")
     listed = sorted(item for items in out["by_command"].values() for item in items)
     assert out["total_files"] == len(shipped)
+    assert out["runnable_files"] == len(shipped) - len(out["by_command"]["regions"]) == 25
+    assert "taxonomy" not in out["by_command"]
     assert listed == shipped
 
 
