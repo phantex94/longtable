@@ -1,4 +1,4 @@
-# python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml
+# ltb alpha check -c configs/alpha/check_tiny.yaml
 case: alpha_check
 # Set region: JP, TW or CN to bind this template and its upstream alphas.
 work_dir: data/alpha/check_tiny
@@ -8,7 +8,7 @@ start: "2023-02-13"
 end: "2023-02-17"
 raw_budget_mb: 128
 alpha:
-  module: quant_engine.eval.access.workload_alphas
+  module: longtable.eval.access.workload_alphas
   class: MultiOutputVecAlpha
   meta:
     name: check_signals

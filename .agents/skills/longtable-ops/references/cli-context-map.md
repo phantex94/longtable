@@ -7,12 +7,12 @@ Use the CLI itself as the cheapest, always-current source of schema and routing 
 ## 1. Zero-Cost Context-Compression Commands
 
 ```bash
-python -m quant_engine guide commands
-python -m quant_engine guide configs
-python -m quant_engine guide regions
-python -m quant_engine guide layers
-python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
-python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alphas 50 --kernel-ms 80 --ram-gb 32
+ltb guide commands
+ltb guide configs
+ltb guide regions
+ltb guide layers
+ltb guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
+ltb guide sizing --tickers 5000 --days 1 --backdays 120 --alphas 50 --kernel-ms 80 --ram-gb 32
 ```
 
 `guide` is read-only, requires no `-c` YAML, writes no run record, and exits `0` (`2` on invalid sizing args).
@@ -62,7 +62,7 @@ Set a top-level `region: JP` in the alpha check YAML to bind the target and upst
 ## 4. Stdout, Stderr, Audit Logs, Run Records & Exit Codes
 
 - **Stdout**: JSON summary including key verdicts (`all_pass`, `parity_ok`, `numeric_tolerance_pass`, `status_counts`, `stages_ms`) and `"run_record": "<work_dir>/runs/<cmd>-<ts>-pid<pid>.json"` (`data/runs/` for `mock` and `access grid`).
-- **Stderr & fallback audit log (`quant_engine/utils/fallback_logging.py`)**: each newly committed alpha `FALLBACK` writes one isolated stdlib `logging` `WARNING` (`quant_engine.fallback`) to stderr and appends one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`). Replay writes one `FALLBACK reuse count=N` summary (`INFO` on stderr) and appends nothing. `receipts.jsonl` remains authoritative; join via `commit_seq`. See `quant_engine/README.md` for `jq` recipes.
+- **Stderr & fallback audit log (`longtable/utils/fallback_logging.py`)**: each newly committed alpha `FALLBACK` writes one isolated stdlib `logging` `WARNING` (`longtable.fallback`) to stderr and appends one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`). Replay writes one `FALLBACK reuse count=N` summary (`INFO` on stderr) and appends nothing. `receipts.jsonl` remains authoritative; join via `commit_seq`. See `longtable/README.md` for `jq` recipes.
 - **Run record**: stores full `argv`, `started`, `finished`, `config_file`, raw `config_text` YAML, and `summary`.
 - **Exit codes**:
   - `0`: success (all checks/parity passed; or `--dry-run` valid)
@@ -79,9 +79,9 @@ Published Chinese manuals (code + `guide` remain authoritative; Wiki lags PR #17
 ## 6. Safe Validation Examples
 
 ```bash
-python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml --dry-run
-python -m quant_engine prod plan -c configs/prod/jp_tiny.yaml --dry-run
-python -m quant_engine pipeline -c configs/pipeline/tiny.yaml --dry-run
-python -m quant_engine acceptance -c configs/acceptance/tiny.yaml --dry-run
-python -m quant_engine access workload -c configs/access/workload_tiny.yaml --dry-run
+ltb alpha check -c configs/alpha/check_tiny.yaml --dry-run
+ltb prod plan -c configs/prod/jp_tiny.yaml --dry-run
+ltb pipeline -c configs/pipeline/tiny.yaml --dry-run
+ltb acceptance -c configs/acceptance/tiny.yaml --dry-run
+ltb access workload -c configs/access/workload_tiny.yaml --dry-run
 ```

@@ -8,8 +8,8 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.access import Alpha, AlphaContext, AlphaMeta, ReadDecl, load_alpha, xs_demean
-from quant_engine.api import (
+from longtable.access import Alpha, AlphaContext, AlphaMeta, ReadDecl, load_alpha, xs_demean
+from longtable.api import (
     Calendar,
     OutputStore,
     Reason,
@@ -20,10 +20,10 @@ from quant_engine.api import (
     output_frame,
     project_panel,
 )
-from quant_engine.eval.access.workload import _run_span, _use_days, compare_stores_numeric
-from quant_engine.eval.access.workload_alphas import make_multi_alpha
-from quant_engine.eval.access.workload_fixture import FixtureSpec, build_workload_fixture
-from quant_engine.utils.comparison import compare_stores
+from longtable.eval.access.workload import _run_span, _use_days, compare_stores_numeric
+from longtable.eval.access.workload_alphas import make_multi_alpha
+from longtable.eval.access.workload_fixture import FixtureSpec, build_workload_fixture
+from longtable.utils.comparison import compare_stores
 from tests.access.helpers import EXAMPLE, S5_DAYS, engine_for, example_spec, s5_fixture
 
 

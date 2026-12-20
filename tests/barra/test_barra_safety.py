@@ -9,12 +9,12 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.api import OutputStore, Reason, Refusal, Status
-from quant_engine.operators.barra import FactorCache, Policy, prepare_basis, residualize
-from quant_engine.eval.barra import pipeline as bp
-from quant_engine.operators.barra.basis import legal_axis
-from quant_engine.operators.barra.config import ROOT, load_config
-from quant_engine.eval.barra.evaluate import evaluate_day
+from longtable.api import OutputStore, Reason, Refusal, Status
+from longtable.operators.barra import FactorCache, Policy, prepare_basis, residualize
+from longtable.eval.barra import pipeline as bp
+from longtable.operators.barra.basis import legal_axis
+from longtable.operators.barra.config import ROOT, load_config
+from longtable.eval.barra.evaluate import evaluate_day
 from reference.oracles import raw_wls_residual
 
 

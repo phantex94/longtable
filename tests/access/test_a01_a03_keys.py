@@ -11,8 +11,8 @@ import polars as pl
 import pytest
 
 from mock.tc03 import Writer, stamp
-from quant_engine.access import FamilyError, FamilyRegistry, parse_family
-from quant_engine.api import Refusal, Status
+from longtable.access import FamilyError, FamilyRegistry, parse_family
+from longtable.api import Refusal, Status
 
 from . import oracle
 from .helpers import ROOT, plan_ctx, probe_meta

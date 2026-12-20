@@ -10,9 +10,9 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.api import (AlphaSpec, Calendar, Catalog, Dag, OutputStore, Reason, Refusal, Status,
+from longtable.api import (AlphaSpec, Calendar, Catalog, Dag, OutputStore, Reason, Refusal, Status,
                               frames_identical, read_partition, resolve_training_day, run_use_day)
-from quant_engine.storage import InjectedCrash
+from longtable.storage import InjectedCrash
 
 from .. import fixtures as fx
 from ..toy_ops import COPY, LINCOMB, barra_l1, engine, registry, ridge_dag
@@ -113,7 +113,7 @@ def test_t11_holiday_year_and_timezone(mock_root, tmp_path):
     assert cal.prev_td(date(2020, 1, 21), 1) == date(2020, 1, 17)
     with pytest.raises(Refusal):
         cal.cutoff(date(2020, 1, 20))
-    from quant_engine.api import parse_time
+    from longtable.api import parse_time
     with pytest.raises(Refusal):
         parse_time("2020-01-02T18:00:00")
 
@@ -326,7 +326,7 @@ def test_t14_label_maturity_and_revision(mock_root, tmp_path):
                                 eng2.calendar.cutoff(S[10]), feature_plans=_features(eng2, S[3]))
     assert (gone.status, gone.reason) == (Status.EXCLUDED, Reason.MISSING_PARTITION)
     # plans that were not confirmed by an Engine cannot open the training gate
-    from quant_engine.api import resolve_day
+    from longtable.api import resolve_day
     bare = resolve_day(S[3], eng2.dag["l1_pv"], eng2.catalog, eng2.calendar)
     with pytest.raises(Refusal):
         resolve_training_day(S[2], "ridge/label", "ridge/weight", eng2.catalog, eng2.calendar,

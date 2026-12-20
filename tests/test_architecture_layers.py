@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 
-ENGINE = Path(__file__).resolve().parents[1] / "quant_engine"
+ENGINE = Path(__file__).resolve().parents[1] / "longtable"
 BACKBONE = {
     "__init__", "access", "alignment", "api", "catalog", "owned", "planner",
     "profiling", "projection", "records", "runtime", "segmented", "storage", "temporal", "utils",
@@ -51,7 +51,7 @@ LOADERS = {"importlib": ("import_module", "__import__"), "builtins": ("__import_
 
 
 def _imports(source, code):
-    package = f"quant_engine.{source}".rpartition(".")[0]
+    package = f"longtable.{source}".rpartition(".")[0]
     loaders = {f"{module}.{fn}": fn for module, names in LOADERS.items() for fn in names}
     loaders.update({"import_module": "import_module", "__import__": "__import__"})
     calls = []
@@ -138,8 +138,8 @@ def _literal_imports(call, loader, package):
 def _violations(source, code):
     _layer(source)  # Classify even files with no imports.
     for line, name in _imports(source, code):
-        if name.startswith("quant_engine."):
-            target = name.removeprefix("quant_engine.")
+        if name.startswith("longtable."):
+            target = name.removeprefix("longtable.")
             if not _allowed(source, target):
                 yield f"{source}:{line} -> {target}"
 
@@ -156,47 +156,47 @@ def test_architecture_layers():
     ("access.context", "from .parity.__main__ import main"),
     ("__init__", "from . import cli"),
     ("access.alpha", "def f():\n    from .. import lifecycle as lc"),
-    ("lifecycle.__init__", "import os, quant_engine.models.ridge as ridge"),
+    ("lifecycle.__init__", "import os, longtable.models.ridge as ridge"),
     ("models.tree.train", "from .. import ridge"),
     ("models.ridge.lab", "from ...operators.barra import *"),
-    ("operators.barra.kernel", "from quant_engine.operators import multivalue"),
+    ("operators.barra.kernel", "from longtable.operators import multivalue"),
     ("operators.multivalue.__init__", "from ...lifecycle import ModelPin"),
     ("models.__init__", "from .ridge import predict"),
-    ("operators.barra.config", "from quant_engine import config as cfg"),
-    ("models.tree.train", "importlib.import_module('quant_engine.models.ridge')"),
-    ("operators.barra.kernel", "importlib.import_module('.ridge', 'quant_engine.models')"),
-    ("lifecycle.training", "importlib.import_module(name='quant_engine.cli')"),
-    ("models.ridge.lab", "from importlib import import_module as load; load('quant_engine.operators.barra')"),
-    ("models.ridge.lab", "import importlib as il; il.import_module(package='quant_engine.operators', name='.barra')"),
-    ("access.context", "from importlib import import_module as load; load('.lab', package='quant_engine.models.ridge')"),
+    ("operators.barra.config", "from longtable import config as cfg"),
+    ("models.tree.train", "importlib.import_module('longtable.models.ridge')"),
+    ("operators.barra.kernel", "importlib.import_module('.ridge', 'longtable.models')"),
+    ("lifecycle.training", "importlib.import_module(name='longtable.cli')"),
+    ("models.ridge.lab", "from importlib import import_module as load; load('longtable.operators.barra')"),
+    ("models.ridge.lab", "import importlib as il; il.import_module(package='longtable.operators', name='.barra')"),
+    ("access.context", "from importlib import import_module as load; load('.lab', package='longtable.models.ridge')"),
     ("lifecycle.training", "__import__('cli', globals(), level=2)"),
-    ("access.context", "import builtins as b; b.__import__(name='quant_engine', fromlist=['cli'])"),
-    ("operators.barra.kernel", "importlib.__import__('quant_engine.models.ridge', fromlist=['__name__'])"),
-    ("lifecycle.training", "from importlib import __import__ as load; load('quant_engine.cli')"),
-    ("operators.barra.kernel", "__import__('ridge', {'__package__': 'quant_engine.models'}, level=1)"),
+    ("access.context", "import builtins as b; b.__import__(name='longtable', fromlist=['cli'])"),
+    ("operators.barra.kernel", "importlib.__import__('longtable.models.ridge', fromlist=['__name__'])"),
+    ("lifecycle.training", "from importlib import __import__ as load; load('longtable.cli')"),
+    ("operators.barra.kernel", "__import__('ridge', {'__package__': 'longtable.models'}, level=1)"),
     ("operators.barra.kernel", "import importlib as il; il.__import__('ridge', "
-                               "globals={'__package__': 'quant_engine.models'}, level=1)"),
+                               "globals={'__package__': 'longtable.models'}, level=1)"),
     ("lifecycle.training", "from builtins import __import__ as load; "
-                           "load('cli', {'__name__': 'quant_engine.other'}, None, (), 1)"),
-    ("operators.barra.kernel", "__import__('', {'__name__': 'quant_engine.models', '__path__': []}, "
+                           "load('cli', {'__name__': 'longtable.other'}, None, (), 1)"),
+    ("operators.barra.kernel", "__import__('', {'__name__': 'longtable.models', '__path__': []}, "
                                "fromlist=('ridge',), level=1)"),
-    ("operators.barra.kernel", "importlib.__import__(**{'name': 'quant_engine.models.ridge'})"),
-    ("lifecycle.training", "__import__(*('cli', {'__package__': 'quant_engine'}), level=1)"),
+    ("operators.barra.kernel", "importlib.__import__(**{'name': 'longtable.models.ridge'})"),
+    ("lifecycle.training", "__import__(*('cli', {'__package__': 'longtable'}), level=1)"),
 ])
 def test_guard_rejects_reverse_and_sibling_imports(source, code):
     assert list(_violations(source, code))
 
 
 @pytest.mark.parametrize("code, target", [
-    ("importlib.import_module('.training', 'quant_engine.lifecycle')", "quant_engine.lifecycle.training"),
-    ("import importlib as il; il.import_module(name='.kernel', package=__package__)", "quant_engine.models.ridge.kernel"),
-    ("from importlib import import_module as load; load(name='quant_engine.api')", "quant_engine.api"),
-    ("importlib.__import__('training', {'__package__': 'quant_engine.lifecycle'}, level=1)",
-     "quant_engine.lifecycle.training"),
+    ("importlib.import_module('.training', 'longtable.lifecycle')", "longtable.lifecycle.training"),
+    ("import importlib as il; il.import_module(name='.kernel', package=__package__)", "longtable.models.ridge.kernel"),
+    ("from importlib import import_module as load; load(name='longtable.api')", "longtable.api"),
+    ("importlib.__import__('training', {'__package__': 'longtable.lifecycle'}, level=1)",
+     "longtable.lifecycle.training"),
     ("from importlib import __import__ as load; load(name='kernel', globals=globals(), level=1)",
-     "quant_engine.models.ridge.kernel"),
-    ("__import__('api', globals={'__name__': 'quant_engine.models', '__package__': 'quant_engine'}, level=1)",
-     "quant_engine.api"),
+     "longtable.models.ridge.kernel"),
+    ("__import__('api', globals={'__name__': 'longtable.models', '__package__': 'longtable'}, level=1)",
+     "longtable.api"),
 ])
 def test_guard_resolves_allowed_literal_imports(code, target):
     source = "models.ridge.lab"

@@ -1,5 +1,5 @@
 # Issue #5 realistic workload fast regression config (TC-B1..B6, ~50 physical days).
-# Run: python -m quant_engine access workload -c configs/access/workload_tiny.yaml
+# Run: ltb access workload -c configs/access/workload_tiny.yaml
 case: access_workload
 profile: tiny
 work_dir: data/access_workload/tiny

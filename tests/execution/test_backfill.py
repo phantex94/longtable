@@ -11,20 +11,20 @@ import numpy as np
 import pytest
 import yaml
 
-from quant_engine import cli
-from quant_engine.access.alpha import Alpha, AlphaMeta, ReadDecl
-from quant_engine.api import Engine
-from quant_engine.book import Book
-from quant_engine.book import backfill as book_backfill
-from quant_engine.config import ConfigError
-from quant_engine.config import load as load_qe_config
-from quant_engine.eval.access.workload import compare_stores_numeric
-from quant_engine.eval.barra.pipeline import compare_stores
-from quant_engine.models.ridge import RidgeLab, run_backfill, run_full, run_sharded
-from quant_engine.models.ridge import load_config as load_ridge_config
-from quant_engine.scale import ScaleFixture
-from quant_engine.scale import build as build_scale
-from quant_engine.utils.execution import contiguous_ranges, release_engine
+from longtable import cli
+from longtable.access.alpha import Alpha, AlphaMeta, ReadDecl
+from longtable.api import Engine
+from longtable.book import Book
+from longtable.book import backfill as book_backfill
+from longtable.config import ConfigError
+from longtable.config import load as load_qe_config
+from longtable.eval.access.workload import compare_stores_numeric
+from longtable.eval.barra.pipeline import compare_stores
+from longtable.models.ridge import RidgeLab, run_backfill, run_full, run_sharded
+from longtable.models.ridge import load_config as load_ridge_config
+from longtable.scale import ScaleFixture
+from longtable.scale import build as build_scale
+from longtable.utils.execution import contiguous_ranges, release_engine
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -99,7 +99,7 @@ def test_book_backfill_contiguous_default_respects_block_days_and_parity(scale_1
 
 def test_book_backfill_rolling_lookback_fewer_opens_and_exact_parity(scale_12d, tmp_path, monkeypatch):
     """On a multi-day lookback alpha, default contiguous backfill opens strictly fewer partitions than cold shards."""
-    from quant_engine import book as book_mod
+    from longtable import book as book_mod
 
     book = Book(scale_12d)
     days = book.use_days()[4:]  # 8 use_days with full 5-day lookback history
@@ -197,7 +197,7 @@ def test_lifecycle_contiguous_backfill_parity_and_shuffled_preserved(mock_root, 
 
 def test_release_engine_breaks_planner_cycle_without_gc(scale_12d, tmp_path):
     """release_engine drops DataAccess caches and breaks Engine <-> Planner cycles immediately."""
-    from quant_engine.book import open_engine
+    from longtable.book import open_engine
 
     book = Book(scale_12d)
     days = book.use_days()[:2]

@@ -4,7 +4,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from quant_engine.api import (
+from longtable.api import (
     AlphaSpec,
     Dag,
     Operator,
@@ -16,7 +16,7 @@ from quant_engine.api import (
     resolve_training_day,
     run_use_day,
 )
-from quant_engine.runtime import run_operator
+from longtable.runtime import run_operator
 
 from .. import fixtures as fx
 from ..fixtures import copy_fixture, sessions, write_partition

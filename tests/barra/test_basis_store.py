@@ -6,15 +6,15 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl
-from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, Reason, Refusal, Status, run_use_day
-from quant_engine.eval.barra.pipeline import fixture, run_days
-from quant_engine.operators.barra import (BarraRunner, FactorCache, Policy, barra_neutralize_spec, load_basis,
+from longtable.access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl
+from longtable.api import Calendar, Catalog, Dag, Engine, OutputStore, Reason, Refusal, Status, run_use_day
+from longtable.eval.barra.pipeline import fixture, run_days
+from longtable.operators.barra import (BarraRunner, FactorCache, Policy, barra_neutralize_spec, load_basis,
                                           precompute_bases, residualize)
-from quant_engine.operators.barra.basis_store import BASIS, EXPOSURE, WEIGHT
-from quant_engine.operators.barra.config import ROOT, load_config
-from quant_engine.operators.barra.operator import ALPHA
-from quant_engine.owned import NotOwned
+from longtable.operators.barra.basis_store import BASIS, EXPOSURE, WEIGHT
+from longtable.operators.barra.config import ROOT, load_config
+from longtable.operators.barra.operator import ALPHA
+from longtable.owned import NotOwned
 from reference.oracles import raw_wls_residual
 
 from .helpers import manifest, raw
@@ -200,7 +200,7 @@ def test_unowned_catalog_refused(market, tmp_path):
 
 
 def test_history_replay_keeps_original_l1_contract_separate(market, tmp_path):
-    from quant_engine.operators.barra.basis import LegacyPolicy
+    from longtable.operators.barra.basis import LegacyPolicy
 
     cat, cal = market
     replay, modern = LegacyPolicy(), Policy()

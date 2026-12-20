@@ -32,9 +32,9 @@ This keeps scan opens, layout checks, and gather maps at `1x` cost while outputt
 Size the job first, then validate and run:
 
 ```bash
-python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
-python -m quant_engine backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09 --dry-run
-python -m quant_engine access workload -c configs/access/workload_tiny.yaml --dry-run
+ltb guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
+ltb backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09 --dry-run
+ltb access workload -c configs/access/workload_tiny.yaml --dry-run
 ```
 
 ### AMS Regional Dataset & Production Backfill
@@ -42,16 +42,16 @@ python -m quant_engine access workload -c configs/access/workload_tiny.yaml --dr
 Generate a tiny regional dataset (with `dataset.json`, committed Parquet partitions, and Stage 0 persisted `DI-2` `barra/basis`), validate the production manifest against `registry_index.json`, and run a regional `L1 -> L2 -> L3` backfill (`prod_state.json` written to `<work_dir>/prod_state.json`):
 
 ```bash
-python -m quant_engine mock dataset --region JP --out data/ams/datasets/JP --dry-run
-python -m quant_engine prod plan -c configs/prod/jp_tiny.yaml --dry-run
-python -m quant_engine prod backfill -c configs/prod/jp_tiny.yaml --start 2020-01-06 --end 2020-01-09 --dry-run
+ltb mock dataset --region JP --out data/ams/datasets/JP --dry-run
+ltb prod plan -c configs/prod/jp_tiny.yaml --dry-run
+ltb prod backfill -c configs/prod/jp_tiny.yaml --start 2020-01-06 --end 2020-01-09 --dry-run
 ```
 
-- **`dataset.json`**: declares `schema_version`, `region`, `snapshot`, `calendar`, `families`, `partitions`, `barra_basis_family` (`di_shift_back_days == 1` enforced), and default `use_days`. Loaded via `quant_engine.ams.open_dataset(...)`.
+- **`dataset.json`**: declares `schema_version`, `region`, `snapshot`, `calendar`, `families`, `partitions`, `barra_basis_family` (`di_shift_back_days == 1` enforced), and default `use_days`. Loaded via `longtable.ams.open_dataset(...)`.
 - **`registry_index.json`**: unified cross-region index (`backends`, `alphas`, `fields`, `by_tag`) synced by `alpha submit` or lazily built on `prod plan|daily|backfill`.
 
 For full realistic benchmark runs (`TC-B1..B6`), use `configs/access/workload_realistic.yaml` only on hardware with sufficient RAM/disk (`raw_budget_mb: 1024`, `workers: 4`).
-For backfill `FALLBACK` triage, inspect `<work_dir>/store/alpha/fallback.jsonl` beside `receipts.jsonl` (see [daily-production.md](daily-production.md) and `quant_engine/README.md`).
+For backfill `FALLBACK` triage, inspect `<work_dir>/store/alpha/fallback.jsonl` beside `receipts.jsonl` (see [daily-production.md](daily-production.md) and `longtable/README.md`).
 
 ## Anti-Patterns (Prohibited)
 

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from quant_engine.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, ReadDecl
-from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, run_use_day
+from longtable.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, ReadDecl
+from longtable.api import Calendar, Catalog, Dag, Engine, OutputStore, run_use_day
 
 FIELDS = {"tc03/market": ("close", "volume", "turnover"), "tc03/risk": ("beta", "size"), "tc03/flow": ("net_flow",),
           "tc03/events": ("size",), "tc03/fundamental": ("eps", "bvps")}

@@ -1,7 +1,7 @@
 # LongTable Quant Engine — Agent Context Map
 
-Realized pure-Python daily long-table quant engine under `quant_engine/` (not a skeleton DevKit):
-Daily Parquet -> PIT/Alignment (`quant_engine/access/`) -> Fast Kernel -> Dask -> Parquet.
+Realized pure-Python daily long-table quant engine under `longtable/` (not a skeleton DevKit):
+Daily Parquet -> PIT/Alignment (`longtable/access/`) -> Fast Kernel -> Dask -> Parquet.
 Covers LT-TC01 Barra Residualization, LT-TC02 Rolling/Expanding WLS Ridge, TC04 multi-value, LT-003 Data Access, M4 multi-output/xs helpers, and M5 `alpha check` / `open_context` / `project_panel`.
 
 ## 4-Layer Architecture (`docs/ARCHITECTURE_LAYERS.md`)
@@ -20,7 +20,7 @@ Guard: `python -m pytest -q tests/test_architecture_layers.py` (new top-level mo
 
 ## CLI Single Entry Point (14 Live Commands)
 
-Run `python -m quant_engine <command> [<action>] -c <yaml> [--dry-run]` (exit `0` ok, `1` failed/parity, `2` invalid config/refusal).
+Run `ltb <command> [<action>] -c <yaml> [--dry-run]` (or `python -m longtable ...`; exit `0` ok, `1` failed/parity, `2` invalid config/refusal).
 `guide` is read-only and needs no `-c`. `guide configs` lists 26 runnable YAMLs, 3 region declarations, and `configs/taxonomy/tags.yaml`. Other commands validate job YAML strictly, print a JSON summary and write `<work_dir>/runs/*.json` (`data/runs/` for `mock` / `access grid`).
 
 | Command | Actions / Flags | Config / Topic |
@@ -41,11 +41,11 @@ Run `python -m quant_engine <command> [<action>] -c <yaml> [--dry-run]` (exit `0
 | `multivalue` | `prepare` \| `run` \| `daily --date D` \| `latency` | `configs/multivalue/*.yaml` (TC04 analyst EPS) |
 
 Quick compression commands:
-- `python -m quant_engine guide commands`
-- `python -m quant_engine guide regions`
-- `python -m quant_engine guide layers`
-- `python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32`
-- `python -m quant_engine pipeline -c configs/pipeline/tiny.yaml --dry-run`
+- `ltb guide commands`
+- `ltb guide regions`
+- `ltb guide layers`
+- `ltb guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32`
+- `ltb pipeline -c configs/pipeline/tiny.yaml --dry-run`
 
 ## Skill & Spec Routing
 
@@ -65,17 +65,17 @@ Quick compression commands:
 - **PIT triple gate**: Output by `use_day=DI`. `alpha_offset=1`; per raw source `file_day = prev_td(prev_td(DI, 1), di_shift_back_days)`. Calendar, `available_time <= cutoff(DI)`, and committed manifest are three independent gates — never infer PIT from file existence or filenames.
 - **Data access**: Every alpha reads through the Data Family registry and `ctx.read` / `ctx.read_multi` / `ctx.align` / `ctx.emit`. No manual path joining, no ad-hoc joins, no silent zero-fill.
 - **DAG & fallback**: L2 consumes same `use_day` L1; L3 consumes L2 (no second `alpha_offset`). Missing/uncommitted/late required partition triggers whole-group fallback to previous legal trading day preserving provenance (`requested_di`, `resolved_di`, depth, reason, `model_ref`). Sparse scheduled-no-update sources carry in normally. Training fallback days are `EXCLUDED`. Numerical failure quarantines; compute-side `±inf` sanitizes to `NaN` with receipt diagnostics (`inf_sanitized`).
-- **Fallback observability (`quant_engine/utils/fallback_logging.py`)**: each newly committed alpha `FALLBACK` emits one isolated stdlib `logging` `WARNING` on stderr and appends one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`). Replay emits one `FALLBACK reuse count=N` summary on stderr and appends nothing. Diagnose requested-day `trigger` vs carried output (`resolved_di`, `source_file_days`, `model_ref`), joining to `receipts.jsonl` via `commit_seq`. `receipts.jsonl` remains authoritative (crashes/audit write errors leave gaps; replay never reconstructs them); see `quant_engine/README.md` for `jq` recipes.
+- **Fallback observability (`longtable/utils/fallback_logging.py`)**: each newly committed alpha `FALLBACK` emits one isolated stdlib `logging` `WARNING` on stderr and appends one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`). Replay emits one `FALLBACK reuse count=N` summary on stderr and appends nothing. Diagnose requested-day `trigger` vs carried output (`resolved_di`, `source_file_days`, `model_ref`), joining to `receipts.jsonl` via `commit_seq`. `receipts.jsonl` remains authoritative (crashes/audit write errors leave gaps; replay never reconstructs them); see `longtable/README.md` for `jq` recipes.
 - **Barra & Ridge**: Barra masks per alpha column, uses positive weights on valid cross-section, computes `G0=Q^T Q`, never hides rank loss with ill-conditioned Gram pseudoinverse. Ridge uses common valid rows, sum-loss, no intercept, `lambda` added once at solve, 5d label, clock gap 6, 512d warmup, quarterly refit; `infer` never reads labels, training weights, or Gram, and requires effective model pin.
 - **Parallelism hard lines**: Always keep `tasks == P` (`P <= floor(avail_ram_gb / 2.0)`), `processes=True`, `threads=1` (`OMP/OPENBLAS/MKL/POLARS_MAX_THREADS=1`), and call `release_engine` after every task. Never use cold small shards for long backfills or `1-alpha/task` for daily batches.
 - **Parity & release gate**: `O2` is closed — unified equivalence checks exact semantic/key/status/mask + numeric tolerance + cross-sectional Pearson correlation (`>= 0.999999`), while `bitwise_equal` / `bitwise_ok` is diagnostic-only. Production release stays gated on `D1` (`max_fallback_depth_unset`).
-- **Hygiene & verification**: Pure Python stack (NumPy/SciPy/Polars/Dask/pyarrow/PyYAML via `requirements-dev.txt`; stdlib `logging`); all params in YAML; docs change with code; never write into unowned non-empty directories (`.quant_engine_owned`); never modify seeds, reference oracles, or acceptance thresholds; never fabricate benchmarks, hashes, or commit local absolute paths / `results/REPORT.md` overwrites.
+- **Hygiene & verification**: Pure Python stack (NumPy/SciPy/Polars/Dask/pyarrow/PyYAML via `requirements-dev.txt`; stdlib `logging`); all params in YAML; docs change with code; never write into unowned non-empty directories (`.longtable_owned`); never modify seeds, reference oracles, or acceptance thresholds; never fabricate benchmarks, hashes, or commit local absolute paths / `results/REPORT.md` overwrites.
 
 ## Engineering Discipline & Code-Budget Guardrails
 
-1. **Minimal code budget**: Keep typical feature/refactor PRs within `<= 300` net LOC under `quant_engine/` and `<= 150` net LOC under `tests/`. Extend existing modules or add at most one flat, readable helper module instead of multi-file mini-frameworks.
+1. **Minimal code budget**: Keep typical feature/refactor PRs within `<= 300` net LOC under `longtable/` and `<= 150` net LOC under `tests/`. Extend existing modules or add at most one flat, readable helper module instead of multi-file mini-frameworks.
 2. **Reject premature defensive hardening**: Do not build speculative crash-recovery/power-loss test suites, dual-format legacy compatibility shims for nonexistent production stores, or redundant parallel ledgers unless explicitly requested.
-3. **Tiered / targeted-first verification**: For normal PRs run `python -m pytest -q -m "not slow"` on touched/new tests plus `tests/test_architecture_layers.py`, `tests/test_docs_cli.py`, and `tests/test_agent_ops.py`. Reserve full `python -m pytest -q` and `python -m quant_engine acceptance -c configs/acceptance/tiny.yaml` for Layer 0 PIT/storage core changes or milestone releases.
+3. **Tiered / targeted-first verification**: For normal PRs run `python -m pytest -q -m "not slow"` on touched/new tests plus `tests/test_architecture_layers.py`, `tests/test_docs_cli.py`, and `tests/test_agent_ops.py`. Reserve full `python -m pytest -q` and `ltb acceptance -c configs/acceptance/tiny.yaml` for Layer 0 PIT/storage core changes or milestone releases.
 4. **Unified equivalence standard (`O2` closed)**: Verify exact semantic/key/status/mask + numeric tolerance + cross-sectional Pearson correlation (`>= 0.999999`). Treat `bitwise_equal` as diagnostic-only; keep `D1` (`max_fallback_depth`) open and honest.
 5. **Compact ledger, projected reads & non-math tags**: Write each alpha's static contract once per `(alpha_id, spec_rev)` in `specs.json`, store compact `{first, last, count, rev}` source windows and lightweight L2 parent refs in `receipts.jsonl`, project L2/L3 reads via `pl.scan_parquet`, and keep controlled tags (`configs/taxonomy/tags.yaml`, `alpha_dictionary.json`) strictly outside math conflict keys so re-tagging never triggers recomputation.
 
@@ -91,8 +91,8 @@ Quick compression commands:
 
 ## Standard Verification
 
-- Isolated venv setup: `python -m pip install -r requirements-dev.txt`
+- Isolated venv setup: `python -m pip install -r requirements-dev.txt && python -m pip install --no-deps -e .` (exposes `ltb`; `python -m longtable` also works)
 - Fast development suite: `python -m pytest -q -m "not slow"`. All tests live under `tests/`, including mock generator and Parquet checks in `tests/core/test_mock_generator.py`.
 - Full suite including slow end-to-end and multiprocess tests: `python -m pytest -q` (must pass `test_architecture_layers.py`, `test_cli.py`, `test_docs_cli.py`, `test_agent_ops.py`) and `python -m pytest -q tests/test_cli.py -k timing_fallback`
-- `python -m quant_engine acceptance -c configs/acceptance/tiny.yaml` (61/61 mandatory IDs; run in a disposable checkout or restore `results/REPORT.md` if only verifying)
+- `ltb acceptance -c configs/acceptance/tiny.yaml` (61/61 mandatory IDs; run in a disposable checkout or restore `results/REPORT.md` if only verifying)
 - Every engine CLI literal in `.md` / `.yaml` files is executed with `--dry-run` by `tests/test_docs_cli.py`.

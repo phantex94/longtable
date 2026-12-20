@@ -1,5 +1,5 @@
 # Minimal AMS production config (JP): validates prod_manifest.yaml against registry_index.json and runs L1 -> L2 -> L3.
-# python -m quant_engine prod plan -c configs/prod/jp_tiny.yaml
+# ltb prod plan -c configs/prod/jp_tiny.yaml
 case: prod
 region: JP
 backend: examples/mock_backend_JP

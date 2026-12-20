@@ -1,5 +1,5 @@
 # Mock fixtures, tiny: the raw seed archives of mock/generate.py (seeds from configs/lab.json, never edited).
-# python -m quant_engine mock -c configs/mock/tiny.yaml   (complete fixtures are kept, never overwritten)
+# ltb mock -c configs/mock/tiny.yaml   (complete fixtures are kept, never overwritten)
 case: mock
 fixtures:
   - {case: barra, profile: tiny, scenario: base, out: data/mock/barra_tiny_base}

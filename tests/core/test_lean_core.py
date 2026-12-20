@@ -8,12 +8,12 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.access import Alpha, AlphaMetaError, FamilyRegistry, parse_meta
-from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, Refusal, Status, run_use_day
-from quant_engine.eval.access.workload import _pearson_ic
-from quant_engine.operators.barra.basis import Policy
-from quant_engine.operators.barra.operator import BarraRunner, barra_spec
-from quant_engine.utils.dictionary import read_dictionary
+from longtable.access import Alpha, AlphaMetaError, FamilyRegistry, parse_meta
+from longtable.api import Calendar, Catalog, Dag, Engine, OutputStore, Refusal, Status, run_use_day
+from longtable.eval.access.workload import _pearson_ic
+from longtable.operators.barra.basis import Policy
+from longtable.operators.barra.operator import BarraRunner, barra_spec
+from longtable.utils.dictionary import read_dictionary
 from tests.access.helpers import Writer, stamp
 
 

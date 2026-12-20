@@ -8,8 +8,8 @@ from threading import Barrier
 
 import pytest
 
-from quant_engine.api import OutputStore, Reason, Refusal, Status, frames_identical
-from quant_engine.storage import InjectedCrash
+from longtable.api import OutputStore, Reason, Refusal, Status, frames_identical
+from longtable.storage import InjectedCrash
 
 from .helpers import _draft, _frame
 

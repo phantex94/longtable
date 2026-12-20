@@ -5,13 +5,13 @@ import polars as pl
 import pytest
 import yaml
 
-from quant_engine import acceptance
-from quant_engine.access import FamilyRegistry
-from quant_engine.api import Calendar, Catalog, OutputStore, Refusal
-from quant_engine.eval.barra import pipeline
-from quant_engine.eval.barra.evaluate import evaluate_day
-from quant_engine.operators.barra import Policy, precompute_bases
-from quant_engine.operators.barra.config import ROOT, ConfigError, load_config, parse_config
+from longtable import acceptance
+from longtable.access import FamilyRegistry
+from longtable.api import Calendar, Catalog, OutputStore, Refusal
+from longtable.eval.barra import pipeline
+from longtable.eval.barra.evaluate import evaluate_day
+from longtable.operators.barra import Policy, precompute_bases
+from longtable.operators.barra.config import ROOT, ConfigError, load_config, parse_config
 
 
 @pytest.mark.parametrize("profile", ["tiny", "dev"])

@@ -10,12 +10,12 @@ import polars as pl
 import pytest
 import yaml
 
-from quant_engine import cli
-from quant_engine.access.context import DataAccess
-from quant_engine.access.family import FamilyRegistry
-from quant_engine.catalog import Catalog
-from quant_engine.eval.access.workload import CSV_COLUMNS, load_config
-from quant_engine.eval.access.workload_fixture import (
+from longtable import cli
+from longtable.access.context import DataAccess
+from longtable.access.family import FamilyRegistry
+from longtable.catalog import Catalog
+from longtable.eval.access.workload import CSV_COLUMNS, load_config
+from longtable.eval.access.workload_fixture import (
     ALL_FAMILIES,
     D1_OHLCV,
     D2_MICRO,
@@ -25,8 +25,8 @@ from quant_engine.eval.access.workload_fixture import (
     FixtureSpec,
     build_workload_fixture,
 )
-from quant_engine.temporal import Calendar
-from quant_engine.utils.config import ConfigError
+from longtable.temporal import Calendar
+from longtable.utils.config import ConfigError
 
 ROOT = Path(__file__).resolve().parents[2]
 

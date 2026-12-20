@@ -5,9 +5,9 @@ import logging
 import numpy as np
 import pytest
 
-from quant_engine.access import xs_rank, xs_zscore
-from quant_engine.operators.barra import FactorCache, Policy, prepare_basis, residualize
-from quant_engine.operators.barra.operator import reference_path
+from longtable.access import xs_rank, xs_zscore
+from longtable.operators.barra import FactorCache, Policy, prepare_basis, residualize
+from longtable.operators.barra.operator import reference_path
 from reference.oracles import basis_wls_residual, raw_wls_residual
 
 
@@ -78,7 +78,7 @@ def test_collinear_columns_clamped_in_mixed_bundle(sample, mode, caplog):
     signal = x @ [20, 1]
     block = np.column_stack((x[:, 0], signal, signal + 1e-10 * y[:, 0], y[:, 1]))
     block[1, 2] = signal[1]
-    with caplog.at_level(logging.WARNING, logger="quant_engine.operators.barra.kernel"):
+    with caplog.at_level(logging.WARNING, logger="longtable.operators.barra.kernel"):
         result = residualize(basis, block, path="B3", policy=Policy(decomp_mode=mode, collinear_tol=1e-10))
     assert all(c.route == "COLLINEAR_ZERO" and c.r2_explained == 1.0 for c in result.columns[:3])
     assert sum("COLLINEAR_ZERO" in rec.getMessage() for rec in caplog.records) == 3
@@ -103,7 +103,7 @@ def test_missing_leverage_row_cannot_turn_a_factor_into_a_ranked_signal(caplog):
     assert np.linalg.norm(small.residual[:-1]) > policy.collinear_tol * np.linalg.norm(y[:-1, 1])
 
     cache = FactorCache()
-    with caplog.at_level(logging.WARNING, logger="quant_engine.operators.barra.kernel"):
+    with caplog.at_level(logging.WARNING, logger="longtable.operators.barra.kernel"):
         result = residualize(basis, y, path="B3", policy=policy, cache=cache)
     signal = result.residual[:, 0]
     assert result.columns[0].route == "COLLINEAR_ZERO" and result.columns[0].r2_explained == 1.0

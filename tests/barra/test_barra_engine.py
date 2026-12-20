@@ -9,13 +9,13 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.access import FamilyRegistry
-from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, Status
-from quant_engine.operators.barra import BarraRunner, NoCache, barra_spec
-from quant_engine.eval.barra.evaluate import evaluate_day
-from quant_engine.eval.barra.pipeline import compare_stores, run_dask, use_days
-from quant_engine.storage import InjectedCrash
-from quant_engine.utils.execution import local_client
+from longtable.access import FamilyRegistry
+from longtable.api import Calendar, Catalog, Dag, Engine, OutputStore, Status
+from longtable.operators.barra import BarraRunner, NoCache, barra_spec
+from longtable.eval.barra.evaluate import evaluate_day
+from longtable.eval.barra.pipeline import compare_stores, run_dask, use_days
+from longtable.storage import InjectedCrash
+from longtable.utils.execution import local_client
 
 from . import helpers as bh
 from .helpers import BUDGET, POLICY, PROFILE, SHAPE, ROOT
@@ -339,7 +339,7 @@ def test_b12_round_trip_and_reattempt(barra_fx, tmp_path):
 
 @pytest.mark.acceptance("B10", variant="basis_identity_across_inputs")
 def test_b10_one_runner_never_reuses_a_basis_across_inputs(barra_fx, tmp_path):
-    from quant_engine.api import Reason, Refusal
+    from longtable.api import Reason, Refusal
     reg = FamilyRegistry.load(ROOT / "configs" / "families")
     base, rankdef = barra_fx("base"), barra_fx("rankdef", mask_case="rank_deficient")
     day = use_days(base)[0]

@@ -1,5 +1,5 @@
 """LT-003 §5 example alpha: a + b with a declared coverage and fill (defaults: union, fill 0)."""
-from quant_engine.access import Alpha
+from longtable.access import Alpha
 
 
 class UnionSum(Alpha):

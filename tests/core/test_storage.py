@@ -12,9 +12,9 @@ import pytest
 
 from mock.generate import trading_calendar
 from mock.tc03 import Writer, stamp
-from quant_engine.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, ReadDecl
-from quant_engine.access.ring import Ring
-from quant_engine.api import (
+from longtable.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, ReadDecl
+from longtable.access.ring import Ring
+from longtable.api import (
     Calendar,
     Catalog,
     Dag,
@@ -26,10 +26,10 @@ from quant_engine.api import (
     frames_identical,
     run_use_day,
 )
-from quant_engine.eval.barra.pipeline import compare_stores
-from quant_engine.planner import Planner
-from quant_engine.runtime import partition_blocks
-from quant_engine.storage import InjectedCrash
+from longtable.eval.barra.pipeline import compare_stores
+from longtable.planner import Planner
+from longtable.runtime import partition_blocks
+from longtable.storage import InjectedCrash
 
 from .. import fixtures as fx
 from ..toy_ops import barra_l1, engine, registry
@@ -388,12 +388,12 @@ def test_yaml_block_days_accepted_and_threaded(mock_root, tmp_path, monkeypatch)
     """YAML validators for ridge, pipeline and barra accept run.block_days (and reject < 1) and thread it."""
     import yaml
 
-    from quant_engine.config import ConfigError as CoreConfigError
-    from quant_engine.config import parse_pipeline
-    from quant_engine.models.ridge.config import ConfigError as RidgeConfigError
-    from quant_engine.models.ridge.config import parse_config as parse_ridge
-    from quant_engine.models.ridge.lab import run_pipeline
-    from quant_engine.operators.barra.config import parse_config as parse_barra
+    from longtable.config import ConfigError as CoreConfigError
+    from longtable.config import parse_pipeline
+    from longtable.models.ridge.config import ConfigError as RidgeConfigError
+    from longtable.models.ridge.config import parse_config as parse_ridge
+    from longtable.models.ridge.lab import run_pipeline
+    from longtable.operators.barra.config import parse_config as parse_barra
 
     # Ridge YAML
     raw_r = yaml.safe_load(Path("configs/ridge/tiny.yaml").read_text())
@@ -476,7 +476,7 @@ def test_block_scan_measures_projected_bytes_and_row_group_chunks(tmp_path):
     # With key_filter matching only IDs in the first row group (1..100), 3 of 4 row groups per file are skipped.
     acc_pruned = DataAccess(cat, reg)
     acc_pruned.preload_refs([(fam, r, ("c0",), "read") for r in refs])
-    from quant_engine.access.scan import block_file_stats
+    from longtable.access.scan import block_file_stats
     bfs = block_file_stats(cat.path(refs[0]), ("d", "id", "available_time", "c0"),
                            key_filter=("id", frozenset({1, 2, 3})))
     assert bfs.row_groups_skipped == 3 and bfs.column_chunks == 4

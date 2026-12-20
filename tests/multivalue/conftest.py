@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from mock.tc04 import generate
-from quant_engine.operators.multivalue.config import load_config
+from longtable.operators.multivalue.config import load_config
 
 DEFAULT_CONFIG = "configs/multivalue/tiny.yaml"
 

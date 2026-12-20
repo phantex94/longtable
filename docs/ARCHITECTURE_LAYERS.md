@@ -25,7 +25,7 @@ Start with [the executable dummy model](../tests/test_lifecycle.py). It uses a s
 - `Trainer.fit(samples, request)` receives the eligible days in order. Each `TrainingRows` carries a date, aligned feature matrix, label vector and weight vector. The trainer owns row-level numerical policy. Return a `Candidate` with a Polars frame that can round-trip through Parquet. The model can choose its own columns.
 - `Predictor.predict(features, model)` receives an ordered feature matrix and a copy of the pinned frame. Return one value per row. The predictor gets no Engine, training context or store. It must use the supplied snapshot and remain safe for concurrent inference.
 
-Pass both to `Lifecycle` with the fixture, output root, family name, `TrainingConfig` and series. Use distinct series identities and bind all model parameters in the series policy. The row adapter reads the declared label and weight families' `y` and `w` fields. Use `run_full`, `run_incremental` or `run_sharded` from `quant_engine.lifecycle`. A trainer with reusable sufficient statistics can specialize `TrainingLifecycle` as Ridge does. Ridge retains its daily Gram cache, batched reads and commits, window checkpoint and canonical reduction.
+Pass both to `Lifecycle` with the fixture, output root, family name, `TrainingConfig` and series. Use distinct series identities and bind all model parameters in the series policy. The row adapter reads the declared label and weight families' `y` and `w` fields. Use `run_full`, `run_incremental` or `run_sharded` from `longtable.lifecycle`. A trainer with reusable sufficient statistics can specialize `TrainingLifecycle` as Ridge does. Ridge retains its daily Gram cache, batched reads and commits, window checkpoint and canonical reduction.
 
 ### Invariants shared by both paths
 
@@ -42,4 +42,4 @@ Run `python -m pytest -q tests/test_architecture_layers.py tests/test_lifecycle.
 
 The guard checks literal calls to `importlib.import_module`, the built-in `__import__` and `importlib.__import__`, including module and function import aliases. It resolves relative names against the explicit `package` argument for `import_module`. For `__import__`, it uses `level` and the supplied globals dictionary's `__package__`, falling back to `__name__` and the presence of `__path__`. Calls using `globals()` use the caller's package. Computed names, computed package anchors and alias reassignment require separate review.
 
-Run `python -m pytest -q` and `python -m quant_engine acceptance -c configs/acceptance/tiny.yaml` for integration. Acceptance writes local evidence and regenerates the report in its output directory. Use a clean disposable checkout to keep prior benchmark evidence intact.
+Run `python -m pytest -q` and `ltb acceptance -c configs/acceptance/tiny.yaml` for integration. Acceptance writes local evidence and regenerates the report in its output directory. Use a clean disposable checkout to keep prior benchmark evidence intact.

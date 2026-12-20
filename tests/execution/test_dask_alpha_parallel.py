@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from quant_engine.access.context import DataAccess
-from quant_engine.access.family import FamilyRegistry
-from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore
-from quant_engine.eval.access.workload import compare_stores_numeric
-from quant_engine.eval.access.workload_alphas import make_heavy_single_alphas
-from quant_engine.eval.access.workload_fixture import D1_OHLCV, FixtureSpec, build_workload_fixture
-from quant_engine.utils.execution import partition_groups, run_groups, run_groups_dask
+from longtable.access.context import DataAccess
+from longtable.access.family import FamilyRegistry
+from longtable.api import Calendar, Catalog, Dag, Engine, OutputStore
+from longtable.eval.access.workload import compare_stores_numeric
+from longtable.eval.access.workload_alphas import make_heavy_single_alphas
+from longtable.eval.access.workload_fixture import D1_OHLCV, FixtureSpec, build_workload_fixture
+from longtable.utils.execution import partition_groups, run_groups, run_groups_dask
 
 from ..fixtures import mark_missing, sessions
 

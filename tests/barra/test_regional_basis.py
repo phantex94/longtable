@@ -8,16 +8,16 @@ import pyarrow.parquet as pq
 import pytest
 
 from mock.tc03 import Writer, stamp
-from quant_engine.access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl
-from quant_engine.api import (Calendar, Catalog, Dag, Engine, OutputStore, Refusal, Status, frames_identical,
+from longtable.access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl
+from longtable.api import (Calendar, Catalog, Dag, Engine, OutputStore, Refusal, Status, frames_identical,
                               load_region, region_store_root, run_use_day)
-from quant_engine.eval.barra.pipeline import run_days
-from quant_engine.operators.barra import (BarraRunner, FactorCache, barra_neutralize_spec, barra_spec, load_basis,
+from longtable.eval.barra.pipeline import run_days
+from longtable.operators.barra import (BarraRunner, FactorCache, barra_neutralize_spec, barra_spec, load_basis,
                                           precompute_bases)
-from quant_engine.operators.barra.operator import ALPHA
-from quant_engine.owned import ensure_target
-from quant_engine.utils.config import ROOT
-from quant_engine.utils.execution import release_engine
+from longtable.operators.barra.operator import ALPHA
+from longtable.owned import ensure_target
+from longtable.utils.config import ROOT
+from longtable.utils.execution import release_engine
 from reference.oracles import raw_wls_residual
 from tests.access.helpers import DAYS
 

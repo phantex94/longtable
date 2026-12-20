@@ -10,8 +10,8 @@ import pytest
 
 from mock.generate import trading_calendar
 from mock.tc03 import Writer, stamp
-from quant_engine.access import DataAccess
-from quant_engine.api import Status, resolve_day
+from longtable.access import DataAccess
+from longtable.api import Status, resolve_day
 
 from . import oracle
 from .helpers import Probe, plan_ctx, probe_meta, tc03

@@ -11,11 +11,11 @@ from scipy.stats import rankdata
 
 from mock.generate import trading_calendar
 from mock.tc03 import Writer, stamp
-from quant_engine.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, ReadDecl
-from quant_engine.access.context import MB, Layout, _asof, _match
-from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, Status, resolve_day
-from quant_engine.records import PartitionRef
-from quant_engine.utils.execution import run_groups
+from longtable.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, ReadDecl
+from longtable.access.context import MB, Layout, _asof, _match
+from longtable.api import Calendar, Catalog, Dag, Engine, OutputStore, Status, resolve_day
+from longtable.records import PartitionRef
+from longtable.utils.execution import run_groups
 
 
 def _naive_asof(axis_ids, refs, layouts, asof_days, tolerance, calendar) -> np.ndarray:

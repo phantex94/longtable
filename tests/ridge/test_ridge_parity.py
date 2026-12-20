@@ -8,9 +8,9 @@ from datetime import date
 import numpy as np
 import pytest
 
-from quant_engine.api import Engine, OutputStore, frames_identical
-from quant_engine.models.ridge import RidgeLab, canonical_reduce, daily_gram, load_config
-from quant_engine.models.ridge.lab import (
+from longtable.api import Engine, OutputStore, frames_identical
+from longtable.models.ridge import RidgeLab, canonical_reduce, daily_gram, load_config
+from longtable.models.ridge.lab import (
     ATTEMPT,
     PIN,
     STATS,
@@ -19,7 +19,7 @@ from quant_engine.models.ridge.lab import (
     run_incremental,
     run_sharded,
 )
-from quant_engine.storage import InjectedCrash
+from longtable.storage import InjectedCrash
 
 from .conftest import PROFILE, make_lab
 from .helpers import checkpoints, ckpt_j, ckpt_keys, used_days
@@ -161,7 +161,7 @@ def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, rid
     t = date.fromisoformat(rec.use_day.split(":")[0])
     from datetime import datetime
 
-    from quant_engine.api import resolve_training_day
+    from longtable.api import resolve_training_day
     fit_cutoff = datetime.fromisoformat(rec.diagnostics["fit_cutoff"])
     feat_day = lab.calendar.next_td(t, 1)
     need = resolve_training_day(t, "ridge/label", "ridge/weight", eng.catalog, lab.calendar, fit_cutoff,
