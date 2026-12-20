@@ -21,7 +21,7 @@ from .catalog import Catalog
 from .planner import Dag, Planner
 from .records import (RESERVED_OUTPUT_COLUMNS, SPARSE_EVENT, AlignedBlock, AlphaSpec, DayPlan, Operator,
                       OperatorResult, Reason, Receipt, Refusal, RegionSpec, Status)
-from .storage import OutputStore, StagedOutput, read_partition
+from .storage import OutputStore, StagedOutput, projected_cols, read_partition
 from .temporal import Calendar
 from .utils import fallback_logging
 from .utils.config import resolve_region
@@ -97,8 +97,8 @@ def _alpha_binding(alpha: AlphaSpec, dag: Dag, bindings: dict, max_depth: int | 
     params = dict(alpha.params)
     if hasattr(params.get("book"), "model_for"):
         params.pop("book")  # The series policy is explicit. The book only reads pins.
-    if alpha.operator.name == "barra_residual" and "path" in params and alpha.operator.version.endswith(f"-{params['path']}"):
-        params.pop("path")  # Already encoded in the receipt's operator_version.
+    if alpha.operator.name == "barra_residual" and "path" in params:
+        params.pop("path")  # B2/B3 share semantic identity; B0/B1 encode path in operator_version.
     sources = [asdict(src) for src in alpha.sources]
     for source in sources:
         if source["purpose"] == "read":
@@ -126,9 +126,23 @@ def _alpha_binding(alpha: AlphaSpec, dag: Dag, bindings: dict, max_depth: int | 
     return binding
 
 
-def _source_versions(plan: DayPlan) -> list[str]:
-    """Raw inputs of the computed origin, even if its parents were only materialized in memory."""
-    return [v for parent in plan.parents for v in _source_versions(parent)] + plan.source_snapshots()
+def _ancestor_revs(plan: DayPlan) -> dict[str, Any]:
+    """Order-independent compact revision summary of upstream raw sources (never copies flat arrays)."""
+    out: dict[str, Any] = {}
+    for parent in plan.parents:
+        out.update(_ancestor_revs(parent))
+        for ds, win in parent.source_windows().items():
+            out[ds] = win["rev"]
+    return out
+
+
+def _parent_columns(alpha: AlphaSpec, parent: str) -> tuple[str, ...] | None:
+    """Declared parent columns for ctx alphas so L2/L3 never materialize unrequested sibling fields."""
+    meta = alpha.operator.context
+    if meta is None:
+        return None
+    cols = tuple(dict.fromkeys(f for r in meta.reads if r.kind == "alpha" and r.source == parent for f in r.fields))
+    return cols or None
 
 
 def run_operator(block: AlignedBlock, operator: Operator, params: Mapping[str, Any],
@@ -193,13 +207,13 @@ def draft_receipt(plan: DayPlan, alpha: AlphaSpec, *, status: Status, source_pla
         origin_data_day=src.data_day.isoformat() if source_plan and src.data_day else None,
         status=status, fallback_depth=plan.fallback_depth,
         fallback_reason=plan.fallback_reason.value if plan.fallback_reason else None,
-        source_file_days=src.source_file_days() if source_plan else {},
-        source_snapshots=src.source_snapshots() if source_plan else [],
+        source_file_days=src.source_windows() if source_plan else {},
+        source_snapshots=[],
         cutoff=plan.cutoff.isoformat(), parents=[f"{p.alpha}:{p.requested_di.isoformat()}:{p.status.value}" for p in plan.parents],
         operator_version=f"{alpha.operator.name}@{alpha.operator.version}", model_ref=None, path=None,
         row_count=0, commit_seq=0, snapshot=plan.snapshot, release_gate=list(release_gate),
         diagnostics=diagnostics or {}, region=alpha.region, model_id=model.model_id if model else None,
-        factor_count=model.factor_count if model else None)
+        factor_count=model.factor_count if model else None, decomp_mode=alpha.decomp_mode, spec_rev=alpha.spec_rev)
 
 
 def partition_blocks(days: Sequence[date], block_days: int | None = None) -> list[tuple[date, ...]]:
@@ -229,13 +243,16 @@ def validate_and_commit(frame: pl.DataFrame | None, draft: Receipt, store: Outpu
 
 
 def _stage_output(store: OutputStore, draft: Receipt, frame: pl.DataFrame | None,
-                  trigger: dict | None = None, *, fast: bool = False) -> StagedOutput:
+                  trigger: dict | None = None, *, fast: bool = False,
+                  spec: tuple[str, str, dict] | None = None) -> StagedOutput:
     if draft.status in (Status.FRESH, Status.FALLBACK) and frame is None:
         raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "missing"})
     if draft.status not in (Status.FRESH, Status.FALLBACK) and frame is not None:
         raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "not allowed for status"})
     staged = store.stage_fast(draft, frame) if fast else store.stage(draft, frame)
-    return replace(staged, fallback_trigger=trigger) if trigger else staged
+    if trigger or spec:
+        staged = replace(staged, fallback_trigger=trigger, spec=spec)
+    return staged
 
 
 class Engine:
@@ -291,17 +308,20 @@ class Engine:
         self._evidence: dict[tuple[str, date], dict] = {}
         self._manifest_planner = Planner(catalog, calendar, dag, watch=self.watch)
         self._bindings: dict[str, dict] = {}
+        self._dict_synced = False
         for name in dag.order:
             self._bindings[name] = _alpha_binding(dag[name], dag, self._bindings, max_fallback_depth, self.region_spec)
 
-    def _output_binding(self, origin: DayPlan) -> dict:
-        binding = self._bindings[origin.alpha]
-        if origin.parents:
-            return {**binding, "origin_inputs": _source_versions(origin)}
-        return binding
+    def _sync_dict(self) -> None:
+        if not self._dict_synced:
+            self.store.sync_dictionary(self.dag)
+            self._dict_synced = True
+
+    def _spec_entry(self, alpha: AlphaSpec) -> tuple[str, str, dict]:
+        return (alpha.name, alpha.spec_rev, self._bindings[alpha.name])
 
     def _check_receipt(self, name: str, di: date, receipt: Receipt) -> None:
-        """Verify a committed receipt matches this DAG's operator version, binding and parent receipts."""
+        """Verify a committed receipt matches this DAG's operator version, specs.json binding and parents."""
         cache_key = (receipt.key, receipt.commit_seq)
         if cache_key in self._checked_receipts:
             return
@@ -314,16 +334,18 @@ class Engine:
                                                     "requested": version})
         if receipt.cutoff != self.calendar.cutoff(di).isoformat():
             raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "cutoff"})
-        expected = self._bindings[name]
+        if receipt.spec_rev != alpha.spec_rev or self.store.spec(name, receipt.spec_rev) != self._bindings[name]:
+            raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "binding_mismatch"})
+        origin = None
         if receipt.resolved_di is not None:
             origin = self._manifest_planner.resolve_one(name, date.fromisoformat(receipt.resolved_di))
-            if origin.status != Status.FRESH or origin.source_snapshots() != receipt.source_snapshots:
+            if origin.status != Status.FRESH or origin.source_windows() != receipt.source_file_days:
                 raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "source_snapshots"})
-            expected = self._output_binding(origin)
-        if receipt.diagnostics.get("binding") != expected:
-            raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "binding_mismatch"})
+            if origin.parents and receipt.diagnostics.get("parent_revs") != _ancestor_revs(origin):
+                raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "parent_revs"})
         for p in alpha.parents:
-            p_rec = self.store.receipt(p, di.isoformat(), self.catalog.snapshot)
+            p_rec = self.store.receipt(p, di.isoformat(), self.catalog.snapshot,
+                                       decomp_mode=self.dag[p].decomp_mode)
             if p_rec is not None:
                 self._check_receipt(p, di, p_rec)
                 expected_parent = f"{p}:{di.isoformat()}:{p_rec.status.value}"
@@ -344,7 +366,8 @@ class Engine:
 
     def _settled(self, plan: DayPlan) -> DayPlan | None:
         """Stop prefix walk at a verified committed FALLBACK or UNAVAILABLE predecessor receipt."""
-        receipt = self.store.receipt(plan.alpha, plan.requested_di.isoformat(), self.catalog.snapshot)
+        receipt = self.store.receipt(plan.alpha, plan.requested_di.isoformat(), self.catalog.snapshot,
+                                     decomp_mode=self.dag[plan.alpha].decomp_mode)
         if receipt is None:
             return None
         self._check_receipt(plan.alpha, plan.requested_di, receipt)
@@ -364,7 +387,8 @@ class Engine:
 
     def _verify(self, plan: DayPlan) -> DayPlan:
         """Effective plan of a FRESH-by-manifest day: FRESH, QUARANTINED or a runtime-degraded fallback."""
-        receipt = self.store.receipt(plan.alpha, plan.requested_di.isoformat(), self.catalog.snapshot)
+        receipt = self.store.receipt(plan.alpha, plan.requested_di.isoformat(), self.catalog.snapshot,
+                                     decomp_mode=self.dag[plan.alpha].decomp_mode)
         if receipt is not None:
             self._check_receipt(plan.alpha, plan.requested_di, receipt)
             if receipt.status == Status.FRESH:
@@ -391,7 +415,7 @@ class Engine:
         alpha = self.dag[plan.alpha]
         parents = {}
         for p in alpha.parents:
-            frame = self.materialize(p, plan.requested_di)
+            frame = self.materialize(p, plan.requested_di, columns=_parent_columns(alpha, p))
             if frame is None:
                 raise Refusal(Reason.PARENT_DEGRADED, {"parent": p, "day": plan.requested_di.isoformat()})
             parents[p] = frame
@@ -465,18 +489,19 @@ class Engine:
         self._day_frames.clear()
         self._compute_diag.clear()
 
-    def materialize(self, name: str, day: date) -> pl.DataFrame | None:
-        """FRESH output of (name, day): committed copy or the cached computation; None if not FRESH."""
+    def materialize(self, name: str, day: date, *, columns: Sequence[str] | None = None) -> pl.DataFrame | None:
+        """FRESH output of (name, day): committed copy or cached computation (projected when columns given)."""
         if self.planner.resolve(name, day).status != Status.FRESH:
             return None
-        if (name, day) in self._frames:
-            return self._frames[(name, day)]
-        if (name, day) in self._day_frames:
-            return self._day_frames[(name, day)]
-        if (name, day) in self._block_frames:
-            return self._block_frames[(name, day)]
-        receipt = self.store.receipt(name, day.isoformat(), self.catalog.snapshot)
-        return self.store.read(receipt)
+        for cache in (self._frames, self._day_frames, self._block_frames):
+            if (name, day) in cache:
+                frame = cache[(name, day)]
+                if columns is None or "segment_pos" in frame.columns:
+                    return frame
+                return frame.select(projected_cols(frame.columns, columns))
+        receipt = self.store.receipt(name, day.isoformat(), self.catalog.snapshot,
+                                     decomp_mode=self.dag[name].decomp_mode)
+        return self.store.read(receipt, columns=columns)
 
     def _prepare_output(self, name: str, di: date, *, keep_day_frame: bool = False,
                         keep_block_frame: bool = False) -> tuple[Receipt, pl.DataFrame | None, dict | None]:
@@ -492,17 +517,19 @@ class Engine:
                 self._day_frames[(name, di)] = frame
             if keep_block_frame:
                 self._block_frames[(name, di)] = frame
-            diag = {"binding": self._output_binding(plan), **self._compute_diag.pop((name, di), {})}
+            diag = dict(self._compute_diag.pop((name, di), {}))
+            if plan.parents:
+                diag["parent_revs"] = _ancestor_revs(plan)
             draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate,
                                   diagnostics=diag, region_spec=self.region_spec)
             draft = replace(draft, model_ref=self._model_refs.get((name, di)))
             return draft, frame, None
         if plan.status == Status.QUARANTINED:
-            diag = {**self._evidence.get((name, di), {}), "binding": self._bindings[name]}
+            diag = dict(self._evidence.get((name, di), {}))
             draft = draft_receipt(plan, alpha, status=Status.QUARANTINED, source_plan=plan,
                                   release_gate=self.release_gate, diagnostics=diag, region_spec=self.region_spec)
             return draft, None, None
-        diag = {**self._predecessor_note(name, di), "binding": self._bindings[name]}
+        diag = dict(self._predecessor_note(name, di))
         draft = draft_receipt(plan, alpha, status=Status.UNAVAILABLE, source_plan=None, release_gate=self.release_gate,
                               diagnostics=diag, region_spec=self.region_spec)
         return draft, None, None
@@ -510,18 +537,23 @@ class Engine:
     def stage_group(self, name: str, di: date, *, fast: bool = True,
                     keep_block_frame: bool = False) -> tuple[Receipt | None, StagedOutput | None]:
         """Return (existing_receipt, None) if already committed, else (None, staged_output) ready for commit_batch."""
-        done = self.store.receipt(name, di.isoformat(), self.catalog.snapshot)
+        alpha = self.dag[name]
+        self._sync_dict()
+        done = self.store.receipt(name, di.isoformat(), self.catalog.snapshot, decomp_mode=alpha.decomp_mode)
         if done is not None:
             self._check_receipt(name, di, done)
             fallback_logging.reused(self.store.root, done)
             return done, None
         draft, frame, trigger = self._prepare_output(name, di, keep_day_frame=True,
                                                      keep_block_frame=keep_block_frame)
-        return None, _stage_output(self.store, draft, frame, trigger, fast=fast)
+        return None, _stage_output(self.store, draft, frame, trigger, fast=fast, spec=self._spec_entry(alpha))
 
     def carry(self, plan: DayPlan) -> Receipt:
         """Copy the resolved day's FRESH rows under the requested use_day."""
-        return self.store.commit(_stage_output(self.store, *self._carry_output(plan)))
+        self._sync_dict()
+        draft, frame, trigger = self._carry_output(plan)
+        return self.store.commit(_stage_output(self.store, draft, frame, trigger,
+                                               spec=self._spec_entry(self.dag[plan.alpha])))
 
     def _carry_output(self, plan: DayPlan) -> tuple[Receipt, pl.DataFrame, dict]:
         alpha = self.dag[plan.alpha]
@@ -530,26 +562,30 @@ class Engine:
         if frame is None:
             raise Refusal(Reason.FALLBACK_TARGET_NOT_FRESH, {"plan": plan.alpha, "target": str(plan.resolved_di)})
         frame = frame.with_columns(pl.lit(plan.requested_di.isoformat()).alias("use_day"))
+        diag = {"parent_revs": _ancestor_revs(target)} if target.parents else {}
         draft = draft_receipt(plan, alpha, status=Status.FALLBACK, source_plan=target, release_gate=self.release_gate,
-                              diagnostics={"binding": self._output_binding(target)}, region_spec=self.region_spec)
+                              diagnostics=diag, region_spec=self.region_spec)
         draft = replace(draft, model_ref=self.model_ref(alpha.name, plan.resolved_di))
         return draft, frame, fallback_logging.trigger(plan)
 
     def model_ref(self, name: str, day: date) -> str | None:
         """Model id that produced the FRESH output of (name, day), if its operator declared one."""
-        receipt = self.store.receipt(name, day.isoformat(), self.catalog.snapshot)
+        receipt = self.store.receipt(name, day.isoformat(), self.catalog.snapshot,
+                                     decomp_mode=self.dag[name].decomp_mode)
         return receipt.model_ref if receipt is not None else self._model_refs.get((name, day))
 
     def run(self, name: str, di: date) -> Receipt:
         """Decide, execute and commit one output group at DI (idempotent; exact binding and dependencies only)."""
-        done = self.store.receipt(name, di.isoformat(), self.catalog.snapshot)
+        alpha = self.dag[name]
+        self._sync_dict()
+        done = self.store.receipt(name, di.isoformat(), self.catalog.snapshot, decomp_mode=alpha.decomp_mode)
         if done is not None:
             self._check_receipt(name, di, done)
             fallback_logging.reused(self.store.root, done)
             return done
         draft, frame, trigger = self._prepare_output(name, di)
         t0 = time.perf_counter()
-        receipt = self.store.commit(_stage_output(self.store, draft, frame, trigger))
+        receipt = self.store.commit(_stage_output(self.store, draft, frame, trigger, spec=self._spec_entry(alpha)))
         if draft.status == Status.FRESH:
             self.stage_ms.append({"alpha": name, "day": di.isoformat(), "stage": "commit",
                                   "commit_ms": (time.perf_counter() - t0) * 1e3})

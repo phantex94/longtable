@@ -108,8 +108,8 @@ def test_regional_l1_l2_and_carried_bundle(tmp_path, capfd, region):
         fresh = run_use_day(eng, di)
         check_trace(fresh[parent.name], spec)
         check_trace(fresh[child.name], spec)
-        assert fresh[parent.name].source_file_days == {ALPHA: [str(signal_day)]}
-        assert fresh[child.name].source_file_days == {spec.barra.basis_family: [str(risk_day)]}
+        assert fresh[parent.name].source_file_days == {ALPHA: {"first": str(signal_day), "last": str(signal_day), "count": 1, "rev": "r0"}}
+        assert fresh[child.name].source_file_days == {spec.barra.basis_family: {"first": str(risk_day), "last": str(risk_day), "count": 1, "rev": "r0"}}
         check_trace(runner.reports[str(di)], spec)
         assert runner.reports[str(di)].basis_identity == identity
         actual = store.read(fresh[child.name])
@@ -125,10 +125,11 @@ def test_regional_l1_l2_and_carried_bundle(tmp_path, capfd, region):
     event = json.loads(audit.read_text())
     warning = capfd.readouterr().err
     assert event["commit_seq"] == carried.commit_seq
-    assert event["source_file_days"] == {spec.barra.basis_family: [str(risk_day)]}
+    assert event["source_file_days"] == {spec.barra.basis_family: {"first": str(risk_day), "last": str(risk_day), "count": 1, "rev": "r0"}}
     assert event["trigger"]["sources"][0]["failed_file_day"] == str(signal_day)
+    carried_spec = store.spec(carried.output_group, carried.spec_rev)
     for key, value in spec.trace.items():
-        assert event[key] == carried.diagnostics["binding"][key] == value
+        assert event[key] == carried_spec[key] == value
         assert f"{key}={value}" in warning and f"{key}={value}" in identity
     replay = Engine(cat, cal, dag, OutputStore(store.root), region=region)
     try:
@@ -241,7 +242,8 @@ def test_workers_publish_the_same_alpha_and_snapshot_in_separate_regions(tmp_pat
                                         path="B3", policy=None, shape={"m": 2}, region=code,
                                         workers=[worker], pure=False))
     jp, tw = dask_client.gather(tasks)
-    assert jp.receipts[str(DAYS[1])].key == tw.receipts[str(DAYS[1])].key
+    assert jp.receipts[str(DAYS[1])].key != tw.receipts[str(DAYS[1])].key
+    assert ":JP:" in jp.receipts[str(DAYS[1])].key and ":TW:" in tw.receipts[str(DAYS[1])].key
     assert not (jp.store / ".writer.lock").samefile(tw.store / ".writer.lock")
     for code, result in (("JP", jp), ("TW", tw)):
         assert result.basis_builds == 0

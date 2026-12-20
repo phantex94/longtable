@@ -79,7 +79,9 @@ def test_precompute_repeat_and_l1_bitwise_reuse(market, tmp_path, monkeypatch):
         ref, = cat.entries(BASIS, cal.prev_td(di, 1))
         asset = load_basis(cat, ref, cal.cutoff(di))
         assert asset.basis.identity == name
-        assert [asset.exposure_snapshot, asset.weight_snapshot] == inline.receipts[str(di)].source_snapshots[:2]
+        wins = inline.receipts[str(di)].source_file_days
+        assert [f"{ds}:{wins[ds]['first']}:{wins[ds]['rev']}" for ds in ("barra/exposure", "barra/weight")] == [
+            asset.exposure_snapshot, asset.weight_snapshot]
         a, b = (r.reports[str(di)].arrays for r in (inline, stored))
         assert a["basis"].rank == b["basis"].rank == asset.basis.rank
         for key in ("q", "sqrt_w", "g0", "weighted_x", "weighted_x_row_norm", "axis_ids"):
@@ -127,8 +129,8 @@ def test_l2_same_day_bundles_share_one_prior_basis(market, tmp_path):
     for parent, child in groups:
         rec = receipts[child.name]
         assert rec.status == Status.FRESH and rec.parents == [f"{parent.name}:{di}:FRESH"]
-        assert receipts[parent.name].source_file_days == {ALPHA: [str(signal_day)]}
-        assert rec.source_file_days == {BASIS: [str(risk_day)]}
+        assert receipts[parent.name].source_file_days == {ALPHA: {"first": str(signal_day), "last": str(signal_day), "count": 1, "rev": "r0"}}
+        assert rec.source_file_days == {BASIS: {"first": str(risk_day), "last": str(risk_day), "count": 1, "rev": "r0"}}
         ids, expected = independent(cat, risk_day, signal_day, child.outputs)
         frame = engine.store.read(rec)
         np.testing.assert_array_equal(frame["instrument_id"].to_numpy(), ids)

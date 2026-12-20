@@ -289,7 +289,8 @@ def test_r06_maturity_shift_and_future_perturbation(ridge_src, ridge_cfg, tmp_pa
     t = date.fromisoformat(st.use_day.split(":")[0])
     assert st.diagnostics["feature_use_day"] == lab_edge.calendar.next_td(t, 1).isoformat()
     alt_rec = _alpha(lab_edge).receipt(L1_ALT, st.diagnostics["feature_use_day"], lab_edge.engine().catalog.snapshot)
-    assert alt_rec.source_file_days["ridge/raw/alt"] == [lab_edge.calendar.prev_td(t, 1).isoformat()]
+    alt_day = lab_edge.calendar.prev_td(t, 1).isoformat()
+    assert alt_rec.source_file_days["ridge/raw/alt"] == {"first": alt_day, "last": alt_day, "count": 1, "rev": "r0"}
     # (3) future perturbation: raw/label/weight from file day a on, plus a revision known after cutoff(a)
     clean = make_lab(ridge_cfg, copy_fixture(src, tmp_path / "c"), tmp_path / "c_out")
     dirty_root = copy_fixture(src, tmp_path / "d")
@@ -360,8 +361,9 @@ def test_r07_same_use_day_and_infer_isolation(full_run, ridge_cfg, tmp_path, rid
         if rec.status == Status.FRESH and rec.row_count:
             pv = alpha.read(alpha.receipt(L1_PV, day, snap))
             alt = alpha.read(alpha.receipt(L1_ALT, day, snap))
-            assert alpha.receipt(L1_PV, day, snap).source_file_days["ridge/raw/pv"] == [
-                lab.calendar.prev_td(date.fromisoformat(day), 1).isoformat()]   # offset applied once, in L1
+            pv_day = lab.calendar.prev_td(date.fromisoformat(day), 1).isoformat()
+            assert alpha.receipt(L1_PV, day, snap).source_file_days["ridge/raw/pv"] == {
+                "first": pv_day, "last": pv_day, "count": 1, "rev": "r0"}   # offset applied once, in L1
             x = pv.join(alt, on="instrument_id", how="left").sort("instrument_id")
             xx = x.select(list(lab.cfg.features)).fill_null(np.nan).to_numpy()
             pred = np.where(np.isfinite(xx).all(axis=1), np.nan_to_num(xx) @ model_beta(lab, rec.model_ref), np.nan)

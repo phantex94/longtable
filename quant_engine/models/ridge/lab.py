@@ -13,7 +13,7 @@ from ...api import Engine, OutputStore, Reason, Refusal, Status
 from ...lifecycle import Candidate, FitFailure, FitRequest, ModelBook
 from ...lifecycle.serving import BLOCKED, FIT, _check_binding
 from ...lifecycle.training import BLOCK, L3, USE, DayInput, TrainingLifecycle, sample_state
-from ...records import Receipt
+from ...records import Receipt, receipt_key
 from ...lifecycle.execution import (_preload_alpha_frames, io_counts, run_backfill, run_fits, run_full, run_incremental,
                                     run_infer, run_l1, run_sharded)
 from ...temporal import to_ns
@@ -128,7 +128,7 @@ class RidgeLab(TrainingLifecycle):
         spec, snapshot = self.cfg.spec_id, eng.catalog.snapshot
         features = [eng.run(name, feature_day) for name in (L1_PV, L1_ALT)]
         binding = {"families": self.dependencies,
-                   "features": [[r.key, r.operator_version, r.cutoff, r.source_snapshots] for r in features]}
+                   "features": [[r.key, r.operator_version, r.cutoff, r.source_file_days] for r in features]}
         hit = store.receipt(spec, need.contribution_key, snapshot, STATS)
         if hit is None or hit.diagnostics.get("all_visible_ns", float("inf")) > to_ns(cutoff):
             hit = store.receipt(spec, need.cutoff_key, snapshot, STATS)
@@ -183,13 +183,14 @@ class RidgeLab(TrainingLifecycle):
         resolved_jobs = [(idx, t, cutoff, *self._training_need(eng, t, cutoff)) for idx, (t, cutoff) in enumerate(jobs)]
         stats_keys: list[str] = []
         alpha_keys: list[str] = []
+        sreg, areg = store.region, eng.store.region
         for _, _, _, feature_day, need in resolved_jobs:
             if need.status == Status.FRESH:
-                stats_keys.append(f"{STATS}:{spec}:{need.contribution_key}:{snapshot}")
-                stats_keys.append(f"{STATS}:{spec}:{need.cutoff_key}:{snapshot}")
+                stats_keys.append(receipt_key(STATS, spec, need.contribution_key, snapshot, sreg))
+                stats_keys.append(receipt_key(STATS, spec, need.cutoff_key, snapshot, sreg))
                 fd_iso = feature_day.isoformat()
-                alpha_keys.append(f"alpha:{L1_PV}:{fd_iso}:{snapshot}")
-                alpha_keys.append(f"alpha:{L1_ALT}:{fd_iso}:{snapshot}")
+                alpha_keys.append(receipt_key("alpha", L1_PV, fd_iso, snapshot, areg))
+                alpha_keys.append(receipt_key("alpha", L1_ALT, fd_iso, snapshot, areg))
         store.preload_keys(stats_keys)
         eng.store.preload_keys(alpha_keys)
         missing_l1_days: list[date] = []
@@ -198,13 +199,13 @@ class RidgeLab(TrainingLifecycle):
                 state = sample_state(need)
                 results[idx] = DayInput(t, state, need.reason.value)
                 continue
-            hit = store._receipt_loaded(f"{STATS}:{spec}:{need.contribution_key}:{snapshot}")
+            hit = store._receipt_loaded(receipt_key(STATS, spec, need.contribution_key, snapshot, sreg))
             if hit is None or hit.diagnostics.get("all_visible_ns", float("inf")) > to_ns(cutoff):
-                hit = store._receipt_loaded(f"{STATS}:{spec}:{need.cutoff_key}:{snapshot}")
+                hit = store._receipt_loaded(receipt_key(STATS, spec, need.cutoff_key, snapshot, sreg))
             l1_recs = []
             fd_iso = feature_day.isoformat()
             for name in (L1_PV, L1_ALT):
-                r = eng.store._receipt_loaded(f"alpha:{name}:{fd_iso}:{snapshot}")
+                r = eng.store._receipt_loaded(receipt_key("alpha", name, fd_iso, snapshot, areg))
                 if r is None:
                     missing_l1_days.append(feature_day)
                     l1_recs = None
@@ -214,7 +215,7 @@ class RidgeLab(TrainingLifecycle):
             if l1_recs is None:
                 l1_recs = [eng.run(name, feature_day) for name in (L1_PV, L1_ALT)]
             binding = {"families": self.dependencies,
-                       "features": [[r.key, r.operator_version, r.cutoff, r.source_snapshots] for r in l1_recs]}
+                       "features": [[r.key, r.operator_version, r.cutoff, r.source_file_days] for r in l1_recs]}
             if hit is not None:
                 _check_binding(hit, binding)
                 if (hit.diagnostics["spec_detail"] != self.cfg.spec_detail or
@@ -289,13 +290,14 @@ class RidgeLab(TrainingLifecycle):
         eng.store._refresh()
         resolved_chunk = [(idx, t, cutoff, *self._training_need(eng, t, cutoff)) for idx, (t, cutoff) in enumerate(chunk)]
         stats_keys, alpha_keys = [], []
+        sreg, areg = store.region, eng.store.region
         for _, _, _, feature_day, need in resolved_chunk:
             if need.status == Status.FRESH:
-                stats_keys.append(f"{STATS}:{spec}:{need.contribution_key}:{snapshot}")
-                stats_keys.append(f"{STATS}:{spec}:{need.cutoff_key}:{snapshot}")
+                stats_keys.append(receipt_key(STATS, spec, need.contribution_key, snapshot, sreg))
+                stats_keys.append(receipt_key(STATS, spec, need.cutoff_key, snapshot, sreg))
                 fd_iso = feature_day.isoformat()
-                alpha_keys.append(f"alpha:{L1_PV}:{fd_iso}:{snapshot}")
-                alpha_keys.append(f"alpha:{L1_ALT}:{fd_iso}:{snapshot}")
+                alpha_keys.append(receipt_key("alpha", L1_PV, fd_iso, snapshot, areg))
+                alpha_keys.append(receipt_key("alpha", L1_ALT, fd_iso, snapshot, areg))
         store.preload_keys(stats_keys)
         eng.store.preload_keys(alpha_keys)
         for idx, t, cutoff, feature_day, need in resolved_chunk:
@@ -303,13 +305,13 @@ class RidgeLab(TrainingLifecycle):
                 state = sample_state(need)
                 results[idx] = DayInput(t, state, need.reason.value)
                 continue
-            hit = store._receipt_loaded(f"{STATS}:{spec}:{need.contribution_key}:{snapshot}")
+            hit = store._receipt_loaded(receipt_key(STATS, spec, need.contribution_key, snapshot, sreg))
             if hit is None or hit.diagnostics.get("all_visible_ns", float("inf")) > to_ns(cutoff):
-                hit = store._receipt_loaded(f"{STATS}:{spec}:{need.cutoff_key}:{snapshot}")
+                hit = store._receipt_loaded(receipt_key(STATS, spec, need.cutoff_key, snapshot, sreg))
             l1_recs = []
             fd_iso = feature_day.isoformat()
             for name in (L1_PV, L1_ALT):
-                r = eng.store._receipt_loaded(f"alpha:{name}:{fd_iso}:{snapshot}")
+                r = eng.store._receipt_loaded(receipt_key("alpha", name, fd_iso, snapshot, areg))
                 if r is None:
                     l1_recs = None
                     break
@@ -318,7 +320,7 @@ class RidgeLab(TrainingLifecycle):
             if l1_recs is None:
                 l1_recs = [eng.run(name, feature_day) for name in (L1_PV, L1_ALT)]
             binding = {"families": self.dependencies,
-                       "features": [[r.key, r.operator_version, r.cutoff, r.source_snapshots] for r in l1_recs]}
+                       "features": [[r.key, r.operator_version, r.cutoff, r.source_file_days] for r in l1_recs]}
             if hit is not None:
                 _check_binding(hit, binding)
                 if (hit.diagnostics["spec_detail"] != self.cfg.spec_detail or
@@ -412,7 +414,7 @@ class RidgeLab(TrainingLifecycle):
             frame = self.ridge_store.read(ckpt)
             keys = frame["contribution_keys"][0].to_list()
             self.ridge_store._refresh()
-            full_keys = [f"{STATS}:{self.cfg.spec_id}:{key}:{snap}" for key in keys]
+            full_keys = [receipt_key(STATS, self.cfg.spec_id, key, snap, self.ridge_store.region) for key in keys]
             self.ridge_store.preload_keys(full_keys)
             recs = [self.ridge_store._receipt_loaded(fk) for fk in full_keys]
             self._preload_contributions(self.ridge_store, [r for r in recs if r is not None])

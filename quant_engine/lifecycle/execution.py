@@ -12,6 +12,7 @@ from typing import Sequence
 import polars as pl
 
 from ..api import Catalog, Engine, OutputStore, Refusal, Reason, Receipt, Status
+from ..records import receipt_key
 from ..runtime import partition_blocks
 from ..utils import fallback_logging
 from ..utils.execution import _retire_access, contiguous_ranges, release_engine, run_groups
@@ -44,15 +45,18 @@ def _preload_alpha_frames(eng: Engine, names: tuple[str, ...], days: Sequence[da
     if not uniq_days:
         return
     snap = eng.catalog.snapshot
+    reg = eng.store.region
     eng.store._refresh()
-    eng.store.preload_keys([f"alpha:{n}:{d.isoformat()}:{snap}" for n in names for d in uniq_days
+    eng.store.preload_keys([receipt_key("alpha", n, d.isoformat(), snap, reg, eng.dag[n].decomp_mode)
+                            for n in names for d in uniq_days
                             if (n, d) not in eng._block_frames and (n, d) not in eng._frames])
     for name in names:
+        mode = eng.dag[name].decomp_mode
         items: list[tuple[date, str]] = []
         for d in uniq_days:
             if (name, d) in eng._block_frames or (name, d) in eng._frames:
                 continue
-            rec = eng.store._receipt_loaded(f"alpha:{name}:{d.isoformat()}:{snap}")
+            rec = eng.store._receipt_loaded(receipt_key("alpha", name, d.isoformat(), snap, reg, mode))
             if rec is None:
                 continue
             eng._check_receipt(name, d, rec)

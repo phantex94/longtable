@@ -23,8 +23,7 @@ EVIDENCE = {"M-01": ["m01_no_information_loss.json"], "M-02": ["m02_shift0.json"
             "M-04": ["m04_empty_vs_missing.json"], "M-05": ["m05_parity.json"], "M-06": ["m06_aggregators.json"],
             "M-07": ["daily_latency.csv", "daily_latency_summary.json"]}
 SCOPE_NOTE = ("TC04 on synthetic analyst EPS forecasts (mock/tc04.py, fixed seed); reference built from raw "
-              "records with plain Python. Bitwise equality is measured on this machine only; it is not a strict "
-              "production approval (O2).")
+              "records with plain Python. Bitwise equality is diagnostic-only (O2 closed; release remains gated on D1).")
 
 
 def _matrix() -> list[dict]:
@@ -164,7 +163,7 @@ def main(config: Path | str, *, timings: bool = True) -> int:
         timings_csv=f"results/multivalue/{cfg.profile}/daily_latency.csv" if timings else None,
         semantic_exact="PASS" if all_pass else "FAIL",
         numeric_tolerance="PASS" if all(r["numeric_pass"] != "false" for r in rows) else "FAIL",
-        bitwise_strict="NOT_APPROVED (run-mode parity measured bitwise; O2)",
+        bitwise_strict="DIAGNOSTIC_ONLY (O2 closed; run-mode parity measured bitwise)",
         all_failures_and_quarantines=[r for r in rows if r["actual_status"] != "PASS"],
         stop_reason=None if all_pass else "; ".join(reasons),
         notes=SCOPE_NOTE + f" pytest exit code {done.returncode}.")

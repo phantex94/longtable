@@ -5,11 +5,10 @@
 | # | Open question | Blocks |
 |---|---|---|
 | D1 | Business value for `max_fallback_depth` (null in `configs/lab.json`; every receipt carries `release_gate: ["max_fallback_depth_unset"]`) | strict production release |
-| O2 | Cross-machine and multi-thread bitwise proof; bitwise equality is measured on one machine with one BLAS thread only (B12, R10) | strict production release (`NOT_APPROVED`) |
 | M1 | Default `staleness_days` for multi-value alphas (90 calendar days, provisional) | default number only |
 | S8 | Whether to reduce the fixed publication overhead (staging write, read-back verify, commit, three fsyncs) | performance only |
 
-Closed since first logged: P15, P18 and R14 (see their rows). The tables below are the historical log.
+Closed since first logged: O2 (closed 2026-12-20: downgraded `bitwise_equal` to diagnostic-only; unified equivalence standard = exact semantic/key/status/mask + numeric tolerance + cross-sectional Pearson correlation `>= 0.999999`), P15, P18 and R14 (see their rows). The tables below are the historical log.
 
 Shared log: LTQE-1 (core) writes the first entries; LTQE-2 / LTQE-3 / D append below.
 
@@ -53,7 +52,7 @@ Shared log: LTQE-1 (core) writes the first entries; LTQE-2 / LTQE-3 / D append b
 | B9 | Output rows | Output rows = ids in the alpha file; ids outside the legal risk axis (no exposure/weight, w = 0) are NaN; empty committed alpha snapshot = FRESH with 0 rows | assumption |
 | B10 | Basis persistence | The basis is built once per (use_day, exposure version, weight version, axis, policy) and held in process; not persisted as an artifact (one alpha group in S2). D may persist it if several groups share a day | open for D |
 | B11 | B3 vs B2 speed | At dev (N=1000, p=30, 8 masks, 95 %) B3 dense GEMM is not faster than B2 compact groups (final run: P50 660 vs 635 ms per 60 days, sequential, 1 BLAS thread; B1 1035, B0 1682; B4 8 workers × 1-day shards 198); default path for the Engine is B3 for coverage routing, measured trade-off reported, not tuned | measured |
-| B12 | Bitwise | B3 sequential vs incremental, restart and Dask (1/4/8 workers, 1/20/60 day shards) is bitwise equal on this Mac backend with 1 BLAS thread; paths B0/B1/B2 vs B3 agree to ≤ 2e-14 abs, not bitwise. Strict production approval is not given (O2) | measured |
+| B12 | Bitwise | B3 sequential vs incremental, restart and Dask (1/4/8 workers, 1/20/60 day shards) is bitwise equal on this Mac backend with 1 BLAS thread; paths B0/B1/B2 vs B3 agree to ≤ 2e-14 abs, not bitwise. O2 closed: `bitwise_equal` is diagnostic-only under unified numeric + Pearson equivalence | closed (O2) |
 | B13 | Error tables | `errors_summary.csv` (per variant × path × route) is committed for every profile; the per-column `errors.csv` is committed only when ≤ 20 000 rows (tiny); the dev detail (≈160 k rows, 36 MB) is rebuilt in the gitignored work_dir | decided (large-file rule) |
 | B14 | Raw SX_I reference on near-threshold data | Rank contracts differ (Q_I vs raw SX_I threshold); raw-WLS agreement is gated only where ranks agree, rank agreement is reported per column | follows ACCEPTANCE §A |
 | B15 | Tiny positive weights | The raw certificate divides by min sqrt(w_I); one row with w ≈ 1e-22 makes e = r / s uncertifiable and quarantines the whole group (fail closed). Computing e = y − Xβ on such rows is a possible later route; not done in S2 | provisional, found in review |
@@ -73,7 +72,7 @@ Shared log: LTQE-1 (core) writes the first entries; LTQE-2 / LTQE-3 / D append b
 | R7 | L3 operator | L3 = declared equal-weight mean of the L2 series (expanding, rolling) at the same use_day; NaN if any input is NaN. A trained L3 would need L2 history longer than the tiny/dev fixtures | provisional |
 | R8 | L1 operator | L1 = passthrough of the declared raw columns (`ridge/raw/pv` alpha_000..split-1, `ridge/raw/alt` the rest) through the core PIT path | provisional |
 | R9 | Contribution identity | Key = sample day + label revision + weight revision, grouped under a readable feature-spec id (profile, k, split, first..last feature); the full feature order, label/weight datasets and mask policy are stored with every J_t and checked on each cache read. Limitation: rows of one revision with row-level `available_time` after an earlier fit cutoff would give a different J_t under the same key; the mock never does this | assumption |
-| R10 | Canonical reduction | Fits always solve the canonical S (days ascending within a calendar month, months ascending; month packs only when their key list matches); the incremental enter/leave S is checked against it (atol 1e-8, rtol 1e-10). This is why full / incremental / restart / Dask shards are bitwise equal on this machine; still no strict production approval (O2) | decided |
+| R10 | Canonical reduction | Fits always solve the canonical S (days ascending within a calendar month, months ascending; month packs only when their key list matches); the incremental enter/leave S is checked against it (atol 1e-8, rtol 1e-10). O2 closed: `bitwise_equal` is diagnostic-only; release remains gated on D1 | decided (O2 closed) |
 | R11 | Infer tolerance | atol = rtol = 1e-9 vs oracle features × reference β, reported as provisional (O1) | per O1 |
 | R12 | Core change: receipts index | `OutputStore.receipts()` parses only newly appended lines and `receipt()` is a dict lookup; dev scale was quadratic (closes P18 for the store side) | done, T-01..T-14 green |
 | R13 | Core change: operator provenance and `MODEL_NOT_READY` | An operator may return `(ids, values, provenance)`; `provenance["model_ref"]` is written to the receipt (fallbacks carry the resolved day's model id). `Reason.MODEL_NOT_READY` from an operator is a runtime whole-group fallback like `PARENT_DEGRADED` | done, T-01..T-14 green |

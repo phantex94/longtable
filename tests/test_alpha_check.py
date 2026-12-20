@@ -29,7 +29,7 @@ def test_alpha_check_tiny(tmp_path, capsys):
     assert not work.exists()
     assert cli.main(args) == 0
     text = capsys.readouterr().out
-    assert all(s in text for s in ("PIT", "Spearman Rank IC", "inf_sanitized", "layout/map", "write/commit"))
+    assert all(s in text for s in ("PIT", "Pearson IC", "inf_sanitized", "layout/map", "write/commit"))
     report = json.loads((work / "alpha_check.json").read_text())
     assert report["ok"] and not report["warnings"]
     assert report["statuses"] == {"FRESH": 5}
@@ -37,7 +37,7 @@ def test_alpha_check_tiny(tmp_path, capsys):
     assert set(report["equivalence"]) == {"full_vs_incremental", "shared_day_vs_independent"}
     for check in report["equivalence"].values():
         assert check["bitwise_equal"] and check["semantic_exact"] and check["max_abs_diff"] == 0
-        assert check["min_rank_ic"] == pytest.approx(1.0)
+        assert check["min_pearson_ic"] == pytest.approx(1.0)
     assert any(r["late_rows_dropped"] > 0 for r in report["pit"])
     assert any(v.endswith(":r1") for row in report["pit"] for v in row["manifest_versions"])
     assert len(report["stages_ms"]) == 5 and report["stages_ms"]["2023-02-13"]["read_ms"] > 0

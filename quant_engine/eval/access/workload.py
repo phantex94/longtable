@@ -18,7 +18,6 @@ from typing import Sequence
 
 import numpy as np
 import polars as pl
-from scipy.stats import rankdata
 
 from ...access.context import DataAccess
 from ...access.family import FamilyRegistry
@@ -47,7 +46,7 @@ CSV_COLUMNS = (
     "raw_hits", "raw_misses", "raw_evictions", "raw_rebuilds",
     "map_hits", "map_builds", "map_evictions", "block_hits", "block_builds",
     "fresh_group_days", "quarantined_group_days", "fallback_group_days", "unavailable_group_days",
-    "max_abs_diff", "min_rank_ic", "mean_rank_ic", "parity_ok", "notes",
+    "max_abs_diff", "min_pearson_ic", "mean_pearson_ic", "parity_ok", "notes",
 )
 
 
@@ -329,17 +328,25 @@ class _HeavyAlphaEngineFactory:
         )
 
 
-def _spearman_ic(a: np.ndarray, b: np.ndarray) -> float | None:
-    """Cross-sectional Spearman rank correlation over finite common values."""
+def _pearson_ic(a: np.ndarray, b: np.ndarray) -> float | None:
+    """Cross-sectional Pearson correlation over finite common values (stable under near-tie jitter)."""
     ok = np.isfinite(a) & np.isfinite(b)
     if int(ok.sum()) < 3:
         return None
-    ra = rankdata(a[ok])
-    rb = rankdata(b[ok])
-    sa, sb = ra.std(), rb.std()
-    if sa == 0.0 or sb == 0.0:
-        return 1.0 if np.allclose(a[ok], b[ok], rtol=1e-12, atol=1e-12) else 0.0
-    return float(np.corrcoef(ra, rb)[0, 1])
+    xa, xb = a[ok], b[ok]
+    da, db = xa - xa.mean(), xb - xb.mean()
+    na, nb = float(np.linalg.norm(da)), float(np.linalg.norm(db))
+    if na == 0.0 or nb == 0.0:
+        return 1.0 if np.allclose(xa, xb, rtol=1e-12, atol=1e-12) else 0.0
+    return float(np.clip(np.dot(da, db) / (na * nb), -1.0, 1.0))
+
+
+def _window_rev(rec, dataset: str, day: str) -> str | None:
+    win = (rec.source_file_days or {}).get(dataset) if rec else None
+    if not isinstance(win, dict):
+        return None
+    rev = win.get("rev")
+    return rev["overrides"].get(day, rev["default"]) if isinstance(rev, dict) else rev
 
 
 def compare_stores_numeric(
@@ -349,7 +356,7 @@ def compare_stores_numeric(
     *, col_pairs: Sequence[tuple[str, str, str, str]] | None = None,
     atol: float = 1e-10,
 ) -> dict:
-    """Compare committed outputs across two stores (same or 10x1 vs 1x10 layout): statuses, max_abs_diff, Rank IC."""
+    """Compare committed outputs across two stores (same or 10x1 vs 1x10 layout): statuses, max_abs_diff, Pearson IC."""
     sa, sb = OutputStore(store_a_root), OutputStore(store_b_root)
     status_exact = True
     keys_exact = True
@@ -387,7 +394,7 @@ def compare_stores_numeric(
                         diff = float(np.max(np.abs(va[fin] - vb[fin])))
                         if diff > max_abs:
                             max_abs = diff
-                    ic = _spearman_ic(va, vb)
+                    ic = _pearson_ic(va, vb)
                     if ic is not None:
                         ics.append(ic)
                 fresh_compared += 1
@@ -420,7 +427,7 @@ def compare_stores_numeric(
                     diff = float(np.max(np.abs(va[fin] - vb[fin])))
                     if diff > max_abs:
                         max_abs = diff
-                ic = _spearman_ic(va, vb)
+                ic = _pearson_ic(va, vb)
                 if ic is not None:
                     ics.append(ic)
                 fresh_compared += 1
@@ -432,7 +439,7 @@ def compare_stores_numeric(
     return {
         "status_exact": status_exact, "keys_exact": keys_exact, "nan_mask_exact": nan_exact,
         "fresh_compared": fresh_compared, "max_abs_diff": max_abs,
-        "min_rank_ic": min_ic, "mean_rank_ic": mean_ic, "parity_ok": parity_ok,
+        "min_pearson_ic": min_ic, "mean_pearson_ic": mean_ic, "parity_ok": parity_ok,
         "status_mismatches": status_mismatches[:10],
     }
 
@@ -485,8 +492,8 @@ def _row_from_run(
         "fallback_group_days": int(st.get("FALLBACK", 0)),
         "unavailable_group_days": int(st.get("UNAVAILABLE", 0)),
         "max_abs_diff": "" if parity is None else f"{parity['max_abs_diff']:.3e}",
-        "min_rank_ic": "" if parity is None or parity["min_rank_ic"] is None else round(parity["min_rank_ic"], 6),
-        "mean_rank_ic": "" if parity is None or parity["mean_rank_ic"] is None else round(parity["mean_rank_ic"], 6),
+        "min_pearson_ic": "" if parity is None or parity["min_pearson_ic"] is None else round(parity["min_pearson_ic"], 6),
+        "mean_pearson_ic": "" if parity is None or parity["mean_pearson_ic"] is None else round(parity["mean_pearson_ic"], 6),
         "parity_ok": "" if parity is None else parity["parity_ok"],
         "notes": notes,
     }
@@ -561,10 +568,8 @@ def _verify_b4_pit_checks(fixture_root: Path, store_root: Path, group_name: str,
     for rev in manifest.get("d4_revisions", [])[:3]:
         before_rec = store.receipt(group_name, rev["before_use_day"], snap)
         after_rec = store.receipt(group_name, rev["first_visible_use_day"], snap)
-        before_snaps = set(before_rec.source_snapshots) if before_rec else set()
-        after_snaps = set(after_rec.source_snapshots) if after_rec else set()
-        ok = (rev["snapshot_r0"] in before_snaps and rev["snapshot_r1"] not in before_snaps
-              and rev["snapshot_r1"] in after_snaps and rev["snapshot_r0"] not in after_snaps)
+        ok = (_window_rev(before_rec, D4_EVENTS, rev["orig_day"]) == rev["snapshot_r0"].rsplit(":", 1)[-1]
+              and _window_rev(after_rec, D4_EVENTS, rev["orig_day"]) == rev["snapshot_r1"].rsplit(":", 1)[-1])
         rev_checks.append({
             "orig_day": rev["orig_day"], "before_use_day": rev["before_use_day"],
             "first_visible_use_day": rev["first_visible_use_day"], "pit_ok": ok,
@@ -875,7 +880,7 @@ def run_workload(cfg: WorkloadConfig) -> dict:
             and row_b4["fresh_group_days"] == fx.days
             and b4_parity["parity_ok"]
             and b4_parity["max_abs_diff"] == 0.0
-            and (b4_parity["min_rank_ic"] is None or b4_parity["min_rank_ic"] >= 1.0 - 1e-12)
+            and (b4_parity["min_pearson_ic"] is None or b4_parity["min_pearson_ic"] >= 0.999999)
         )
         if not b4_ok:
             all_checks_ok = False

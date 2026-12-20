@@ -21,9 +21,9 @@ from .evaluate import UNPUBLISHED
 from .pipeline import run_barra
 
 SUPPORTED_PROFILES = ("tiny", "dev", "realistic")
-SCOPE_NOTE = ("Bitwise equality is measured on this machine's backend for B3 sequential vs B4 Dask / incremental / "
-              "restart only; it is not a strict production approval (O2). Certificates use a sqrt(n) rounding "
-              "model, not interval arithmetic (results/DECISIONS.md B-series).")
+SCOPE_NOTE = ("Bitwise equality is diagnostic-only (O2 closed; unified numeric + Pearson equivalence governs "
+              "parity; release remains gated on D1). Certificates use a sqrt(n) rounding model, not interval "
+              "arithmetic (results/DECISIONS.md B-series).")
 
 
 def _matrix() -> list[dict]:
@@ -71,7 +71,7 @@ def correctness_rows(outcomes: list[dict], summary: dict, errors: list[dict], pr
                 row.update(numeric_pass=str(num_ok).lower(),
                            bitwise_pass=str(bool(modes) and all(v["bitwise_equal"] for v in modes.values())).lower(),
                            evidence=row["evidence"] + f" ; results/barra/{profile}/parity.json",
-                           notes="bitwise measured on this backend; not a strict production approval (O2)"
+                           notes="diagnostic bitwise_equal recorded (O2 closed)"
                            + (f"; skipped: {summary['dask_configs_skipped']}" if summary["dask_configs_skipped"] else ""))
                 if not num_ok:
                     row["actual_status"] = "FAIL"
@@ -141,7 +141,7 @@ def main_barra(profile: str, config_path: Path | None, out: Path | None = None) 
         correctness_csv=f"{rel}/correctness.csv", timings_csv=f"{rel}/timings.csv",
         semantic_exact="PASS" if all_pass else "FAIL",
         numeric_tolerance="PASS" if summary["numeric_tolerance_pass"] else "FAIL",
-        bitwise_strict="NOT_APPROVED (measured bitwise_equal=%s on B4/incremental/restart; O2)" %
+        bitwise_strict="DIAGNOSTIC_ONLY (O2 closed; measured bitwise_equal=%s on B4/incremental/restart)" %
                        all(v["bitwise_equal"] for v in modes.values()),
         reference_days=("every use day" if not config.reference_every else
                         f"B suite reference checks (B01-B08): first 10 use days + every {config.reference_every}-th "

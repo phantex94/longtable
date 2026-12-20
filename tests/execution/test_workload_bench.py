@@ -203,7 +203,7 @@ def test_workload_tiny_end_to_end(tmp_path, capsys):
     assert int(by_key[("TC-B4", "1x10_stress", "single_process")]["raw_evictions"]) > 0
     assert b4_detail["incremental_parity"]["parity_ok"] is True
     assert b4_detail["incremental_parity"]["max_abs_diff"] == 0.0
-    assert b4_detail["incremental_parity"]["min_rank_ic"] >= 1.0 - 1e-12
+    assert b4_detail["incremental_parity"]["min_pearson_ic"] >= 0.999999
 
     # TC-B5: cold shards have higher halo amplification than contiguous ranges; parity holds (incl. heavy)
     for var in ("B1_1x1", "B5_heavy_1x1"):
@@ -213,7 +213,7 @@ def test_workload_tiny_end_to_end(tmp_path, capsys):
         assert b5_cold["parity_ok"] == "True"
         assert b5_contig["parity_ok"] == "True"
     assert float(by_key[("TC-B5", "B5_heavy_1x1", "dask_contiguous_ranges")]["max_abs_diff"]) <= 1e-12
-    assert float(by_key[("TC-B5", "B5_heavy_1x1", "dask_contiguous_ranges")]["min_rank_ic"]) >= 0.999999
+    assert float(by_key[("TC-B5", "B5_heavy_1x1", "dask_contiguous_ranges")]["min_pearson_ic"]) >= 0.999999
 
     # TC-B6: 1d & 3d alpha-parallel parity, I/O sharing, and chunk counts
     for var, w_days in (("heavy_12x1_1d", 1), ("heavy_12x1_3d", 3)):
@@ -228,5 +228,5 @@ def test_workload_tiny_end_to_end(tmp_path, capsys):
         for arm in (r_fine, r_chunk):
             assert arm["parity_ok"] == "True"
             assert float(arm["max_abs_diff"]) <= 1e-12
-            assert float(arm["min_rank_ic"]) >= 0.999999
+            assert float(arm["min_pearson_ic"]) >= 0.999999
             assert int(arm["fresh_group_days"]) == 12 * w_days

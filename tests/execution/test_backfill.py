@@ -91,7 +91,7 @@ def test_book_backfill_contiguous_default_respects_block_days_and_parity(scale_1
     assert par["semantic_exact"] and par["mask_exact"] and par["bitwise_equal"]
     assert par["max_abs_diff"] == 0.0
     num = compare_stores_numeric(st_contig, book.groups, st_cold, book.groups, days, scale_12d.root.name)
-    assert num["parity_ok"] and num["max_abs_diff"] == 0.0 and num["min_rank_ic"] == pytest.approx(1.0)
+    assert num["parity_ok"] and num["max_abs_diff"] == 0.0 and num["min_pearson_ic"] == pytest.approx(1.0)
 
     with pytest.raises(ValueError, match="topology"):
         book_backfill(book, tmp_path / "bad", days, topology="unknown")
@@ -137,7 +137,7 @@ def test_book_backfill_rolling_lookback_fewer_opens_and_exact_parity(scale_12d, 
     assert par["semantic_exact"] and par["mask_exact"] and par["bitwise_equal"]
     assert par["max_abs_diff"] == 0.0
     num = compare_stores_numeric(st_contig, ("roll_0000",), st_cold, ("roll_0000",), days, scale_12d.root.name)
-    assert num["parity_ok"] and num["max_abs_diff"] == 0.0 and num["min_rank_ic"] == pytest.approx(1.0)
+    assert num["parity_ok"] and num["max_abs_diff"] == 0.0 and num["min_pearson_ic"] == pytest.approx(1.0)
 
 
 @pytest.mark.slow

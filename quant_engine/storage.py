@@ -23,10 +23,11 @@ import pyarrow.parquet as pq
 from .catalog import Catalog
 from .owned import ensure_target, owned
 from .profiling import Stopwatch
-from .records import PartitionRef, Reason, Receipt, Refusal, Status
+from .records import DECOMP_MODES, PartitionRef, Reason, Receipt, Refusal, Status, receipt_key
 from .temporal import known_ns, to_ns
 from .utils import fallback_logging
 from .utils.config import REGION_CODE, ROOT, region_name
+from .utils.dictionary import sync_dictionary
 
 _STAGE_SEQUENCE = itertools.count()
 _TAIL_CHUNK = 4096
@@ -108,11 +109,22 @@ class StagedOutput:
     frame: pl.DataFrame | None
     staging_path: Path | None
     fallback_trigger: dict | None = None
+    spec: tuple[str, str, dict] | None = None
 
 
 PROVENANCE_FIELDS = ("status", "requested_di", "resolved_di", "origin_data_day", "fallback_depth",
                      "fallback_reason", "source_file_days", "source_snapshots", "parents",
-                     "operator_version", "model_ref", "row_count", "region", "model_id", "factor_count")
+                     "operator_version", "model_ref", "row_count", "region", "model_id", "factor_count",
+                     "decomp_mode", "spec_rev")
+
+
+def projected_cols(available: Sequence[str], columns: Sequence[str], include_marks: bool = True) -> list[str]:
+    """Select key columns, requested fields and optional matching __filled/__absent marks."""
+    avail = set(available)
+    wanted = ["use_day", "instrument_id", *columns]
+    if include_marks:
+        wanted.extend(m for c in columns for m in (f"{c}__filled", f"{c}__absent"))
+    return [c for c in dict.fromkeys(wanted) if c in avail]
 
 
 def region_store_root(store: Path | str, region: str = "DEFAULT") -> Path:
@@ -132,7 +144,7 @@ def _store_region(root: Path) -> str:
 
 
 def _receipt_from_json(raw: dict) -> Receipt:
-    return Receipt(**{**raw, "status": Status(raw["status"])})
+    return Receipt(**{"source_snapshots": [], **raw, "status": Status(raw["status"])})
 
 
 def _receipt_to_dict(rec: Receipt) -> dict:
@@ -142,39 +154,11 @@ def _receipt_to_dict(rec: Receipt) -> dict:
     return d
 
 
-def _extract_str(line: bytes, marker: bytes, start: int, end: int) -> tuple[str, int] | None:
-    i = line.find(marker, start, end)
-    if i < 0:
-        return None
-    vstart = i + len(marker)
-    vend = line.find(b'"', vstart, end)
-    if vend < 0:
-        return None
-    raw = line[vstart:vend]
-    if b"\\" in raw:
-        return None
-    return raw.decode("utf8"), vend + 1
-
-
 def _extract_key_kind(line: bytes) -> tuple[str, str]:
-    """Fast (kind, key) extraction from a receipts.jsonl line; falls back to json.loads on any non-standard layout."""
-    if line.startswith(b'{"output_group": "'):
-        diag_pos = line.find(b', "diagnostics":')
-        if diag_pos > 0:
-            og = _extract_str(line, b'"output_group": "', 0, diag_pos)
-            if og is not None:
-                ud = _extract_str(line, b', "use_day": "', og[1], diag_pos)
-                if ud is not None:
-                    seq_pos = line.find(b', "commit_seq": ', ud[1], diag_pos)
-                    if seq_pos > 0:
-                        sn = _extract_str(line, b', "snapshot": "', seq_pos, diag_pos)
-                        if sn is not None:
-                            kd = _extract_str(line, b', "kind": "', sn[1], diag_pos)
-                            if kd is not None:
-                                return kd[0], f"{kd[0]}:{og[0]}:{ud[0]}:{sn[0]}"
     raw = json.loads(line)
     kind = raw.get("kind", "alpha")
-    return kind, f"{kind}:{raw['output_group']}:{raw['use_day']}:{raw['snapshot']}"
+    return kind, receipt_key(kind, raw["output_group"], raw["use_day"], raw["snapshot"],
+                             raw.get("region", "DEFAULT"), raw.get("decomp_mode"))
 
 
 def _check_unique_keys(draft: Receipt, frame: pl.DataFrame) -> None:
@@ -213,6 +197,9 @@ class OutputStore:
         (self.root / "_staging").mkdir(exist_ok=True)
         self.log = self.root / "receipts.jsonl"
         self.log.touch()
+        self.specs_path = self.root / "specs.json"
+        self._specs: dict[str, dict] = {}
+        self._specs_sig: tuple[int, int, int] | None = None
         self._idx_path = self.root / ".receipts.idx"
         self.crash_at = crash_at  # None | "after_stage" | "after_publish"
         self._entries: list[tuple[int, int, str, str]] = []   # (offset, length, kind, key)
@@ -366,16 +353,74 @@ class OutputStore:
             for idx in todo:
                 self._materialize(idx, handle)
 
-    def receipt(self, group: str, use_day: str, snapshot: str, kind: str = "alpha") -> Receipt | None:
-        self._refresh()
-        return self._receipt_loaded(f"{kind}:{group}:{use_day}:{snapshot}")
+    def _load_specs(self) -> dict[str, dict]:
+        if not self.specs_path.is_file():
+            self._specs, self._specs_sig = {}, None
+            return self._specs
+        st = os.stat(self.specs_path)
+        sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+        if sig != self._specs_sig:
+            self._specs = json.loads(self.specs_path.read_text(encoding="utf8"))
+            self._specs_sig = sig
+        return self._specs
 
-    def read(self, receipt: Receipt) -> pl.DataFrame:
+    def spec(self, group: str, spec_rev: str | None) -> dict | None:
+        """Read static alpha contract for (alpha_id, spec_rev) from specs.json."""
+        return self._load_specs().get(f"{group}@{spec_rev}") if spec_rev else None
+
+    def _ensure_specs(self, staged_list: Sequence[StagedOutput]) -> None:
+        items = {f"{alpha_id}@{rev}": contract for s in staged_list if s.spec is not None
+                 for alpha_id, rev, contract in (s.spec,)}
+        if not items:
+            return
+        specs = dict(self._load_specs())
+        dirty = False
+        for key, contract in items.items():
+            if key in specs:
+                if specs[key] != contract:
+                    raise Refusal(Reason.CONTENT_CONFLICT, {"spec": key, "conflict": "binding_mismatch"})
+            else:
+                specs[key] = contract
+                dirty = True
+        if dirty:
+            tmp = self.root / f".specs.pid{os.getpid()}.tmp"
+            tmp.write_text(json.dumps(specs, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf8")
+            _fsync_file(tmp)
+            os.replace(tmp, self.specs_path)
+            st = os.stat(self.specs_path)
+            self._specs, self._specs_sig = specs, (st.st_ino, st.st_size, st.st_mtime_ns)
+
+    def sync_dictionary(self, dag) -> dict:
+        """Update alpha_dictionary.json under the store lock without touching math conflict keys."""
+        with self._lock():
+            return sync_dictionary(self.root, dag)
+
+    def receipt(self, group: str, use_day: str, snapshot: str, kind: str = "alpha", *,
+                decomp_mode: str | None = None) -> Receipt | None:
+        self._refresh()
+        hit = self._receipt_loaded(receipt_key(kind, group, use_day, snapshot, self.region, decomp_mode))
+        if hit is not None or decomp_mode is not None:
+            return hit
+        matches = [m for mode in DECOMP_MODES
+                   if (m := self._receipt_loaded(receipt_key(kind, group, use_day, snapshot, self.region, mode))) is not None]
+        if len(matches) > 1:
+            raise Refusal(Reason.INVALID_INPUT, {"receipt": f"{kind}:{self.region}:{group}:{use_day}:{snapshot}",
+                                                 "error": "multiple decomp_modes present; specify decomp_mode"})
+        return matches[0] if matches else None
+
+    def read(self, receipt: Receipt, columns: Sequence[str] | None = None, *,
+             include_marks: bool = True) -> pl.DataFrame:
         self.require_region(receipt.region)
         if receipt.path is None:
             raise Refusal(Reason.NO_LEGAL_PREDECESSOR, {"receipt": receipt.key, "status": receipt.status})
+        path = self.root / receipt.path
         with self.watch.section("output_read"):
-            return pl.read_parquet(self.root / receipt.path)
+            if columns is None:
+                return pl.read_parquet(path)
+            schema = pl.read_parquet_schema(path)
+            if "segment_pos" in schema:
+                return pl.read_parquet(path)
+            return pl.scan_parquet(path).select(projected_cols(tuple(schema), columns, include_marks)).collect()
 
     def _stage(self, draft: Receipt, frame: pl.DataFrame | None, *, verify_full: bool) -> StagedOutput:
         self.require_region(draft.region)
@@ -445,6 +490,8 @@ class OutputStore:
                 existing = self._receipt_loaded(draft.key)
                 if existing is not None:
                     same = _same_receipt(existing, draft)
+                    if same and staged.spec is not None:
+                        same = self.spec(staged.spec[0], staged.spec[1]) == staged.spec[2]
                     if same and staged.frame is not None:
                         same = frames_identical(self.read(existing), staged.frame)
                     if not same:
@@ -467,6 +514,12 @@ class OutputStore:
                 else:
                     pending_by_key[draft.key] = (i, staged)
                     new_indices.append(i)
+
+            try:
+                self._ensure_specs([staged_list[i] for i in new_indices])
+            except Refusal:
+                self._cleanup_staging(staged_list)
+                raise
 
             self._cleanup_staging(to_unlink)
             for existing in results:

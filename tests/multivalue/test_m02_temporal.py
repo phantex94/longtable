@@ -38,7 +38,8 @@ def test_m02_shift_file_days_and_visibility(tc04_root, tmp_path, shift, mv_evide
         latest = cal.prev_td(cal.prev_td(di, 1), shift)
         want_days = oracle.window(tc04_root, di, shift, P.lookback)
         assert want_days[-1] == latest
-        assert r.source_file_days[FAMILY] == [d.isoformat() for d in want_days]
+        assert r.source_file_days[FAMILY] == {
+            "first": want_days[0].isoformat(), "last": want_days[-1].isoformat(), "count": len(want_days), "rev": "r0"}
         _, want = oracle.active_set(tc04_root, di, **okw(p))
         assert strip(records(frame)) == strip(want), di
         if frame.height:

@@ -375,10 +375,9 @@ def test_month_boundary_pit_fallback_revision_bitwise_parity(tmp_path):
     assert st.receipt("alpha_a", feb_late_use_day.isoformat(), snap).row_count == 10
     assert st.receipt("alpha_a", days[days.index(feb_late_use_day) + 1].isoformat(), snap).row_count == 20
     # Mid-month revision: r0 on feb_rev_use1, r1 on feb_rev_use2.
-    assert any(s.endswith(":r0") for s in st.receipt("alpha_a", feb_rev_use1.isoformat(), snap).source_snapshots
-               if feb_rev_data.isoformat() in s)
-    assert any(s.endswith(":r1") for s in st.receipt("alpha_a", feb_rev_use2.isoformat(), snap).source_snapshots
-               if feb_rev_data.isoformat() in s)
+    assert st.receipt("alpha_a", feb_rev_use1.isoformat(), snap).source_file_days["m/a"]["rev"] == "r0"
+    assert st.receipt("alpha_a", feb_rev_use2.isoformat(), snap).source_file_days["m/a"]["rev"] == {
+        "default": "r0", "overrides": {feb_rev_data.isoformat(): "r1"}}
     # Quarantine isolation on mar_bad_data + 1: alpha_b quarantined, alpha_a still FRESH.
     mar_bad_use = days[days.index(mar_bad_data) + 1]
     assert st.receipt("alpha_b", mar_bad_use.isoformat(), snap).status == Status.QUARANTINED

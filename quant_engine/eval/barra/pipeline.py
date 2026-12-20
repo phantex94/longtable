@@ -542,7 +542,7 @@ def run_barra(config: BarraConfig) -> dict:
 
 
 def _operator_version(path: str) -> str:
-    return f"{OPERATOR_NAME}@{OPERATOR_VERSION}-{path}"
+    return f"{OPERATOR_NAME}@{OPERATOR_VERSION}" if path in ("B2", "B3") else f"{OPERATOR_NAME}@{OPERATOR_VERSION}-{path}"
 
 
 def residualize(config: BarraConfig) -> dict:
@@ -573,12 +573,13 @@ def dump(config: BarraConfig) -> dict:
     snapshot = fx.name
     version = _operator_version(config.run.path)
     store = OutputStore(config.run.store)
-    receipts = sorted(
-        (r for r in store.receipts("alpha")
-         if r.output_group == GROUP and r.snapshot == snapshot and r.operator_version == version),
-        key=lambda r: r.use_day,
-    )
+    matching = [r for r in store.receipts("alpha")
+                if r.output_group == GROUP and r.snapshot == snapshot and r.operator_version == version]
+    receipts = sorted((r for r in matching if r.decomp_mode == config.policy.decomp_mode), key=lambda r: r.use_day)
     if not receipts:
+        if matching:
+            raise Refusal(Reason.CONTENT_CONFLICT, {"barra_dump": "policy_mismatch",
+                                                    "decomp_mode": config.policy.decomp_mode})
         raise ValueError(f"{config.run.store}: no committed receipts for output_group={GROUP!r}, "
                          f"snapshot={snapshot!r}, operator_version={version!r}; run `barra residualize` first")
     days_seen = [r.use_day for r in receipts]
@@ -586,8 +587,8 @@ def dump(config: BarraConfig) -> dict:
         raise Refusal(Reason.CONTENT_CONFLICT, {"barra_dump": "duplicate_use_days", "output_group": GROUP,
                                                 "snapshot": snapshot, "operator_version": version})
     for receipt in receipts:
-        params = receipt.diagnostics.get("binding", {}).get("params", {})
-        if params.get("policy") != config.policy.label:
+        spec = store.spec(receipt.output_group, receipt.spec_rev) or receipt.diagnostics.get("binding") or {}
+        if spec.get("params", {}).get("policy") != config.policy.label:
             raise Refusal(Reason.CONTENT_CONFLICT, {"barra_dump": "policy_mismatch", "receipt": receipt.key})
     frames = [store.read(r).with_columns(pl.lit(r.output_group).alias("output_group"),
                                          pl.lit(r.snapshot).alias("snapshot"),
@@ -609,7 +610,8 @@ def dump(config: BarraConfig) -> dict:
                            "operator_version": r.operator_version, "use_day": r.use_day, "status": r.status.value,
                            "resolved_di": r.resolved_di, "fallback_depth": r.fallback_depth,
                            "fallback_reason": r.fallback_reason, "rows": r.row_count,
-                           "source_snapshots": ";".join(r.source_snapshots)} for r in receipts])
+                           "source_snapshots": json.dumps(r.source_file_days, sort_keys=True) if r.source_file_days
+                           else ";".join(r.source_snapshots)} for r in receipts])
     receipts_path = config.run.dump.with_name(config.run.dump.stem + "_receipts.parquet")
     table.write_parquet(receipts_path)
     return {"command": "barra dump", "output_group": GROUP, "snapshot": snapshot, "operator_version": version,

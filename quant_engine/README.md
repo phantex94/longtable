@@ -63,10 +63,10 @@ The CLI writes `work_dir/alpha_check.json` and prints a single JSON object with 
 `summary` lines and per-column counts. Pipe it to `jq -r '.summary[]'` for the table.
 Each invocation uses fresh stores
 under `store` (default `work_dir/stores`). The full run preloads date blocks. Incremental execution
-opens a fresh engine each day. The independent run gives each group its own reads. The check
-compares receipts, keys, masks, numerical differences, daily cross-sectional Spearman correlations
-between runs and bit patterns. Any non-FRESH target day or failed research parity fails the check.
-Bitwise parity is reported separately. A passing check does not authorize production release.
+opens a fresh engine each day. The independent run gives each group its own reads. The check compares receipts, keys, masks, numerical differences, daily cross-sectional Pearson
+correlations (`>= 0.999999`) between runs and diagnostic bit patterns. Any non-FRESH target day or
+failed equivalence check fails the check. `bitwise_equal` is diagnostic-only (O2 closed); strict
+production release remains gated on D1 (`max_fallback_depth`).
 
 - The report includes `region`, `model_id`, `factor_count` and `stores` by execution mode.
   For each output, `active` counts finite nonzero values and `zero` counts finite zeros.
@@ -145,10 +145,10 @@ and one axis for every L1 group of the day before the groups run. `shared_rings`
 `independent` gives every group a fresh access layer (its own reads and key joins); on a layout with one alpha per
 group (e.g. 1000x1) that is the per-alpha baseline. The same `read_mode` drives the L1 lanes of the combined chain
 (`pipeline`, `daily`, `backfill`). The benchmark runs all three on every layout; Dask and fresh-process runs use
-`shared_day`. Research and strict gates are tracked separately: `parity_ok` checks semantic + mask exactness and
-ACCEPTANCE §A relative tolerance (`<= 1e-8`) across every comparison (including cross-layout and B0 reference arms),
-while `bitwise_ok` separately checks same-layout / same-kernel (`daily_*`, `backfill_*`) bitwise equality on this
-machine; strict production release stays `NOT_APPROVED` until O2 and D1 ([open items](../results/DECISIONS.md)) are closed.
+`shared_day`. `parity_ok` checks unified equivalence (semantic + mask exactness and ACCEPTANCE §A relative
+tolerance `<= 1e-8`, plus cross-sectional Pearson correlation `>= 0.999999` in workload/alpha checks).
+`bitwise_ok` / `bitwise_equal` is diagnostic-only (O2 closed); strict production release stays
+gated on D1 ([open items](../results/DECISIONS.md)).
 
 ## Flow for one output group and one use_day (DI)
 
@@ -175,7 +175,7 @@ receipts = run_use_day(engine, di)                         # all groups, L1 -> L
 | `resolve_training_day` | label/weight of a `sample_data_day` as known at a fit cutoff; `feature_plans` (every required L1 at use_day next_td(t), from `Engine.planner`, required) — any non-FRESH → `EXCLUDED`; absent label keeps its reason (`label_not_mature` only if not yet available) |
 | `load_aligned_day`, `gather_map`, `gather` | dense float64 block `[W, N, C]` per source on one sorted id axis (`AlphaSpec.anchor`: one source, or a tuple → union of their ids); `-1` = absent → NaN |
 | `run_operator` | kernel slot: `Operator(name, version, fn(block, params) -> (ids, values[N, outputs][, provenance]))`; `provenance["model_ref"]` becomes the receipt's `model_ref` (a fallback keeps the carried day's model) |
-| `Engine.run`, `OutputStore` | stage → verify → single-writer commit / `commit_batch` (single log `fsync` per batch); receipts.jsonl is the only visibility with O(1) tail-only torn-line recovery, incremental `commit_seq`, and an O(1)-appended disposable `.receipts.idx` byte-offset cache; `Engine.prepare_block` preloads calendar-month or YAML-configured `block_days` blocks via Polars `scan_parquet` into the Ring Buffer while stepping day-by-day for PIT and fallback |
+| `Engine.run`, `OutputStore` | stage → verify → single-writer commit / `commit_batch` (single log `fsync` per batch); static contracts live once per `(alpha_id, spec_rev)` in `specs.json`, `receipts.jsonl` stores compact `{first, last, count, rev}` window summaries and `region`/`decomp_mode`-scoped keys, `OutputStore.read(..., columns=...)` uses `pl.scan_parquet` projection, and `alpha_dictionary.json` indexes controlled tags (`configs/taxonomy/tags.yaml`) strictly outside math conflict keys |
 | `OutputStore.put_artifact` | commit non-LongTable artifacts (daily stats, candidate models, pins) by readable key (`put_artifacts_batch` for batch publication); `receipts()` indexes only new appended lines and `receipt()` lazily materializes one line by offset |
 | `frames_identical` | exact content comparison (float bits, one canonical NaN) for bitwise parity |
 
@@ -290,8 +290,8 @@ case (→ `<results>/ridge/<profile>/`, using the configured Ridge YAML), the co
 mandatory pass). Mandatory ID counts are derived from `acceptance/test_matrix.csv`. Exit 0 = every step and every
 mandatory row PASS (both semantic and per-case numeric tolerance), 1 = any failure (also for `benchmark`, `sweep`,
 `barra evaluate` and `access grid`), 2 = refused (unknown profile, invalid config, non-empty unowned target folder, or
-called from inside an acceptance test run). Research tolerance and strict bitwise release gates are reported separately;
-strict production remains `NOT_APPROVED` (O2, D1). One case only: `--case core|barra|ridge|access --profile tiny|dev|realistic [--config <yaml>] [--out <dir>]` (`--out`: every file of
+called from inside an acceptance test run). Unified equivalence (`parity_ok` + cross-sectional Pearson `>= 0.999999`) governs parity; `bitwise_equal`
+is diagnostic-only (O2 closed) while strict production remains gated on D1 (`max_fallback_depth`). One case only: `--case core|barra|ridge|access --profile tiny|dev|realistic [--config <yaml>] [--out <dir>]` (`--out`: every file of
 the case, fixtures and stores included, goes under `<dir>`, and non-empty unowned folders are refused). At `realistic` the B suite runs on Barra 300 days
 (`configs/barra/realistic.yaml` `days`, oracle checks on the days `reference_every` names) and the R suite on Ridge
 2520 days (`configs/ridge/realistic.yaml` `reference_sample`); engine runs, statuses and fallbacks use every day.
