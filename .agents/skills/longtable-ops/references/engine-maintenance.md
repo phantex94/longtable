@@ -23,6 +23,7 @@ Imports point from caller to dependency. Alpha levels (`L1 -> L2 -> L3`) are sam
 - Shared helpers used across siblings must be sunk into Layer 0 (`quant_engine/utils/`).
 
 ### Fallback Observability (`quant_engine/utils/fallback_logging.py`, Layer 0)
+- Regional events and warnings carry `region`, `model_id` and `factor_count`. Match `commit_seq` only within one `store/<region>/alpha/` directory.
 - Dependency: `loguru>=0.7,<0.9` in `requirements-dev.txt` (isolated `Logger(core=Core())` sink writing to stderr; never pollutes app sinks or CLI JSON stdout).
 - Contract: called only after a receipt is durable under the store lock (`OutputStore._commit_batch`). Newly committed alpha `FALLBACK` receipts emit one stderr `WARNING` and append one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`).
 - Reuse & Dask accounting: `operation()` summarizes distinct reused outputs (excluding outputs newly committed in the same call) once as `FALLBACK reuse count=N` without appending; `@fallback_logging.worker` + `gather()` merge worker counts back into the driver even for synchronous Dask.
@@ -35,6 +36,7 @@ Run in an isolated venv (`python -m pip install -r requirements-dev.txt`, which 
 
 ```bash
 # Layer boundaries & model lifecycle contract
+python -m pytest -q tests/test_regions.py tests/barra/test_regional_basis.py
 python -m pytest -q tests/test_architecture_layers.py tests/test_lifecycle.py
 
 # CLI validation, fallback audit/replay & every command literal in all .md / .yaml docs

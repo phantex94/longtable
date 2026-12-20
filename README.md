@@ -55,9 +55,12 @@
 ```bash
 python -m quant_engine guide commands
 python -m quant_engine guide configs
+python -m quant_engine guide regions
 python -m quant_engine guide layers
 python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
 ```
+
+[`configs/regions/`](configs/regions/) 提供 JP（63 个因子）、TW（61 个）和 CN（47 个）的示例。每个市场绑定一个交易时钟和一个 Barra 模型，因子名用于演示。可在 `alpha check` 的 YAML 顶层设置 `region: JP`，让同一份 Alpha 模板在指定市场运行。每个 Engine 只运行一个市场，输出隔离在 `store/<region>/alpha/`。合成示例默认使用 `DEFAULT` 和原有的 `store/alpha/`。参见 [区域绑定与检查](quant_engine/README.md#regional-binding)。
 
 ## 安装与最小起步
 
@@ -122,7 +125,7 @@ python mock/generate.py --case barra --profile tiny --scenario invalid --out dat
 
 | 命令 | 示例 | 作用 |
 |---|---|---|
-| `guide` | `python -m quant_engine guide commands` | 只读 JSON 索引（`commands` / `configs` / `layers` / `sizing`） |
+| `guide` | `python -m quant_engine guide commands` | 只读 JSON 索引（`commands` / `configs` / `regions` / `layers` / `sizing`） |
 | `alpha` | `python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml` | 检查 Alpha 的 PIT、多模式等价性、字段诊断与缓存预算 |
 | `mock` | `python -m quant_engine mock -c configs/mock/tiny.yaml` | 批量生成配置列出的 `mock/generate.py` 合成夹具 |
 | `barra` | `python -m quant_engine barra residualize -c configs/barra/tiny.yaml` | Barra 残差化；同配置也支持 `barra dump` 与 `barra evaluate`（写 `out_dir`） |

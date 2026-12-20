@@ -5,7 +5,7 @@ import argparse
 import math
 import os
 
-from ..utils.config import READ_MODES, ROOT, ConfigError, read_yaml
+from ..utils.config import READ_MODES, ROOT, ConfigError, load_regions, read_yaml
 from ..utils.environment import blas_env
 
 CONFIGS_DIR = ROOT / "configs"
@@ -130,6 +130,18 @@ def configs_guide() -> dict:
         "total_files": sum(len(v) for v in by_cmd.values()),
         "by_command": by_cmd,
     }
+
+
+def regions_guide() -> dict:
+    """Index regional inputs and defaults without opening a catalog or a store."""
+    rows = []
+    for code, spec in load_regions(CONFIGS_DIR / "regions").items():
+        b = spec.barra
+        rows.append({**spec.trace, "config": f"configs/regions/{code}.yaml", "timezone": spec.timezone,
+                     "calendar": spec.calendar, "cutoff_time": spec.cutoff_time, "symbol_master": spec.symbol_master,
+                     "exposure_family": b.exposure_family, "weight_family": b.weight_family,
+                     "basis_family": b.basis_family, "decomp_mode": b.decomp_mode, "bundle_mask": b.bundle_mask})
+    return {"ok": True, "topic": "regions", "count": len(rows), "regions": rows}
 
 
 def layers_guide() -> dict:
@@ -302,6 +314,8 @@ def run_guide(args, registry: dict) -> dict:
         return commands_guide(registry)
     if topic == "configs":
         return configs_guide()
+    if topic == "regions":
+        return regions_guide()
     if topic == "layers":
         return layers_guide()
     return sizing_guide(

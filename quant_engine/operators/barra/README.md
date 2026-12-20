@@ -36,6 +36,47 @@ Acceptance: `python -m quant_engine.acceptance --profile tiny|dev --case barra [
 the full `tests/barra/` directory, including the safety regressions, at that profile, then `run_barra`, and writes
 `correctness.csv`, `run_manifest.json`, `test_log.txt`.
 
+## Regional execution
+
+Use `python -m quant_engine guide regions` to inspect the example contracts. The registry pairs
+each region with one model ID, an ordered list of factor names and the exposure, weight and
+basis families. Choose a fixture with matching committed partitions and its session calendar.
+The following function accepts a fixture directory and store base as paths, an L1 `Alpha` class,
+its template `AlphaMeta` and a trading date. Reuse the class and template across markets.
+
+```python
+from quant_engine.access import FamilyRegistry
+from quant_engine.api import (Calendar, Catalog, Dag, Engine, OutputStore, load_region,
+                              region_store_root, run_use_day)
+from quant_engine.operators.barra import BarraRunner, barra_neutralize_spec, precompute_bases
+from quant_engine.utils.execution import release_engine
+
+
+def neutralize_day(root, store, region, alpha_cls, template, di):
+    market = load_region(region)
+    families = FamilyRegistry.load("configs/families")
+    catalog = Catalog(root, families)
+    calendar = Calendar.from_json(root / market.calendar)
+    risk_day = calendar.prev_td(di, 2)
+    precompute_bases(catalog, calendar, risk_day, risk_day, region_spec=market)
+    runner = BarraRunner(region_spec=market)
+    parent = alpha_cls(template.bind_region(region)).spec(families)
+    child = barra_neutralize_spec(families, runner, parent)
+    output = OutputStore(region_store_root(store, region))
+    engine = Engine(catalog, calendar, Dag((parent, child)), output, region_spec=market)
+    try:
+        return run_use_day(engine, di)[child.name]
+    finally:
+        release_engine(engine)
+```
+
+For raw L1 residualization, `barra_spec(families, runner, m=2)` gets its factor count and
+column order from the same declaration. The synthetic `DEFAULT` profile takes an explicit
+`p` and uses `x_00`, `x_01`, … . Named profiles verify all exposure value columns before
+projection, then verify the persisted design columns and footer on load. Extra, missing or
+reordered factors stop publication or quarantine the group. The basis identity, day report,
+receipt and fallback warning identify the region, model ID and factor count.
+
 ## Daily basis and L2 bundles
 
 Stage 0 runs once per **risk file day**. This example uses the tiny profile and
@@ -93,7 +134,7 @@ from `runner.group_reports[(child.name, di.isoformat())]`. The existing
   can therefore share a factor cache across input snapshots.
 - L1 keeps its existing shift-zero exposure and weight reads. A visible basis
   with matching inputs saves the SVD. Without one the runner prepares it inline.
-- L2 requires the committed `barra/basis` partition from two trading sessions
+- L2 requires the committed basis (`barra/basis` for `DEFAULT`, `barra/JP/basis` for JP) from two trading sessions
   before DI and reads the parent at DI. A missing, late or uncommitted basis
   causes whole-group fallback. The first group with no legal predecessor is
   `UNAVAILABLE`. A partial axis or inconsistent payload is quarantined.

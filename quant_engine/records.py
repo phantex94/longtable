@@ -55,6 +55,38 @@ RESERVED_OUTPUT_COLUMNS = frozenset({"use_day", "instrument_id", "segment_pos"})
 
 
 @dataclass(frozen=True)
+class BarraRegionSpec:
+    """Ordered exposures and risk families for one regional Barra model."""
+    model_id: str
+    factor_count: int
+    factors: tuple[str, ...]
+    exposure_family: str
+    weight_family: str
+    basis_family: str
+    decomp_mode: str = "finite"
+    bundle_mask: str = "per_column"
+
+
+@dataclass(frozen=True)
+class RegionSpec:
+    """One market clock, instrument universe and Barra model."""
+    region: str
+    timezone: str
+    barra: BarraRegionSpec
+    calendar: str = "calendar.json"
+    cutoff_time: str = "08:30:00"
+    symbol_master: str = "symbol_master.json"
+
+    @property
+    def trace(self) -> dict:
+        return {"region": self.region, "model_id": self.barra.model_id, "factor_count": self.barra.factor_count}
+
+    def check_receipt(self, receipt: Receipt) -> None:
+        if any(getattr(receipt, key) != value for key, value in self.trace.items()):
+            raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "conflict": "region binding"})
+
+
+@dataclass(frozen=True)
 class SourceSpec:
     """One family read, shifted from the session before DI independently of parent reads."""
     dataset: str
@@ -87,6 +119,8 @@ class AlphaSpec:
     operator: Operator
     params: tuple[tuple[str, Any], ...] = ()
     anchor: str | tuple[str, ...] | None = None  # dataset(s) whose ids (union) form the axis
+    region: str = "DEFAULT"
+    barra: BarraRegionSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -181,6 +215,9 @@ class Receipt:
     release_gate: list[str]
     kind: str = "alpha"
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    region: str = "DEFAULT"
+    model_id: str | None = None
+    factor_count: int | None = None
 
     @property
     def key(self) -> str:

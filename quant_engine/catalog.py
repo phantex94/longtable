@@ -78,6 +78,7 @@ class Catalog:
         else:
             self._lines = self._load_lines()
         self._integrity: dict[str, bool] = _integrity if _integrity is not None else {}
+        self._columns: dict[PartitionRef, tuple[str, ...]] = {}
         self.read_log: list[tuple[str, str]] = []  # (snapshot_id, purpose) per physical open
         self.watch = Stopwatch()  # shared with the Engine's planner and store
         self.manifest_version: int = 0
@@ -112,6 +113,7 @@ class Catalog:
         """Reload partitions.jsonl and invalidate cached manifest indices and integrity checks."""
         self._lines = self._load_lines()
         self._integrity.clear()
+        self._columns.clear()
         self.manifest_version += 1
         self._rebuild_index()
 
@@ -124,6 +126,14 @@ class Catalog:
 
     def path(self, ref: PartitionRef) -> Path:
         return self.root / ref.path
+
+    def columns(self, ref: PartitionRef) -> tuple[str, ...]:
+        """Physical order before projection, shared by all groups of the frozen partition."""
+        if ref not in self._columns:
+            with self.watch.section("read"):
+                self._columns[ref] = tuple(pq.read_schema(self.path(ref)).names)
+                self.read_log.append((ref.snapshot_id, "schema"))
+        return self._columns[ref]
 
     def complete(self, ref: PartitionRef) -> bool:
         """Footer readable and row count equals the manifest; one check per partition."""

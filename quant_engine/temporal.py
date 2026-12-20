@@ -8,13 +8,14 @@ import functools
 import json
 import re
 from bisect import bisect_left
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import polars as pl
 
-from .records import Reason, Refusal
+from .records import Reason, Refusal, RegionSpec
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%.f%#z"
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -103,7 +104,7 @@ def parse_offset(text: str) -> timezone:
 class Calendar:
     """Ordered market sessions plus the decision timezone and cutoff."""
 
-    def __init__(self, sessions: list[date], tz: timezone, cutoff_local: time):
+    def __init__(self, sessions: list[date], tz: tzinfo, cutoff_local: time):
         if sorted(set(sessions)) != list(sessions):
             raise Refusal(Reason.INVALID_INPUT, {"calendar": "sessions not strictly increasing"})
         self.sessions = tuple(sessions)
@@ -114,8 +115,18 @@ class Calendar:
     @classmethod
     def from_json(cls, path: Path) -> Calendar:
         raw = json.loads(Path(path).read_text())
-        return cls([date.fromisoformat(s) for s in raw["sessions"]],
-                   parse_offset(raw["timezone"]), time.fromisoformat(raw["cutoff_local"]))
+        zone = raw["timezone"]
+        tz = parse_offset(zone) if zone.startswith(("+", "-")) else ZoneInfo(zone)
+        return cls([date.fromisoformat(s) for s in raw["sessions"]], tz, time.fromisoformat(raw["cutoff_local"]))
+
+    def for_region(self, spec: RegionSpec | None) -> Calendar:
+        """Keep the declared sessions and use the market's decision clock."""
+        if spec is None:
+            return self
+        zone, cutoff = ZoneInfo(spec.timezone), time.fromisoformat(spec.cutoff_time)
+        if self.tz == zone and self.cutoff_local == cutoff:
+            return self
+        return Calendar(list(self.sessions), zone, cutoff)
 
     def index(self, d: date) -> int:
         if d not in self._index:

@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from ..records import RESERVED_OUTPUT_COLUMNS, AlphaSpec, Operator, Reason, Refusal
+from ..utils.config import region_name
 from .family import FamilyRegistry
 from .series import SAMPLE_POLICIES
 
 LEVELS = ("L1", "L2", "L3")
-META_KEYS = {"name", "version", "level", "outputs", "reads", "anchor", "sample_policy", "params", "description"}
+META_KEYS = {"name", "version", "level", "outputs", "reads", "anchor", "sample_policy", "params", "description", "region"}
 
 
 class AlphaMetaError(ValueError):
@@ -46,9 +47,11 @@ class AlphaMeta:
     params: dict = field(default_factory=dict)
     description: str | None = None
     source: str = ""
+    region: str = "DEFAULT"
 
     def __post_init__(self) -> None:
         source = self.source or self.name
+        region_name(self.region, source)
         expected = {"L1": {("family", "read")}, "L2": {("alpha", "read"), ("family", "reference_risk")},
                     "L3": {("alpha", "read")}}
         _need(self.level in expected and self.reads and all((r.kind, r.purpose) in expected[self.level]
@@ -68,13 +71,19 @@ class AlphaMeta:
     def parents(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(r.source for r in self.reads if r.kind == "alpha"))
 
+    def bind_region(self, region: str) -> AlphaMeta:
+        """Instantiate a template without relabelling an already-bound alpha."""
+        if self.region not in ("DEFAULT", region):
+            raise Refusal(Reason.INVALID_INPUT, {"alpha": self.name, "alpha_region": self.region, "region": region})
+        return replace(self, region=region)
+
 
 def _need(cond: bool, src: str, member: str, why: str) -> None:
     if not cond:
         raise AlphaMetaError(f"{src}: member '{member}' {why}")
 
 
-def parse_meta(raw: dict, src: str = "<memory>") -> AlphaMeta:
+def parse_meta(raw: dict, src: str = "<memory>", *, region: str | None = None) -> AlphaMeta:
     _need(isinstance(raw, dict), src, "<root>", "must be a JSON object")
     unknown = sorted(set(raw) - META_KEYS)
     _need(not unknown, src, ",".join(unknown), f"is not an alpha member (allowed: {sorted(META_KEYS)})")
@@ -112,8 +121,9 @@ def parse_meta(raw: dict, src: str = "<memory>") -> AlphaMeta:
     _need(sample in SAMPLE_POLICIES, src, "sample_policy", f"must be one of {SAMPLE_POLICIES}")
     params = raw.get("params", {})
     _need(isinstance(params, dict), src, "params", "must be an object")
-    return AlphaMeta(raw["name"], raw["version"], level, tuple(outputs), tuple(reads), anchor, sample, params,
-                     raw.get("description"), src)
+    meta = AlphaMeta(raw["name"], raw["version"], level, tuple(outputs), tuple(reads), anchor, sample, params,
+                     raw.get("description"), src, raw.get("region", "DEFAULT"))
+    return meta if region is None else meta.bind_region(region)
 
 
 class Alpha:
@@ -121,6 +131,10 @@ class Alpha:
 
     def __init__(self, meta: AlphaMeta):
         self.meta = meta
+
+    @property
+    def region(self) -> str:
+        return self.meta.region
 
     def compute(self, ctx) -> None:
         raise NotImplementedError
@@ -147,20 +161,21 @@ class Alpha:
                 groups.setdefault((r.source, r.lookback, r.purpose), []).extend(r.fields)
                 first.setdefault(r.source, len(first))
             for (fam, lookback, purpose), fields in sorted(groups.items(), key=lambda kv: (first[kv[0][0]], kv[0][1])):
+                registry.require_region(fam, self.region)
                 spec = registry.spec(fam, tuple(dict.fromkeys(fields)), lookback_sessions=lookback - 1)
                 sources.append(replace(spec, purpose=purpose))
         offset = 1 if self.meta.level == "L1" else 0
         return AlphaSpec(self.meta.name, self.meta.level, offset, tuple(sources), self.meta.parents,
-                         self.meta.outputs, self.operator(), tuple(params))
+                         self.meta.outputs, self.operator(), tuple(params), region=self.region)
 
 
-def load_alpha(json_path: Path | str) -> Alpha:
+def load_alpha(json_path: Path | str, *, region: str | None = None) -> Alpha:
     """`<name>.json` + `<name>.py` holding exactly one subclass of Alpha."""
     json_path = Path(json_path)
     code = json_path.with_suffix(".py")
     if not code.is_file():
         raise AlphaMetaError(f"{json_path}: no sibling {code.name}")
-    meta = parse_meta(json.loads(json_path.read_text()), str(json_path))
+    meta = parse_meta(json.loads(json_path.read_text()), str(json_path), region=region)
     module_name = f"qe_alpha_{json_path.stem}"
     spec = importlib.util.spec_from_file_location(module_name, code)
     module = importlib.util.module_from_spec(spec)
@@ -172,5 +187,5 @@ def load_alpha(json_path: Path | str) -> Alpha:
     return classes[0](meta)
 
 
-def load_alphas(folder: Path | str) -> list[Alpha]:
-    return [load_alpha(p) for p in sorted(Path(folder).glob("*.json"))]
+def load_alphas(folder: Path | str, *, region: str | None = None) -> list[Alpha]:
+    return [load_alpha(p, region=region) for p in sorted(Path(folder).glob("*.json"))]

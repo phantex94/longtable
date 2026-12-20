@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from ...access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl
-from ...records import AlphaSpec, DayPlan, Operator, Reason, Refusal
+from ...records import AlphaSpec, DayPlan, Operator, Reason, Refusal, RegionSpec
+from ...utils.config import resolve_region
 from .basis import Basis, LegacyPolicy, Policy, prepare_basis
-from .basis_store import BASIS, EXPOSURE, WEIGHT, BasisAsset, load_basis, risk_inputs
+from .basis_store import (BASIS, EXPOSURE, WEIGHT, BasisAsset, check_exposure, check_risk_families,
+                          load_basis, model_identity, risk_inputs, risk_model, risk_reads)
 from .kernel import FactorCache, KernelResult, decomposition_inputs, finish_decomposition, residualize
 
 ALPHA = "barra/raw_alpha"
@@ -34,25 +36,38 @@ class DayReport:
     columns: list
     quarantined: bool
     arrays: dict = field(default_factory=dict, repr=False)   # x, w, y, residual, basis (bench / tests)
+    region: str = "DEFAULT"
+    model_id: str = "DEFAULT"
+    factor_count: int = 0
 
 
 BASIS_CACHE_DAYS = 8   # in-process bases kept (one per use_day / version); older ones are dropped
 
 
-def basis_identity(plan: DayPlan, axis_n: int, policy: Policy) -> str:
-    """Readable identity: input snapshot label, use_day, exposure and weight versions, axis size, policy."""
-    snaps = {n.spec.dataset: ",".join(r.snapshot_id for r in n.chosen) for n in plan.needs}
-    return (f"snapshot={plan.snapshot}|use_day={plan.requested_di.isoformat()}|exposure={snaps.get(EXPOSURE)}"
-            f"|weight={snaps.get(WEIGHT)}|axis_n={axis_n}|{policy.label}")
+def basis_identity(plan: DayPlan, axis_n: int, policy: Policy, *, region_spec: RegionSpec | None = None) -> str:
+    """Bind the inline factor cache to the market, inputs, sample and policy."""
+    exposure, weight = (",".join(r.snapshot_id for r in n.chosen) for n in plan.needs[:2])
+    name = (f"snapshot={plan.snapshot}|use_day={plan.requested_di.isoformat()}|exposure={exposure}"
+            f"|weight={weight}|axis_n={axis_n}|{policy.label}")
+    p = len(plan.needs[0].spec.columns)
+    return name if isinstance(policy, LegacyPolicy) else f"{name}|{model_identity(region_spec, p)}"
 
 
 class BarraRunner:
     """Holds the factor cache, basis cache and day reports of one process."""
 
     def __init__(self, *, path: str = "B3", policy: Policy | None = None, cache: FactorCache | None = None,
-                 keep_arrays: bool = False):
+                 keep_arrays: bool = False, region: str = "DEFAULT", region_spec: RegionSpec | None = None):
         self.path = path
-        self.policy = policy or Policy()
+        self.region_spec = resolve_region(region, region_spec)
+        self.region = self.region_spec.region if self.region_spec else "DEFAULT"
+        model = self.region_spec.barra if self.region_spec else None
+        if model and isinstance(policy, LegacyPolicy):
+            raise Refusal(Reason.INVALID_INPUT, {"region": self.region, "policy": "legacy replay requires DEFAULT"})
+        self.model_id = model.model_id if model else "DEFAULT"
+        self.factor_count = model.factor_count if model else None
+        self.basis_family = model.basis_family if model else BASIS
+        self.policy = policy or (Policy(decomp_mode=model.decomp_mode, bundle_mask=model.bundle_mask) if model else Policy())
         self.cache = cache if cache is not None else FactorCache()
         self.keep_arrays = keep_arrays
         self.bases: dict[str, tuple[Basis, tuple]] = {}
@@ -62,12 +77,14 @@ class BarraRunner:
         self.basis_loads = 0
         self.assets: dict[tuple, BasisAsset] = {}
 
-    def alpha(self, *, p: int, m: int, name: str = "barra_residual", alpha_dataset: str = ALPHA,
+    def alpha(self, *, p: int | None = None, m: int, name: str = "barra_residual", alpha_dataset: str = ALPHA,
               alpha_columns: tuple[str, ...] | None = None) -> BarraAlpha:
-        return BarraAlpha(barra_meta(name, p, m, alpha_dataset, alpha_columns), self)
+        return BarraAlpha(barra_meta(name, p, m, alpha_dataset, alpha_columns, region_spec=self.region_spec), self)
 
     def basis(self, identity: str, ids, x, w) -> Basis:
         """Prepared basis of this identity; a cached one is reused only if its inputs are equal in content."""
+        if self.region_spec and (x.ndim != 2 or x.shape[1] != self.factor_count):
+            raise Refusal(Reason.INVALID_INPUT, {**self.region_spec.trace, "exposure_shape": x.shape})
         if identity in self.bases:
             basis, inputs = self.bases[identity]
             if all(np.array_equal(a, b) for a, b in zip(inputs, (ids, x, w))):
@@ -85,7 +102,7 @@ class BarraRunner:
         catalog = ctx.access.catalog
         key = (catalog, catalog.manifest_version, ref)
         if key not in self.assets:
-            asset = load_basis(catalog, ref, ctx.cutoff)
+            asset = load_basis(catalog, ref, ctx.cutoff, region_spec=self.region_spec)
             identity = asset.basis.identity
             for cached in self.assets.values():
                 if cached.basis.identity == identity:
@@ -100,16 +117,17 @@ class BarraRunner:
 
     def raw_basis(self, ctx, ids, x, w) -> Basis:
         """Use a matching precomputation only as a cache of the L1 plan's actual risk inputs."""
-        exposure, weight = (n.chosen[0] for n in ctx.plan.needs if n.spec.dataset in (EXPOSURE, WEIGHT))
+        exposure, weight = (n.chosen[0] for n in ctx.plan.needs[:2])
         catalog = ctx.access.catalog
-        if BASIS in ctx.access.registry and catalog.entries(BASIS, exposure.file_day):
-            ref, _ = catalog.resolve(BASIS, exposure.file_day, ctx.cutoff)
+        if self.basis_family in ctx.access.registry and catalog.entries(self.basis_family, exposure.file_day):
+            ref, _ = catalog.resolve(self.basis_family, exposure.file_day, ctx.cutoff)
             if ref is not None:
                 asset = self.asset(ctx, ref)
                 if (asset.exposure_snapshot == exposure.snapshot_id and asset.weight_snapshot == weight.snapshot_id
                         and asset.rcond == self.policy.rcond and asset.matches(ids, x, w)):
                     return asset.basis
-        return self.basis(basis_identity(ctx.plan, ids.size, self.policy), ids, x, w)
+        identity = basis_identity(ctx.plan, ids.size, self.policy, region_spec=self.region_spec)
+        return self.basis(identity, ids, x, w)
 
     def kernel(self, ctx, alpha, axis, *, x=None, w=None, risk=None) -> np.ndarray:
         """Return residuals on the context axis with NaNs outside the legal risk sample."""
@@ -136,7 +154,8 @@ class BarraRunner:
             result = reference_path(x, w, y[axis], self.policy)
         else:
             result = residualize(basis, y[axis], path=self.path, policy=self.policy, cache=self.cache)
-        identity = basis.identity if basis else basis_identity(plan, int(axis.sum()), self.policy)
+        identity = basis.identity if basis else basis_identity(plan, int(axis.sum()), self.policy,
+                                                               region_spec=self.region_spec)
         basis_route, basis_rank, ortho_defect = ((basis.route, basis.rank, basis.ortho_defect)
                                                   if basis else ("NONE", 0, 0.0))
         stage = {"basis_ms": basis_ms, **result.stage_ms}
@@ -145,7 +164,9 @@ class BarraRunner:
         quarantined = [c for c in result.columns if c.route == "QUARANTINE"]
         report = DayReport(plan.requested_di.isoformat(), self.path, identity, basis_route, basis_rank,
                            int(axis.sum()), int(in_alpha.sum()), int((in_alpha & ~axis).sum()), ortho_defect,
-                           result.counts, stage, [c.__dict__ for c in result.columns], bool(quarantined))
+                           result.counts, stage, [c.__dict__ for c in result.columns], bool(quarantined),
+                           region=self.region, model_id=self.model_id,
+                           factor_count=basis.weighted_x.shape[1] if basis else x.shape[1])
         if self.keep_arrays:
             report.arrays = {"x": x, "w": w, "y": y[axis], "residual": result.residual, "policy": self.policy,
                              "basis": basis, "axis_ids": ids[axis]}
@@ -158,22 +179,26 @@ class BarraRunner:
         return full
 
 
-def barra_meta(name: str, p: int, m: int, alpha_dataset: str = ALPHA,
-               alpha_columns: tuple[str, ...] | None = None) -> AlphaMeta:
-    """Alpha metadata of the Barra output group (built from the profile shape, same schema as alpha JSON).
-
-    alpha_dataset / alpha_columns name another raw-alpha family (the S4 alpha book: one group per dataset)."""
-    factors = tuple(f"x_{k:02d}" for k in range(p))
+def barra_meta(name: str, p: int | None = None, m: int = 1, alpha_dataset: str = ALPHA,
+               alpha_columns: tuple[str, ...] | None = None, *, region: str = "DEFAULT",
+               region_spec: RegionSpec | None = None) -> AlphaMeta:
+    """Declare one regional or synthetic L1 group over the ordered exposure columns."""
+    spec = resolve_region(region, region_spec)
+    model = risk_model(spec, p)
     alphas = alpha_columns or tuple(f"alpha_{j:03d}" for j in range(m))
     return AlphaMeta(name, OPERATOR_VERSION, "L1", alphas,
-                     (ReadDecl(EXPOSURE, factors), ReadDecl(WEIGHT, ("w",)), ReadDecl(alpha_dataset, alphas)),
+                     (*risk_reads(model), ReadDecl(alpha_dataset, alphas)), region=spec.region if spec else "DEFAULT",
                      description="LT-TC01 residual of each raw alpha column on the weighted exposure basis")
 
 
 class BarraAlpha(Alpha):
     """Read a declared L1 or L2 matrix and its risk inputs on a shared context axis."""
 
-    def __init__(self, meta: AlphaMeta, runner: BarraRunner):
+    def __init__(self, meta: AlphaMeta, runner: BarraRunner, *, region: str = "DEFAULT"):
+        if region != "DEFAULT":
+            meta = meta.bind_region(region)
+        if meta.region != runner.region:
+            raise Refusal(Reason.INVALID_INPUT, {"alpha_region": meta.region, "barra_region": runner.region})
         super().__init__(meta)
         self.runner = runner
 
@@ -183,9 +208,27 @@ class BarraAlpha(Alpha):
     def spec(self, registry, params=()) -> AlphaSpec:
         if isinstance(self.runner.policy, LegacyPolicy):
             return super().spec(registry, (*params, ("path", self.runner.path)))
-        return super().spec(registry, (*params, ("path", self.runner.path), ("policy", self.runner.policy.label)))
+        spec = super().spec(registry, (*params, ("path", self.runner.path), ("policy", self.runner.policy.label)))
+        market = self.runner.region_spec
+        if not market:
+            if spec.level == "L1":
+                return replace(spec, barra=risk_model(None, len(spec.sources[0].columns)))
+            return spec
+        model = market.barra
+        reads = self.meta.reads
+        if spec.level == "L1":
+            check_risk_families(registry, market)
+            if len(reads) != 3 or reads[:2] != risk_reads(model):
+                raise Refusal(Reason.INVALID_INPUT, {**market.trace, "barra": "invalid exposure or weight reads"})
+        elif (spec.level != "L2" or len(reads) != 2 or reads[0].kind != "alpha"
+              or reads[1] != ReadDecl(model.basis_family, ("sqrt_w",), purpose="reference_risk")
+              or registry[model.basis_family].di_shift_back_days != 1):
+            raise Refusal(Reason.INVALID_INPUT, {**market.trace, "barra": "invalid basis read"})
+        return replace(spec, barra=model)
 
     def compute(self, ctx) -> None:
+        if self.runner.region_spec and self.meta.level == "L1":
+            check_exposure(ctx.access.catalog, ctx.plan.needs[0].chosen[0], self.runner.region_spec)
         inputs = [ctx.read(r.source, fields=r.fields) for r in self.meta.reads]
         padding = self.runner.policy.decomp_mode == "padding"
         if self.meta.level == "L2":
@@ -236,7 +279,7 @@ def reference_path(x, w, y, policy: Policy) -> KernelResult:
     return KernelResult(out, cols, counts, {"solve_ms": (time.perf_counter() - t0) * 1e3})
 
 
-def barra_spec(registry: FamilyRegistry, runner: BarraRunner, *, p: int, m: int,
+def barra_spec(registry: FamilyRegistry, runner: BarraRunner, *, p: int | None = None, m: int,
                name: str = "barra_residual", alpha_dataset: str = ALPHA,
                alpha_columns: tuple[str, ...] | None = None) -> AlphaSpec:
     """L1 output group: one residual column per raw alpha, all committed or fallen back together."""
@@ -248,9 +291,13 @@ def barra_neutralize_spec(registry: FamilyRegistry, runner: BarraRunner, parent_
     """Neutralize an entire same-DI L1 matrix against the committed basis from two sessions earlier."""
     if isinstance(runner.policy, LegacyPolicy):
         raise ValueError("legacy replay is limited to L1")
-    if parent_spec.level != "L1" or not parent_spec.outputs or registry[BASIS].di_shift_back_days != 1:
+    if parent_spec.region != runner.region:
+        raise Refusal(Reason.INVALID_INPUT, {"parent_region": parent_spec.region, "barra_region": runner.region})
+    family = runner.basis_family
+    if parent_spec.level != "L1" or not parent_spec.outputs or registry[family].di_shift_back_days != 1:
         raise Refusal(Reason.INVALID_INPUT, {"barra": "requires L1 columns and a one-session basis shift"})
     reads = (ReadDecl(parent_spec.name, parent_spec.outputs, kind="alpha"),
-             ReadDecl(BASIS, ("sqrt_w",), purpose="reference_risk"))
-    meta = AlphaMeta(name or f"{parent_spec.name}_neutral", OPERATOR_VERSION, "L2", parent_spec.outputs, reads)
+             ReadDecl(family, ("sqrt_w",), purpose="reference_risk"))
+    meta = AlphaMeta(name or f"{parent_spec.name}_neutral", OPERATOR_VERSION, "L2", parent_spec.outputs, reads,
+                     region=runner.region)
     return BarraAlpha(meta, runner).spec(registry)

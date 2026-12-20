@@ -15,14 +15,16 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import polars as pl
 
+from .access.family import FamilyRegistry
 from .alignment import gather, gather_map, sorted_unique_ids
 from .catalog import Catalog
 from .planner import Dag, Planner
 from .records import (RESERVED_OUTPUT_COLUMNS, SPARSE_EVENT, AlignedBlock, AlphaSpec, DayPlan, Operator,
-                      OperatorResult, Reason, Receipt, Refusal, Status)
+                      OperatorResult, Reason, Receipt, Refusal, RegionSpec, Status)
 from .storage import OutputStore, StagedOutput, read_partition
 from .temporal import Calendar
 from .utils import fallback_logging
+from .utils.config import resolve_region
 from .utils.validation import check_finite
 
 GATE_DEPTH_UNSET = "max_fallback_depth_unset"
@@ -88,7 +90,8 @@ def load_aligned_day(plan: DayPlan, alpha: AlphaSpec, catalog: Catalog,
                         {"late_rows_dropped": dropped})
 
 
-def _alpha_binding(alpha: AlphaSpec, dag: Dag, bindings: dict, max_depth: int | None) -> dict:
+def _alpha_binding(alpha: AlphaSpec, dag: Dag, bindings: dict, max_depth: int | None,
+                   region_spec: RegionSpec | None = None) -> dict:
     """Capture configuration and transitive operator versions, excluding runtime handles."""
     meta = alpha.operator.context
     params = dict(alpha.params)
@@ -103,6 +106,11 @@ def _alpha_binding(alpha: AlphaSpec, dag: Dag, bindings: dict, max_depth: int | 
     spec = {"level": alpha.level, "offset": alpha.alpha_offset, "outputs": alpha.outputs,
             "sources": sources, "parents": alpha.parents,
             "anchor": alpha.anchor, "params": params, "max_fallback_depth": max_depth}
+    if region_spec:
+        spec.update(region_spec.trace, timezone=region_spec.timezone, calendar=region_spec.calendar,
+                    cutoff_time=region_spec.cutoff_time, symbol_master=region_spec.symbol_master)
+        if alpha.barra:
+            spec["barra"] = asdict(alpha.barra)
     if meta is not None:
         spec["context"] = {"reads": [asdict(r) for r in meta.reads], "anchor": meta.anchor,
                            "sample_policy": meta.sample_policy, "params": meta.params}
@@ -174,9 +182,11 @@ def output_frame(use_day: date, ids: np.ndarray, values: np.ndarray, outputs: tu
 
 
 def draft_receipt(plan: DayPlan, alpha: AlphaSpec, *, status: Status, source_plan: DayPlan | None,
-                  release_gate: list[str], diagnostics: dict | None = None) -> Receipt:
+                  release_gate: list[str], diagnostics: dict | None = None,
+                  region_spec: RegionSpec | None = None) -> Receipt:
     """Provenance of one output group/day; sources are those of the day actually computed."""
     src = source_plan or plan
+    model = region_spec.barra if region_spec else alpha.barra
     return Receipt(
         output_group=alpha.name, use_day=plan.requested_di.isoformat(), requested_di=plan.requested_di.isoformat(),
         resolved_di=plan.resolved_di.isoformat() if plan.resolved_di and status in (Status.FRESH, Status.FALLBACK) else None,
@@ -188,7 +198,8 @@ def draft_receipt(plan: DayPlan, alpha: AlphaSpec, *, status: Status, source_pla
         cutoff=plan.cutoff.isoformat(), parents=[f"{p.alpha}:{p.requested_di.isoformat()}:{p.status.value}" for p in plan.parents],
         operator_version=f"{alpha.operator.name}@{alpha.operator.version}", model_ref=None, path=None,
         row_count=0, commit_seq=0, snapshot=plan.snapshot, release_gate=list(release_gate),
-        diagnostics=diagnostics or {})
+        diagnostics=diagnostics or {}, region=alpha.region, model_id=model.model_id if model else None,
+        factor_count=model.factor_count if model else None)
 
 
 def partition_blocks(days: Sequence[date], block_days: int | None = None) -> list[tuple[date, ...]]:
@@ -237,7 +248,31 @@ class Engine:
     """
 
     def __init__(self, catalog: Catalog, calendar: Calendar, dag: Dag, store: OutputStore, *,
-                 max_fallback_depth: int | None = None, access=None):
+                 max_fallback_depth: int | None = None, access=None, region: str = "DEFAULT",
+                 region_spec: RegionSpec | None = None):
+        self.region_spec = resolve_region(region, region_spec)
+        self.region = self.region_spec.region if self.region_spec else "DEFAULT"
+        if self.region_spec and not isinstance(catalog.registry, FamilyRegistry):
+            raise Refusal(Reason.INVALID_INPUT, {"region": self.region, "registry": "requires a FamilyRegistry"})
+        if access is not None and (self.region_spec or access.region_spec):
+            if (access.region_spec != self.region_spec or access.catalog is not catalog
+                    or access.calendar.sessions != calendar.sessions):
+                raise Refusal(Reason.INVALID_INPUT, {"region": self.region, "access": "market or catalog mismatch"})
+        for alpha in dag.alphas.values():
+            if alpha.region != self.region:
+                raise Refusal(Reason.INVALID_INPUT, {"engine_region": self.region, "alpha": alpha.name,
+                                                     "alpha_region": alpha.region})
+            if alpha.barra:
+                matches = alpha.barra == self.region_spec.barra if self.region_spec else alpha.barra.model_id == "DEFAULT"
+                if not matches:
+                    raise Refusal(Reason.INVALID_INPUT, {"region": self.region, "barra": "model binding mismatch"})
+            for source in alpha.sources:
+                if isinstance(catalog.registry, FamilyRegistry):
+                    catalog.registry.require_region(source.dataset, self.region)
+                if access is not None and access.registry is not catalog.registry:
+                    access.registry.require_region(source.dataset, self.region)
+        store.require_region(self.region)
+        calendar = calendar.for_region(self.region_spec)
         self.catalog, self.calendar, self.dag, self.store = catalog, calendar, dag, store
         self.access = access  # quant_engine.access.DataAccess; built on first ctx operator if None
         self.watch = catalog.watch       # one exclusive-time ledger for catalog, planner, store and data access
@@ -257,7 +292,7 @@ class Engine:
         self._manifest_planner = Planner(catalog, calendar, dag, watch=self.watch)
         self._bindings: dict[str, dict] = {}
         for name in dag.order:
-            self._bindings[name] = _alpha_binding(dag[name], dag, self._bindings, max_fallback_depth)
+            self._bindings[name] = _alpha_binding(dag[name], dag, self._bindings, max_fallback_depth, self.region_spec)
 
     def _output_binding(self, origin: DayPlan) -> dict:
         binding = self._bindings[origin.alpha]
@@ -271,6 +306,8 @@ class Engine:
         if cache_key in self._checked_receipts:
             return
         alpha = self.dag[name]
+        if self.region_spec:
+            self.region_spec.check_receipt(receipt)
         version = f"{alpha.operator.name}@{alpha.operator.version}"
         if receipt.operator_version != version:
             raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "committed": receipt.operator_version,
@@ -390,7 +427,7 @@ class Engine:
         """Shared read path of this engine (one run / shard / worker): rings live and die with it."""
         if self.access is None:
             from .access.context import DataAccess
-            self.access = DataAccess(self.catalog, self.calendar)
+            self.access = DataAccess(self.catalog, self.calendar, region_spec=self.region_spec)
         return self.access
 
     def prepare_day(self, di: date) -> None:
@@ -457,17 +494,17 @@ class Engine:
                 self._block_frames[(name, di)] = frame
             diag = {"binding": self._output_binding(plan), **self._compute_diag.pop((name, di), {})}
             draft = draft_receipt(plan, alpha, status=Status.FRESH, source_plan=plan, release_gate=self.release_gate,
-                                  diagnostics=diag)
+                                  diagnostics=diag, region_spec=self.region_spec)
             draft = replace(draft, model_ref=self._model_refs.get((name, di)))
             return draft, frame, None
         if plan.status == Status.QUARANTINED:
             diag = {**self._evidence.get((name, di), {}), "binding": self._bindings[name]}
             draft = draft_receipt(plan, alpha, status=Status.QUARANTINED, source_plan=plan,
-                                  release_gate=self.release_gate, diagnostics=diag)
+                                  release_gate=self.release_gate, diagnostics=diag, region_spec=self.region_spec)
             return draft, None, None
         diag = {**self._predecessor_note(name, di), "binding": self._bindings[name]}
         draft = draft_receipt(plan, alpha, status=Status.UNAVAILABLE, source_plan=None, release_gate=self.release_gate,
-                              diagnostics=diag)
+                              diagnostics=diag, region_spec=self.region_spec)
         return draft, None, None
 
     def stage_group(self, name: str, di: date, *, fast: bool = True,
@@ -494,7 +531,7 @@ class Engine:
             raise Refusal(Reason.FALLBACK_TARGET_NOT_FRESH, {"plan": plan.alpha, "target": str(plan.resolved_di)})
         frame = frame.with_columns(pl.lit(plan.requested_di.isoformat()).alias("use_day"))
         draft = draft_receipt(plan, alpha, status=Status.FALLBACK, source_plan=target, release_gate=self.release_gate,
-                              diagnostics={"binding": self._output_binding(target)})
+                              diagnostics={"binding": self._output_binding(target)}, region_spec=self.region_spec)
         draft = replace(draft, model_ref=self.model_ref(alpha.name, plan.resolved_di))
         return draft, frame, fallback_logging.trigger(plan)
 

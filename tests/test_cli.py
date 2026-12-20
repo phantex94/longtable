@@ -32,6 +32,12 @@ def shipped_configs() -> list[Path]:
 
 @pytest.mark.parametrize("path", shipped_configs(), ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_every_shipped_config_validates(path, capsys):
+    if path.parent.name == "regions":
+        from quant_engine.utils.config import load_regions
+        assert load_regions(path.parent)[path.stem].region == path.stem
+        assert cli.main(["guide", "regions", "--dry-run"]) == 0
+        assert json.loads(capsys.readouterr().out) == {"command": "guide", "action": "regions", "valid": True}
+        return
     case = yaml.safe_load(path.read_text()).get("case", f"{path.parent.name}_grid")
     assert cli.main([*COMMAND_OF[case], "-c", str(path), "--dry-run"]) == 0
     result = json.loads(capsys.readouterr().out)

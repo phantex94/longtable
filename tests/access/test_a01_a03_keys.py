@@ -138,7 +138,9 @@ def test_a01_di_column_is_not_rewritten(tmp_path):
     assert err.value.evidence["unknown_instruments"] == 1
 
 
-NON_SEED_FAMILIES = {"analyst/eps", "barra/basis"}
+NON_SEED_FAMILIES = {"analyst/eps", "barra/basis"} | {
+    f"barra/{region}/{kind}" for region in ("JP", "TW", "CN") for kind in ("exposure", "weight", "basis")
+}
 
 
 @pytest.mark.acceptance("A01", variant="registry_validation")

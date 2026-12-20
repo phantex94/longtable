@@ -11,16 +11,16 @@ from pathlib import Path
 
 import numpy as np
 
-from ..access import Alpha, load_alpha, parse_meta
+from ..access import Alpha, FamilyRegistry, load_alpha, parse_family, parse_meta
 from ..access.interactive import fixture_access
-from ..api import Dag, Engine, OutputStore, Refusal, Status
-from ..records import FULL_SNAPSHOT
+from ..api import Dag, Engine, OutputStore, Refusal, Status, region_store_root
+from ..records import FULL_SNAPSHOT, RegionSpec
 from ..runtime import partition_blocks
 from ..utils.comparison import compare_stores
-from ..utils.config import ConfigError, existing, path_of, read_yaml, take, typed
+from ..utils.config import ConfigError, existing, path_of, read_yaml, region_name, resolve_region, take, typed
 from ..utils.execution import release_engine, run_groups
 from .access import workload
-from .access.workload_fixture import FixtureSpec, build_workload_fixture, fixture_ready
+from .access.workload_fixture import FixtureSpec, build_workload_fixture, family_specs, fixture_ready
 
 
 @dataclass(frozen=True)
@@ -35,24 +35,25 @@ class CheckConfig:
     snapshot: str | None
     generate: FixtureSpec | None
     upstream: tuple[Alpha, ...]
+    region_spec: RegionSpec | None = None
 
 
-def _load_alpha(target, src):
+def _load_alpha(target, src, region):
     if isinstance(target, str):
-        return load_alpha(existing(target, "alpha", src))
+        return load_alpha(existing(target, "alpha", src), region=region)
     take(target, ("module", "class", "meta"), "alpha.", src)
     module = import_module(typed(target["module"], str, "alpha.module", src))
     cls = getattr(module, typed(target["class"], str, "alpha.class", src))
     if not issubclass(cls, Alpha):
         raise ConfigError(f"{src}: alpha.class must derive from Alpha")
-    return cls(parse_meta(target["meta"], src))
+    return cls(parse_meta(target["meta"], src, region=region))
 
 
 def load_config(path) -> CheckConfig:
     raw, _ = read_yaml(path)
     src = str(path)
     take(raw, ("case", "alpha", "fixture", "start", "end", "work_dir"), "", src,
-         optional=("raw_budget_mb", "snapshot", "store", "upstream"))
+         optional=("raw_budget_mb", "snapshot", "store", "upstream", "region"))
     typed(raw["case"], str, "case", src, choices=("alpha_check",))
     work = path_of(raw["work_dir"], "work_dir", src)
     store = path_of(raw["store"], "store", src) if "store" in raw else work / "stores"
@@ -66,13 +67,17 @@ def load_config(path) -> CheckConfig:
         raise ConfigError(f"{src}: start and end must be ISO dates") from exc
     if start > end:
         raise ConfigError(f"{src}: start must be on or before end")
+    region = region_name(raw["region"], src) if "region" in raw else None
     try:
-        alpha = _load_alpha(raw["alpha"], src)
-        upstream = tuple(_load_alpha(a, src) for a in typed(raw.get("upstream", []), list, "upstream", src))
-    except (ImportError, AttributeError, TypeError, ValueError) as exc:
+        alpha = _load_alpha(raw["alpha"], src, region)
+        upstream = tuple(_load_alpha(a, src, region) for a in typed(raw.get("upstream", []), list, "upstream", src))
+        spec = resolve_region(alpha.region)
+    except (ImportError, AttributeError, TypeError, ValueError, Refusal) as exc:
         raise ConfigError(f"{src}: alpha: {exc}") from exc
     names = {a.meta.name for a in upstream}
     for a in (*upstream, alpha):
+        if a.region != alpha.region:
+            raise ConfigError(f"{src}: upstream {a.meta.name} region {a.region} conflicts with {alpha.region}")
         missing = set(a.meta.parents) - names
         if missing:
             raise ConfigError(f"{src}: upstream missing {sorted(missing)}")
@@ -84,9 +89,19 @@ def load_config(path) -> CheckConfig:
         fixture = work / "fixture"
     else:
         fixture = path_of(fx, "fixture", src)
-        if not (fixture / "calendar.json").is_file():
-            raise ConfigError(f"{src}: fixture needs calendar.json")
-    return CheckConfig(alpha, fixture, work, store, start, end, budget, snapshot, generate, upstream)
+        calendar = spec.calendar if spec else "calendar.json"
+        if not (fixture / calendar).is_file():
+            raise ConfigError(f"{src}: fixture needs {calendar}")
+    try:
+        if generate:
+            families = family_specs(generate.instrument_mapping)
+            registry = FamilyRegistry({name: parse_family(name, data) for name, data in families.items()})
+        else:
+            registry = FamilyRegistry.load(fixture / "families")
+        Dag(tuple(a.spec(registry) for a in (*upstream, alpha)))
+    except (Refusal, ValueError) as exc:
+        raise ConfigError(f"{src}: alpha: {exc}") from exc
+    return CheckConfig(alpha, fixture, work, store, start, end, budget, snapshot, generate, upstream, spec)
 
 
 class _Trace:
@@ -137,7 +152,7 @@ class _CheckedAlpha(Alpha):
 def _run(cfg, alpha, root, days, mode):
     access = fixture_access(cfg, raw_budget_mb=cfg.raw_budget_mb)
     dag = Dag(tuple(a.spec(access.registry) for a in (*cfg.upstream, alpha)))
-    engine = Engine(access.catalog, access.calendar, dag, OutputStore(root), access=access)
+    engine = Engine(access.catalog, access.calendar, dag, OutputStore(root), access=access, region_spec=cfg.region_spec)
     stages = {}
     try:
         for block in partition_blocks(days):
@@ -194,7 +209,8 @@ def _diagnostics(store, checked, days, snapshot, warnings):
             x = frame[c].to_numpy()
             finite = np.isfinite(x)
             valid = x[finite]
-            counts.update(axis=row["axis_size"], rows=len(x), valid=len(valid),
+            active = int(np.count_nonzero(valid))
+            counts.update(axis=row["axis_size"], rows=len(x), valid=len(valid), active=active, zero=len(valid) - active,
                           inf_sanitized=rec.diagnostics.get("inf_sanitized", {}).get(c, 0))
             if valid.size:
                 counts["outliers"] += int((np.abs(valid - valid.mean()) > 5 * valid.std()).sum())
@@ -215,6 +231,10 @@ def _diagnostics(store, checked, days, snapshot, warnings):
         rows = n["rows"]
         columns[c] = {
             "coverage_pct": 100 * rows / n["axis"] if n["axis"] else None,
+            "rows": rows, "active": n["active"], "zero": n["zero"], "finite": n["valid"],
+            "active_pct": 100 * n["active"] / rows if rows else None,
+            "zero_pct": 100 * n["zero"] / rows if rows else None,
+            "finite_pct": 100 * n["valid"] / rows if rows else None,
             **{k + "_pct": 100 * n[k] / rows if rows and not n["unmarked"] else None
                for k in ("observed", "filled", "absent")},
             "nan_pct": 100 * (rows - n["valid"]) / rows if rows else None,
@@ -259,7 +279,9 @@ def run_check(cfg: CheckConfig) -> dict:
         raise ConfigError("start and end contain no trading sessions")
     snapshot = access.catalog.snapshot
     root = cfg.store / datetime.now().strftime("check-%Y%m%d-%H%M%S-%f")
-    full, incremental, independent = (root / m for m in ("full", "incremental", "independent"))
+    stores = {m: region_store_root(root / m / "store", cfg.alpha.region) if cfg.region_spec else root / m
+              for m in ("full", "incremental", "independent")}
+    full, incremental, independent = stores.values()
     checked = _CheckedAlpha(cfg.alpha)
     meta = checked.meta
     stages = {}
@@ -291,7 +313,9 @@ def run_check(cfg: CheckConfig) -> dict:
     counts = Counter(row["status"].value for row in ledger)
     ok = (checked.readonly and counts[Status.FRESH] == len(days)
           and all(c["parity_ok"] for c in comparisons.values()))
+    binding = cfg.region_spec.trace if cfg.region_spec else {"region": "DEFAULT", "model_id": None, "factor_count": None}
     report = {
+        **binding, "stores": {mode: str(path) for mode, path in stores.items()},
         "alpha": meta.name, "version": meta.version, "snapshot": snapshot, "store": str(root),
         "reads": [asdict(r) for r in meta.reads], "pit": ledger, "statuses": counts,
         "equivalence": comparisons, "columns": columns, "stages_ms": stages,
@@ -301,37 +325,40 @@ def run_check(cfg: CheckConfig) -> dict:
     cfg.work_dir.mkdir(parents=True, exist_ok=True)
     artifact = cfg.work_dir / "alpha_check.json"
     artifact.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-    _print_summary(report)
-    return {"ok": ok, "artifact": str(artifact)}
+    coverage = ("rows", "active", "zero", "finite", "active_pct", "zero_pct", "finite_pct")
+    return {"ok": ok, "artifact": str(artifact), **binding, "summary": list(_summary_lines(report)),
+            "columns": {name: {k: data[k] for k in coverage} for name, data in columns.items()}}
 
 
 def _number(value, digits=2):
     return "—" if value is None else f"{value:.{digits}f}"
 
 
-def _print_summary(report):
+def _summary_lines(report):
     pit = report["pit"]
     status = "  ".join(f"{k}={v}" for k, v in report["statuses"].items())
-    print(f"Alpha check  {report['alpha']} v{report['version']}  {pit[0]['day']} .. {pit[-1]['day']}  {status}")
+    yield f"Alpha check  {report['alpha']} v{report['version']}  {pit[0]['day']} .. {pit[-1]['day']}  {status}"
+    yield f"Binding  region={report['region']}  model_id={report['model_id']}  factor_count={report['factor_count']}"
     late = sum(r.get("late_rows_dropped", 0) for r in pit)
     versions = {v for row in pit for v in row["manifest_versions"]}
-    print(f"PIT  {report['snapshot']}  cutoff {pit[0]['cutoff']} .. {pit[-1]['cutoff']}  "
-          f"{len(versions)} manifest versions  {late} late rows dropped")
+    yield (f"PIT  {report['snapshot']}  cutoff {pit[0]['cutoff']} .. {pit[-1]['cutoff']}  "
+           f"{len(versions)} manifest versions  {late} late rows dropped")
     for r in report["reads"]:
-        print(f"  {r['source']}  W={r['lookback']}  {', '.join(r['fields'])}")
+        yield f"  {r['source']}  W={r['lookback']}  {', '.join(r['fields'])}"
     for label, check in report["equivalence"].items():
-        print(f"{label.replace('_', ' ')}  max_abs_diff={check['max_abs_diff']:.3g}  "
-              f"min Spearman Rank IC={_number(check['min_rank_ic'], 6)}  "
-              f"semantic={check['semantic_exact']}  parity={check['parity_ok']}  bitwise={check['bitwise_equal']}")
-    print("Field            cover% observed% filled% absent%    NaN% inf_sanitized  |z|>5%    lag-1")
+        yield (f"{label.replace('_', ' ')}  max_abs_diff={check['max_abs_diff']:.3g}  "
+               f"min Spearman Rank IC={_number(check['min_rank_ic'], 6)}  "
+               f"semantic={check['semantic_exact']}  parity={check['parity_ok']}  bitwise={check['bitwise_equal']}")
+    yield "Field            cover% active%   zero% finite% observed% filled% absent%    NaN% inf_sanitized  |z|>5%    lag-1"
     for c, v in report["columns"].items():
-        print(f"{c:<16} {_number(v['coverage_pct']):>6} {_number(v['observed_pct']):>9} "
-              f"{_number(v['filled_pct']):>7} {_number(v['absent_pct']):>7} {_number(v['nan_pct']):>7} "
-              f"{v['inf_sanitized']:>13} {_number(v['outlier_pct']):>7} {_number(v['lag1_autocorr']):>8}")
+        yield (f"{c:<16} {_number(v['coverage_pct']):>6} {_number(v['active_pct']):>7} "
+               f"{_number(v['zero_pct']):>7} {_number(v['finite_pct']):>7} {_number(v['observed_pct']):>9} "
+               f"{_number(v['filled_pct']):>7} {_number(v['absent_pct']):>7} {_number(v['nan_pct']):>7} "
+               f"{v['inf_sanitized']:>13} {_number(v['outlier_pct']):>7} {_number(v['lag1_autocorr']):>8}")
     stages = report["stages_ms"].values()
     names = ("read", "layout_map", "gather", "align", "kernel", "write_commit")
-    print("Daily mean ms  " + "  ".join(f"{k.replace('_', '/')}={np.mean([s[k + '_ms'] for s in stages]):.2f}"
-                                       for k in names))
-    print(f"Shared views {report['shared_views']}  read-only={report['readonly']}")
+    means = (f"{k.replace('_', '/')}={np.mean([s[k + '_ms'] for s in stages]):.2f}" for k in names)
+    yield "Daily mean ms  " + "  ".join(means)
+    yield f"Shared views {report['shared_views']}  read-only={report['readonly']}"
     for warning in report["warnings"]:
-        print("WARN", warning)
+        yield f"WARN {warning}"

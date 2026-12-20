@@ -19,6 +19,9 @@ from .temporal import Calendar
 
 def validate_sources(alpha: AlphaSpec) -> None:
     """Check family permissions for engine runs and standalone interactive contexts."""
+    meta_region = getattr(alpha.operator.context, "region", alpha.region)
+    if meta_region != alpha.region:
+        raise Refusal(Reason.INVALID_INPUT, {"alpha": alpha.name, "region": alpha.region, "meta_region": meta_region})
     for source in alpha.sources:
         if alpha.level == "L1" and source.purpose == "read":
             continue
@@ -50,6 +53,9 @@ class Dag:
             for p in a.parents:
                 if p not in self.alphas or rank[self.alphas[p].level] != rank[a.level] - 1:
                     raise Refusal(Reason.INVALID_INPUT, {"alpha": a.name, "bad_parent": p})
+                if self.alphas[p].region != a.region:
+                    raise Refusal(Reason.INVALID_INPUT, {"alpha": a.name, "region": a.region, "parent": p,
+                                                         "parent_region": self.alphas[p].region})
         self.order = tuple(sorted(self.alphas, key=lambda n: (rank[self.alphas[n].level], n)))
 
     def __getitem__(self, name: str) -> AlphaSpec:

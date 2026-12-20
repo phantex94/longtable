@@ -62,6 +62,8 @@ def test_precompute_repeat_and_l1_bitwise_reuse(market, tmp_path, monkeypatch):
     kwargs = dict(path="B3", policy=Policy(), shape={"p": 3, "m": 6}, keep_arrays=True)
     inline = run_days(cat.root, tmp_path / "inline", days, **kwargs)
     assert inline.basis_builds == 3
+    assert all((r.region, r.model_id, r.factor_count) == ("DEFAULT", "DEFAULT", 3)
+               for r in inline.receipts.values())
     names = precompute_bases(cat, cal, cal.sessions[0], days[1], p=3)
     before = manifest(cat.root)
     assert len(names) == 3

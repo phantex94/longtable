@@ -1,0 +1,9 @@
+{
+  "region": "JP",
+  "di_index": "date",
+  "ii_index": "instrument_id",
+  "di_shift_back_days": 0,
+  "grain": "full_snapshot",
+  "instrument_mapping": "identity",
+  "expected_update": "each_session"
+}

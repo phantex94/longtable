@@ -37,6 +37,11 @@ alphas declare `{"alpha": "<upstream>", "fields": [...]}` reads and read upstrea
 `ctx.read("<upstream>.<field>")` at the same use_day. A read wider than declared (family, field or
 lookback) is refused, so the planner always sees every input.
 
+An alpha may declare `"region": "JP"`. Omitting the field leaves a `DEFAULT` template.
+Call `load_alpha(path, region="JP")` or give the same class a copy made with
+`meta.bind_region("JP")`. An explicitly bound template cannot change markets.
+Parents and children must share a region. See [regional binding](../README.md#regional-binding).
+
 L2 can additionally declare `{"family": "barra/basis", "fields": ["sqrt_w"], "purpose": "reference_risk"}`.
 The family follows its own PIT clock. A shift of one selects the session two trading days before DI.
 The parent stays at DI. Both inputs must be ready for a fresh group. Training-only families are excluded.
@@ -45,6 +50,7 @@ The parent stays at DI. Both inputs must be ready for a fresh group. Training-on
 
 | Member | Default | Meaning |
 |---|---|---|
+| `region` | `DEFAULT` | A named family may only be read by alphas in the same region. Shared families retain the default. |
 | `di_index`, `ii_index`, `di_shift_back_days` | required | time column, instrument column, extra sessions back (LT-002) |
 | `grain` | `full_snapshot` | or `sparse_event` (backward as-of) / `sample_day_training_only` |
 | `instrument_mapping` | `symbol_master` | tickers → instrument_id via `<fixture>/symbol_master.json` on the file day; `identity` = column already holds int ids |
