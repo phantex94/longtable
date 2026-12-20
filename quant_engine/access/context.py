@@ -537,7 +537,7 @@ class DataAccess:
 
     # ------------------------------------------------------------------ contexts
     def inputs_of(self, plan: DayPlan, purposes: Mapping[str, str] | None = None) -> list[FamilyInput]:
-        return [FamilyInput(self.registry[n.spec.dataset], n, (purposes or {}).get(n.spec.dataset, "read"))
+        return [FamilyInput(self.registry[n.spec.dataset], n, (purposes or {}).get(n.spec.dataset, n.spec.purpose))
                 for n in plan.needs]
 
     def prefetch(self, inputs: list[FamilyInput], cutoff: datetime, *, tolerant: bool = False) -> dict[str, Layout]:
@@ -630,7 +630,7 @@ class DataAccess:
 
     def context(self, plan: DayPlan, alpha=None, parents: Mapping[str, pl.DataFrame] | None = None, *,
                 purposes: Mapping[str, str] | None = None, meta=None) -> AlphaContext:
-        """Context of one FRESH plan: L1 reads its planned partitions, L2/L3 the same-use_day parent frames."""
+        """Context of one FRESH plan, including planned partitions and same-use_day parent frames."""
         self._check_manifest()
         t0 = time.perf_counter()
         meta = meta if meta is not None else (alpha.operator.context if alpha is not None else None)

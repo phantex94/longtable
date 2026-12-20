@@ -12,9 +12,20 @@ from typing import Callable
 
 from .catalog import Catalog
 from .profiling import Stopwatch
-from .records import (RESERVED_OUTPUT_COLUMNS, SPARSE_EVENT, AlphaSpec, DayPlan, Reason, Refusal, SourceNeed,
-                      SourceSpec, Status, TrainingNeed)
+from .records import (RESERVED_OUTPUT_COLUMNS, SPARSE_EVENT, TRAINING_ONLY, AlphaSpec, DayPlan, Reason, Refusal,
+                      SourceNeed, SourceSpec, Status, TrainingNeed)
 from .temporal import Calendar
+
+
+def validate_sources(alpha: AlphaSpec) -> None:
+    """Check family permissions for engine runs and standalone interactive contexts."""
+    for source in alpha.sources:
+        if alpha.level == "L1" and source.purpose == "read":
+            continue
+        if (alpha.level != "L2" or source.purpose != "reference_risk" or source.grain == TRAINING_ONLY
+                or source.dataset in alpha.parents):
+            raise Refusal(Reason.INVALID_INPUT, {"alpha": alpha.name, "invalid_source": source.dataset,
+                                                 "purpose": source.purpose})
 
 
 class Dag:
@@ -33,8 +44,9 @@ class Dag:
                 raise Refusal(Reason.INVALID_INPUT, {"alpha": a.name, "duplicate_outputs": list(a.outputs)})
             if a.level == "L1" and (a.parents or a.alpha_offset != 1 or not a.sources):
                 raise Refusal(Reason.INVALID_INPUT, {"alpha": a.name, "rule": "L1 reads raw sources with alpha_offset=1"})
-            if a.level != "L1" and (a.sources or a.alpha_offset != 0 or not a.parents):
+            if a.level != "L1" and (a.alpha_offset != 0 or not a.parents):
                 raise Refusal(Reason.INVALID_INPUT, {"alpha": a.name, "rule": "L2/L3 read same-use_day parents, no offset"})
+            validate_sources(a)
             for p in a.parents:
                 if p not in self.alphas or rank[self.alphas[p].level] != rank[a.level] - 1:
                     raise Refusal(Reason.INVALID_INPUT, {"alpha": a.name, "bad_parent": p})
@@ -146,13 +158,17 @@ class Planner:
 
     def _resolve_one(self, name: str, di: date) -> DayPlan:
         alpha = self.dag[name]
-        cutoff = self.calendar.cutoff(di)
         parents = tuple(self.resolve(p, di) for p in alpha.parents)
+        return self.plan_inputs(alpha, di, parents)
+
+    def plan_inputs(self, alpha: AlphaSpec, di: date, parents: tuple[DayPlan, ...]) -> DayPlan:
+        """Resolve the direct family reads alongside already resolved parent outputs."""
+        cutoff = self.calendar.cutoff(di)
         reason = None
         needs: tuple[SourceNeed, ...] = ()
-        if alpha.level == "L1":
+        if alpha.sources:
             try:
-                data_day = self.calendar.prev_td(di, alpha.alpha_offset)
+                data_day = self.calendar.prev_td(di, 1)
             except Refusal:
                 return self._plan(alpha, di, None, Status.UNAVAILABLE, None, cutoff, (), parents, 0,
                                   Reason.OUTSIDE_CALENDAR)
@@ -160,8 +176,8 @@ class Planner:
             reason = next((n.reason for n in needs if not n.ready), None)
         else:
             data_day = parents[0].data_day
-            if any(p.status != Status.FRESH for p in parents):
-                reason = Reason.PARENT_DEGRADED
+        if any(p.status != Status.FRESH for p in parents):
+            reason = Reason.PARENT_DEGRADED
         if reason is None:
             return self._plan(alpha, di, di, Status.FRESH, data_day, cutoff, needs, parents, 0, None)
         return self._plan(alpha, di, None, Status.FALLBACK, data_day, cutoff, needs, parents, 0, reason)

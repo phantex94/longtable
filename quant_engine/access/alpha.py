@@ -8,7 +8,7 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +26,7 @@ class AlphaMetaError(ValueError):
 
 @dataclass(frozen=True)
 class ReadDecl:
-    """One declared read: a Data Family (L1) or an upstream alpha (L2/L3), fields and window rows."""
+    """A family (L1 or L2 reference risk) or same-day upstream alpha (L2/L3)."""
     source: str
     fields: tuple[str, ...]
     lookback: int = 1
@@ -49,6 +49,16 @@ class AlphaMeta:
 
     def __post_init__(self) -> None:
         source = self.source or self.name
+        expected = {"L1": {("family", "read")}, "L2": {("alpha", "read"), ("family", "reference_risk")},
+                    "L3": {("alpha", "read")}}
+        _need(self.level in expected and self.reads and all((r.kind, r.purpose) in expected[self.level]
+                                                           for r in self.reads), source, "reads",
+              "L1 reads families, L2/L3 read upstream alphas, only L2 may add reference_risk families")
+        _need(self.level == "L1" or self.parents, source, "reads", "L2/L3 require upstream alphas")
+        _need(all(r.lookback == 1 for r in self.reads if r.kind == "alpha"), source, "reads",
+              "upstream alphas are read at the same use_day")
+        _need(not set(self.parents).intersection(r.source for r in self.reads if r.kind == "family"),
+              source, "reads", "parent and family names must be distinct")
         reserved = sorted(set(self.outputs) & RESERVED_OUTPUT_COLUMNS)
         _need(not reserved, source, "outputs", f"cannot use reserved key column(s) {reserved}")
         _need(not any(o.endswith(("__filled", "__absent")) for o in self.outputs), source, "outputs",
@@ -80,7 +90,7 @@ def parse_meta(raw: dict, src: str = "<memory>") -> AlphaMeta:
         where = f"reads[{k}]"
         _need(isinstance(r, dict) and (("family" in r) != ("alpha" in r)), src, where,
               "needs exactly one of 'family' or 'alpha'")
-        extra = sorted(set(r) - {"family", "alpha", "fields", "lookback"})
+        extra = sorted(set(r) - {"family", "alpha", "fields", "lookback", "purpose"})
         _need(not extra, src, f"{where}.{','.join(extra)}", "is not a read member")
         fields = r.get("fields")
         _need(isinstance(fields, list) and all(isinstance(f, str) for f in fields), src, f"{where}.fields",
@@ -88,13 +98,10 @@ def parse_meta(raw: dict, src: str = "<memory>") -> AlphaMeta:
         lookback = r.get("lookback", 1)
         _need(isinstance(lookback, int) and lookback >= 1, src, f"{where}.lookback", "must be an integer >= 1")
         kind = "family" if "family" in r else "alpha"
-        _need(kind == "family" or lookback == 1, src, f"{where}.lookback", "upstream alphas are read at the same use_day")
-        reads.append(ReadDecl(r[kind], tuple(fields), lookback, kind))
-    _need(bool(reads), src, "reads", "must declare at least one read")
+        purpose = r.get("purpose", "read")
+        _need(purpose in ("read", "reference_risk"), src, f"{where}.purpose", "must be read or reference_risk")
+        reads.append(ReadDecl(r[kind], tuple(fields), lookback, kind, purpose))
     level = raw["level"]
-    kinds = {r.kind for r in reads}
-    _need(kinds == ({"family"} if level == "L1" else {"alpha"}), src, "reads",
-          "L1 reads Data Families only, L2/L3 read upstream alphas only (LT-002)")
     anchor = raw.get("anchor")
     _need(anchor is None or (isinstance(anchor, dict) and len(anchor) == 1 and
                              set(anchor) <= {"family", "symbol_master", "ids"}), src, "anchor",
@@ -130,17 +137,18 @@ class Alpha:
     def spec(self, registry: FamilyRegistry | None = None, params: tuple[tuple[str, Any], ...] = ()) -> AlphaSpec:
         """Core AlphaSpec: one SourceSpec per (family, lookback) in declared order, longest window last."""
         sources = []
-        if self.meta.level == "L1":
+        families = [r for r in self.meta.reads if r.kind == "family"]
+        if families:
             if registry is None:
-                raise Refusal(Reason.INVALID_INPUT, {"alpha": self.meta.name, "spec": "L1 needs the family registry"})
-            groups: dict[tuple[str, int], list[str]] = {}
-            for r in self.meta.reads:
-                groups.setdefault((r.source, r.lookback), []).extend(r.fields)
+                raise Refusal(Reason.INVALID_INPUT, {"alpha": self.meta.name, "spec": "missing family registry"})
+            groups: dict[tuple[str, int, str], list[str]] = {}
             first = {}
-            for r in self.meta.reads:
+            for r in families:
+                groups.setdefault((r.source, r.lookback, r.purpose), []).extend(r.fields)
                 first.setdefault(r.source, len(first))
-            for (fam, lookback), fields in sorted(groups.items(), key=lambda kv: (first[kv[0][0]], kv[0][1])):
-                sources.append(registry.spec(fam, tuple(dict.fromkeys(fields)), lookback_sessions=lookback - 1))
+            for (fam, lookback, purpose), fields in sorted(groups.items(), key=lambda kv: (first[kv[0][0]], kv[0][1])):
+                spec = registry.spec(fam, tuple(dict.fromkeys(fields)), lookback_sessions=lookback - 1)
+                sources.append(replace(spec, purpose=purpose))
         offset = 1 if self.meta.level == "L1" else 0
         return AlphaSpec(self.meta.name, self.meta.level, offset, tuple(sources), self.meta.parents,
                          self.meta.outputs, self.operator(), tuple(params))

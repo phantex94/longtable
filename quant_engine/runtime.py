@@ -44,13 +44,13 @@ def load_aligned_day(plan: DayPlan, alpha: AlphaSpec, catalog: Catalog,
     raw: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
     columns: dict[str, tuple[str, ...]] = {}
     dropped: dict[str, int] = {}
-    if alpha.level == "L1":
+    if plan.needs:
         for need in plan.needs:
             name, cols = need.spec.dataset, need.spec.columns
             columns[name] = cols
             frames = []
             for ref in need.chosen:
-                frame, late = read_partition(catalog, ref, cols, plan.cutoff)
+                frame, late = read_partition(catalog, ref, cols, plan.cutoff, purpose=need.spec.purpose)
                 dropped[ref.snapshot_id] = late
                 frames.append(frame)
             if need.spec.grain == SPARSE_EVENT:
@@ -61,14 +61,15 @@ def load_aligned_day(plan: DayPlan, alpha: AlphaSpec, catalog: Catalog,
                           if events else pl.DataFrame(schema={"instrument_id": pl.Int64, **{c: pl.Float64 for c in cols}}))
                 frames = [merged]
             raw[name] = [(f["instrument_id"].to_numpy(), _frame_values(f, cols)) for f in frames]
-        anchor = alpha.anchor or next(n.spec.dataset for n in plan.needs if n.spec.grain != SPARSE_EVENT)
-    else:
+    if alpha.parents:
         for parent in alpha.parents:
             frame = parent_frames[parent]
             cols = tuple(c for c in frame.columns if c not in ("use_day", "instrument_id"))
             columns[parent] = cols
             raw[parent] = [(frame["instrument_id"].to_numpy(), _frame_values(frame, cols))]
         anchor = alpha.anchor or alpha.parents[0]
+    else:
+        anchor = alpha.anchor or next(n.spec.dataset for n in plan.needs if n.spec.grain != SPARSE_EVENT)
     anchors = (anchor,) if isinstance(anchor, str) else tuple(anchor)
     ids = sorted_unique_ids(raw[anchors[0]][-1][0], label=anchors[0])
     for extra in anchors[1:]:  # union axis: each source is still refused on duplicates
@@ -95,8 +96,12 @@ def _alpha_binding(alpha: AlphaSpec, dag: Dag, bindings: dict, max_depth: int | 
         params.pop("book")  # The series policy is explicit. The book only reads pins.
     if alpha.operator.name == "barra_residual" and "path" in params and alpha.operator.version.endswith(f"-{params['path']}"):
         params.pop("path")  # Already encoded in the receipt's operator_version.
+    sources = [asdict(src) for src in alpha.sources]
+    for source in sources:
+        if source["purpose"] == "read":
+            del source["purpose"]  # Keep existing receipt bindings stable.
     spec = {"level": alpha.level, "offset": alpha.alpha_offset, "outputs": alpha.outputs,
-            "sources": [asdict(src) for src in alpha.sources], "parents": alpha.parents,
+            "sources": sources, "parents": alpha.parents,
             "anchor": alpha.anchor, "params": params, "max_fallback_depth": max_depth}
     if meta is not None:
         spec["context"] = {"reads": [asdict(r) for r in meta.reads], "anchor": meta.anchor,
@@ -115,9 +120,7 @@ def _alpha_binding(alpha: AlphaSpec, dag: Dag, bindings: dict, max_depth: int | 
 
 def _source_versions(plan: DayPlan) -> list[str]:
     """Raw inputs of the computed origin, even if its parents were only materialized in memory."""
-    if not plan.parents:
-        return plan.source_snapshots()
-    return [v for parent in plan.parents for v in _source_versions(parent)]
+    return [v for parent in plan.parents for v in _source_versions(parent)] + plan.source_snapshots()
 
 
 def run_operator(block: AlignedBlock, operator: Operator, params: Mapping[str, Any],
