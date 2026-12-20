@@ -160,15 +160,15 @@ class RidgeLab(TrainingLifecycle):
 
     def prepare_batch(self, eng: Engine, jobs: Sequence[tuple[date, object]], *,
                       store: OutputStore | None = None) -> list[DayInput]:
-        """Batch-preload label/weight + L1 frames via Polars scan_parquet, compute J_t day-by-day, commit_batch."""
+        """Batch-preload label/weight + L1 frames via Polars scan_parquet, compute J_t day-by-day, commit."""
         store = store or self.ridge_store
         if not jobs:
             return []
         can_batch = type(store).stage is OutputStore.stage
-        if not can_batch:
+        if not can_batch and len(jobs) > 24:
             out_all: list[DayInput] = []
             for start in range(0, len(jobs), 24):
-                out_all.extend(self._prepare_chunk_unbatched(eng, jobs[start:start + 24], store))
+                out_all.extend(self.prepare_batch(eng, jobs[start:start + 24], store=store))
             return out_all
         spec, snapshot = self.cfg.spec_id, eng.catalog.snapshot
         src = self.cfg.inputs
@@ -259,110 +259,20 @@ class RidgeLab(TrainingLifecycle):
                         "fit_cutoff": cutoff.isoformat(), "feature_use_day": feature_day.isoformat(),
                         "label": need.label.snapshot_id, "weight": need.weight.snapshot_id,
                         "binding": binding, "all_visible_ns": min(to_ns(cutoff), latest)}
-                draft = Receipt(output_group=spec, use_day=out.key, requested_di=out.key, resolved_di=out.key,
-                                origin_data_day=None, status=Status.FRESH, fallback_depth=0, fallback_reason=None,
-                                source_file_days={}, source_snapshots=[], cutoff="", parents=[],
-                                operator_version="", model_ref=None, path=None, row_count=0, commit_seq=0,
-                                snapshot=snapshot, release_gate=[], kind=STATS, diagnostics=diag)
-                staged.append(store.stage_fast(draft, _stats_frame(out.contribution, feature_day)))
-                staged_meta.append((idx, out))
+                frame = _stats_frame(out.contribution, feature_day)
+                if can_batch:
+                    draft = store._artifact(STATS, spec, out.key, snapshot, diag)
+                    staged.append(store.stage(draft, frame))
+                    staged_meta.append((idx, out))
+                else:
+                    rec = store.put_artifact(STATS, spec, out.key, frame, snapshot=snapshot, diagnostics=diag)
+                    self._contributions[(str(store.root), rec.key, rec.commit_seq)] = out.contribution
                 results[idx] = out
             if staged:
                 committed = store.commit_batch(staged)
                 for (_, out), rec in zip(staged_meta, committed):
                     if out.contribution is not None:
                         self._contributions[(str(store.root), rec.key, rec.commit_seq)] = out.contribution
-        finally:
-            eng.release_block()
-        return results  # type: ignore[return-value]
-
-    def _prepare_chunk_unbatched(self, eng: Engine, chunk: Sequence[tuple[date, object]],
-                                 store: OutputStore) -> list[DayInput]:
-        """Fallback for test stores subclassing stage(): small-chunk preload + single-pass per-item put_artifact."""
-        spec, snapshot = self.cfg.spec_id, eng.catalog.snapshot
-        src = self.cfg.inputs
-        results: list[DayInput | None] = [None] * len(chunk)
-        misses = []
-        raw_reqs, feat_days, hit_slots = [], [], []
-        store._refresh()
-        eng.store._refresh()
-        resolved_chunk = [(idx, t, cutoff, *self._training_need(eng, t, cutoff)) for idx, (t, cutoff) in enumerate(chunk)]
-        stats_keys, alpha_keys = [], []
-        sreg, areg = store.region, eng.store.region
-        for _, _, _, feature_day, need in resolved_chunk:
-            if need.status == Status.FRESH:
-                stats_keys.append(receipt_key(STATS, spec, need.contribution_key, snapshot, sreg))
-                stats_keys.append(receipt_key(STATS, spec, need.cutoff_key, snapshot, sreg))
-                fd_iso = feature_day.isoformat()
-                alpha_keys.append(receipt_key("alpha", L1_PV, fd_iso, snapshot, areg))
-                alpha_keys.append(receipt_key("alpha", L1_ALT, fd_iso, snapshot, areg))
-        store.preload_keys(stats_keys)
-        eng.store.preload_keys(alpha_keys)
-        for idx, t, cutoff, feature_day, need in resolved_chunk:
-            if need.status != Status.FRESH:
-                state = sample_state(need)
-                results[idx] = DayInput(t, state, need.reason.value)
-                continue
-            hit = store._receipt_loaded(receipt_key(STATS, spec, need.contribution_key, snapshot, sreg))
-            if hit is None or hit.diagnostics.get("all_visible_ns", float("inf")) > to_ns(cutoff):
-                hit = store._receipt_loaded(receipt_key(STATS, spec, need.cutoff_key, snapshot, sreg))
-            l1_recs = []
-            fd_iso = feature_day.isoformat()
-            for name in (L1_PV, L1_ALT):
-                r = eng.store._receipt_loaded(receipt_key("alpha", name, fd_iso, snapshot, areg))
-                if r is None:
-                    l1_recs = None
-                    break
-                eng._check_receipt(name, feature_day, r)
-                l1_recs.append(r)
-            if l1_recs is None:
-                l1_recs = [eng.run(name, feature_day) for name in (L1_PV, L1_ALT)]
-            binding = {"families": self.dependencies,
-                       "features": [[r.key, r.operator_version, r.cutoff, r.source_file_days] for r in l1_recs]}
-            if hit is not None:
-                _check_binding(hit, binding)
-                if (hit.diagnostics["spec_detail"] != self.cfg.spec_detail or
-                        hit.diagnostics["label"] != need.label.snapshot_id or
-                        hit.diagnostics["weight"] != need.weight.snapshot_id):
-                    raise Refusal(Reason.CONTENT_CONFLICT, {"cached_stats": hit.key})
-                eng.cache_hits = getattr(eng, "cache_hits", 0) + 1
-                hit_slots.append((idx, t, hit))
-                continue
-            misses.append((idx, t, cutoff, feature_day, need, binding))
-            raw_reqs.append((self.registry[src.label], need.label, ("y",), "train_label"))
-            raw_reqs.append((self.registry[src.weight], need.weight, ("w",), "train_weight"))
-            feat_days.append(feature_day)
-        if hit_slots:
-            self._preload_contributions(store, [h for _, _, h in hit_slots])
-            for idx, t, hit in hit_slots:
-                results[idx] = DayInput(t, USE, None, hit.use_day, self.contribution(store, hit))
-        if not misses:
-            return results  # type: ignore[return-value]
-        eng.data_access().preload_refs(raw_reqs, tolerant=True)
-        _preload_alpha_frames(eng, (L1_PV, L1_ALT), feat_days)
-        try:
-            for idx, t, cutoff, feature_day, need, binding in misses:
-                out = DayInput(t, USE, None, need.cutoff_key)
-                try:
-                    j, n_used, _ = daily_gram(*self.training_rows(eng, need, feature_day))
-                    known = [eng.data_access().keys(self.registry[r.dataset], r).known for r in (need.label, need.weight)]
-                except Refusal as refusal:
-                    if refusal.reason == Reason.CONTENT_CONFLICT:
-                        raise
-                    results[idx] = DayInput(t, BLOCK, f"{refusal.reason.value}:{sorted(refusal.evidence)}", out.key)
-                    continue
-                latest = max(int(times.max(initial=np.iinfo(np.int64).min)) for times in known)
-                if latest <= to_ns(cutoff):
-                    out.key = need.contribution_key
-                out.contribution = Contribution(out.key, t.isoformat(), spec, n_used, j)
-                diag = {"spec_detail": self.cfg.spec_detail, "n_used": n_used,
-                        "fit_cutoff": cutoff.isoformat(), "feature_use_day": feature_day.isoformat(),
-                        "label": need.label.snapshot_id, "weight": need.weight.snapshot_id,
-                        "binding": binding, "all_visible_ns": min(to_ns(cutoff), latest)}
-                rec = store.put_artifact(STATS, spec, out.key, _stats_frame(out.contribution, feature_day),
-                                         snapshot=snapshot, diagnostics=diag)
-                self._contributions[(str(store.root), rec.key, rec.commit_seq)] = out.contribution
-                results[idx] = out
         finally:
             eng.release_block()
         return results  # type: ignore[return-value]

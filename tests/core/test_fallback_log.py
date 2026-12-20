@@ -18,7 +18,7 @@ def _stage_fallback(store, group="signal", snapshot="snap", value=1.0):
     draft = replace(_draft(group, "2020-01-06", snapshot), status=Status.FALLBACK, fallback_depth=1,
                     fallback_reason=Reason.MISSING_PARTITION.value, resolved_di="2020-01-03",
                     origin_data_day="2020-01-02", source_file_days={"carried": ["2020-01-02"]})
-    return store.stage_fast(draft, _frame(draft.use_day, value))
+    return store.stage(draft, _frame(draft.use_day, value))
 
 
 def _check_fallback_log(store, expected):

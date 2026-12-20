@@ -24,7 +24,7 @@ Imports point from caller to dependency. Alpha levels (`L1 -> L2 -> L3`) are sam
 
 ### Fallback Observability (`quant_engine/utils/fallback_logging.py`, Layer 0)
 - Regional events and warnings carry `region`, `model_id` and `factor_count`. Match `commit_seq` only within one `store/<region>/alpha/` directory.
-- Dependency: `loguru>=0.7,<0.9` in `requirements-dev.txt` (isolated `Logger(core=Core())` sink writing to stderr; never pollutes app sinks or CLI JSON stdout).
+- Logger: stdlib `logging.getLogger("quant_engine.fallback")` (`propagate = False`, dedicated stderr `StreamHandler`; never pollutes app sinks or CLI JSON stdout).
 - Contract: called only after a receipt is durable under the store lock (`OutputStore._commit_batch`). Newly committed alpha `FALLBACK` receipts emit one stderr `WARNING` and append one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`).
 - Reuse & Dask accounting: `operation()` summarizes distinct reused outputs (excluding outputs newly committed in the same call) once as `FALLBACK reuse count=N` without appending; `@fallback_logging.worker` + `gather()` merge worker counts back into the driver even for synchronous Dask.
 - Hook sites: `storage.py`, `runtime.py`, `cli.py`, `chain.py`, `book.py`, `utils/execution.py`, `lifecycle/execution.py`.
@@ -40,7 +40,7 @@ Imports point from caller to dependency. Alpha levels (`L1 -> L2 -> L3`) are sam
 
 ## 3. Mandatory Verification Suite
 
-Run in an isolated venv (`python -m pip install -r requirements-dev.txt`, which installs `loguru>=0.7,<0.9`):
+Run in an isolated venv (`python -m pip install -r requirements-dev.txt`):
 
 ```bash
 # Layer boundaries & model lifecycle contract
@@ -73,7 +73,7 @@ python -m quant_engine access workload -c configs/access/workload_tiny.yaml --dr
 - **Immutability of gates**: never modify seed data, independent reference oracles, or thresholds in `acceptance/test_matrix.csv` to make tests pass.
 - **Preserve reports**: run `acceptance -c configs/acceptance/tiny.yaml` in a disposable checkout, or restore `results/REPORT.md` (`git checkout -- results/REPORT.md`) if verifying in place.
 - **Unified equivalence & release gate**: `O2` is closed — unified equivalence checks semantic/mask exactness + numeric tolerance + cross-sectional Pearson (`>= 0.999999`), while `bitwise_equal` / `bitwise_ok` is diagnostic-only; strict production stays gated on `D1` (`max_fallback_depth`).
-- **Clean commits**: pure Python stack including Loguru (`loguru>=0.7,<0.9`, no Rust/C/Cython); no local absolute paths, hostnames, internal board IDs, or hashes in committed files.
+- **Clean commits**: pure Python stack with stdlib `logging` (no Rust/C/Cython); no local absolute paths, hostnames, internal board IDs, or hashes in committed files.
 
 ## 5. Supplementary Wiki (Developer Path)
 

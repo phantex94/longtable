@@ -200,7 +200,6 @@ class OutputStore:
         self.specs_path = self.root / "specs.json"
         self._specs: dict[str, dict] = {}
         self._specs_sig: tuple[int, int, int] | None = None
-        self._idx_path = self.root / ".receipts.idx"
         self.crash_at = crash_at  # None | "after_stage" | "after_publish"
         self._entries: list[tuple[int, int, str, str]] = []   # (offset, length, kind, key)
         self._latest_idx: dict[str, int] = {}
@@ -234,50 +233,6 @@ class OutputStore:
         self._latest.clear()
         self._parsed_bytes = 0
         self._stat_sig = None
-
-    def _try_load_idx(self, log_handle, log_size: int) -> bool:
-        """Load disposable byte-offset index if verified against receipts.jsonl boundaries."""
-        if not self._idx_path.is_file():
-            return False
-        try:
-            raw = self._idx_path.read_bytes()
-        except OSError:
-            return False
-        cut = raw.rfind(b"\n")
-        if cut < 0:
-            return False
-        entries: list[tuple[int, int, str, str]] = []
-        latest: dict[str, int] = {}
-        try:
-            for line in raw[:cut].decode("utf8").splitlines():
-                if not line:
-                    continue
-                off_s, len_s, kind, key = line.split("\t")
-                idx = len(entries)
-                entries.append((int(off_s), int(len_s), kind, key))
-                latest[key] = idx
-        except (ValueError, UnicodeDecodeError):
-            return False
-        if not entries:
-            return False
-        last_off, last_len, _, _ = entries[-1]
-        if last_off + last_len > log_size:
-            return False
-        # Verify first and last entry directly against receipts.jsonl (no hashes, pure content check).
-        for off, length, kind, key in (entries[0], entries[-1]):
-            log_handle.seek(off)
-            chunk = log_handle.read(length)
-            if len(chunk) != length or not chunk.endswith(b"\n"):
-                return False
-            try:
-                if _extract_key_kind(chunk) != (kind, key):
-                    return False
-            except (ValueError, KeyError):
-                return False
-        self._entries = entries
-        self._latest_idx = latest
-        self._parsed_bytes = last_off + last_len
-        return True
 
     def _materialize(self, idx: int, handle=None) -> Receipt:
         hit = self._parsed.get(idx)
@@ -321,23 +276,20 @@ class OutputStore:
             self._reset_index()
         if st.st_size > self._parsed_bytes:
             with self.log.open("rb") as handle:
-                if self._parsed_bytes == 0 and st.st_size > 0:
-                    self._try_load_idx(handle, st.st_size)
-                if st.st_size > self._parsed_bytes:
-                    base = self._parsed_bytes
-                    handle.seek(base)
-                    tail = handle.read()
-                    complete_len = tail.rfind(b"\n") + 1
-                    pos = 0
-                    for line in tail[:complete_len].splitlines(keepends=True):
-                        if line.strip():
-                            kind, key = _extract_key_kind(line)
-                            idx = len(self._entries)
-                            self._entries.append((base + pos, len(line), kind, key))
-                            self._latest_idx[key] = idx
-                            self._latest.pop(key, None)
-                        pos += len(line)
-                    self._parsed_bytes = base + complete_len
+                base = self._parsed_bytes
+                handle.seek(base)
+                tail = handle.read()
+                complete_len = tail.rfind(b"\n") + 1
+                pos = 0
+                for line in tail[:complete_len].splitlines(keepends=True):
+                    if line.strip():
+                        kind, key = _extract_key_kind(line)
+                        idx = len(self._entries)
+                        self._entries.append((base + pos, len(line), kind, key))
+                        self._latest_idx[key] = idx
+                        self._latest.pop(key, None)
+                    pos += len(line)
+                self._parsed_bytes = base + complete_len
         self._stat_sig = sig
 
     def _receipt_loaded(self, key: str) -> Receipt | None:
@@ -422,7 +374,8 @@ class OutputStore:
                 return pl.read_parquet(path)
             return pl.scan_parquet(path).select(projected_cols(tuple(schema), columns, include_marks)).collect()
 
-    def _stage(self, draft: Receipt, frame: pl.DataFrame | None, *, verify_full: bool) -> StagedOutput:
+    def stage(self, draft: Receipt, frame: pl.DataFrame | None) -> StagedOutput:
+        """Write the frame to staging and verify unique keys plus Parquet footer, schema and row count."""
         self.require_region(draft.region)
         if frame is None:
             return StagedOutput(replace(draft, row_count=0, path=None), None, None)
@@ -432,32 +385,17 @@ class OutputStore:
         with self.watch.section("write"):
             frame.write_parquet(path, compression="snappy", statistics=False)
         with self.watch.section("verify"):
-            if verify_full:
-                back = pl.read_parquet(path)
-                if not frames_identical(back, frame):
-                    raise Refusal(Reason.CORRUPT_PARTITION, {"staging": str(path)})
-            else:
-                try:
-                    with open(path, "rb") as handle:
-                        meta = pq.read_metadata(handle)
-                    ok = meta.num_rows == frame.height and meta.schema.to_arrow_schema().names == frame.columns
-                except Exception:
-                    ok = False
-                if not ok:
-                    raise Refusal(Reason.CORRUPT_PARTITION, {"staging": str(path)})
+            try:
+                with open(path, "rb") as handle:
+                    meta = pq.read_metadata(handle)
+                ok = meta.num_rows == frame.height and meta.schema.to_arrow_schema().names == frame.columns
+            except Exception:
+                ok = False
+            if not ok:
+                raise Refusal(Reason.CORRUPT_PARTITION, {"staging": str(path)})
         if self.crash_at == "after_stage":
             raise InjectedCrash("after_stage")
         return StagedOutput(replace(draft, row_count=frame.height), frame, path)
-
-    def stage(self, draft: Receipt, frame: pl.DataFrame | None) -> StagedOutput:
-        """Write the frame to staging and verify unique keys plus Parquet footer, schema and row count."""
-        return self._stage(draft, frame, verify_full=False)
-
-    def stage_fast(self, draft: Receipt, frame: pl.DataFrame | None) -> StagedOutput:
-        """Stage with Parquet footer/schema/row-count integrity check (respects test subclasses of stage)."""
-        if type(self).stage is not OutputStore.stage:
-            return self.stage(draft, frame)
-        return self._stage(draft, frame, verify_full=False)
 
     def commit(self, staged: StagedOutput, *, fsync_files: bool = False) -> Receipt:
         """Single-writer publish; an equal retry is a no-op, a different one is refused."""
@@ -586,7 +524,6 @@ class OutputStore:
                 fallback_logging.published(self.root, rec, staged_list[slot].fallback_trigger)
 
             pos = base_off
-            idx_chunk: list[str] = []
             for (slot, rec), raw_line in zip(published, encoded_lines):
                 idx = len(self._entries)
                 length = len(raw_line)
@@ -594,53 +531,17 @@ class OutputStore:
                 self._latest_idx[rec.key] = idx
                 self._parsed[idx] = rec
                 self._latest[rec.key] = rec
-                idx_chunk.append(f"{pos}\t{length}\t{rec.kind}\t{rec.key}\n")
                 results[slot] = rec
                 pos += length
 
             self._parsed_bytes = pos
             self._stat_sig = (st.st_ino, st.st_size, st.st_mtime_ns)
-            self._update_idx(base_off, idx_chunk)
 
             for slot, first_pos in dup_of_new:
                 results[slot] = results[first_pos]
 
             self.commit_count += len(results)
             return results  # type: ignore[return-value]
-
-    def _idx_tail_end(self) -> int | None:
-        """Read the last recorded end offset (off + len) from .receipts.idx in O(1) tail bytes."""
-        try:
-            with self._idx_path.open("rb") as handle:
-                size = handle.seek(0, os.SEEK_END)
-                if size == 0:
-                    return 0
-                start = max(0, size - 512)
-                handle.seek(start)
-                buf = handle.read(size - start)
-            if not buf.endswith(b"\n"):
-                return None
-            prev = buf.rfind(b"\n", 0, len(buf) - 1)
-            last_line = buf[prev + 1:-1] if prev >= 0 else buf[:-1]
-            parts = last_line.split(b"\t")
-            return int(parts[0]) + int(parts[1]) if len(parts) == 4 else None
-        except (OSError, ValueError):
-            return None
-
-    def _update_idx(self, base_off: int, new_lines: list[str]) -> None:
-        """Keep the disposable .receipts.idx cache in sync under the writer lock in O(1) bytes."""
-        try:
-            if base_off == 0:
-                self._idx_path.write_text("".join(new_lines), encoding="utf8")
-            elif self._idx_path.is_file() and self._idx_tail_end() == base_off:
-                with self._idx_path.open("a", encoding="utf8") as handle:
-                    handle.write("".join(new_lines))
-            elif len(self._entries) >= 32:
-                tmp = self.root / f".receipts.idx.pid{os.getpid()}"
-                tmp.write_text("".join(f"{o}\t{l}\t{k}\t{key}\n" for o, l, k, key in self._entries), encoding="utf8")
-                os.replace(tmp, self._idx_path)
-        except OSError:
-            pass
 
     def _drop_torn_tail(self) -> None:
         """Under the writer lock: cut a partial last line in O(1) tail bytes so the next append starts clean."""
@@ -689,7 +590,7 @@ class OutputStore:
         staged = []
         for kind, group, day, frame, snapshot, diagnostics in items:
             draft = self._artifact(kind, group, day, snapshot, diagnostics)
-            staged.append(self.stage_fast(draft, frame))
+            staged.append(self.stage(draft, frame))
         return self.commit_batch(staged)
 
     def visible_files(self) -> set[str]:

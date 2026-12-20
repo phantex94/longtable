@@ -26,14 +26,14 @@ def test_example_configs_load_and_match_lab(path):
 
 
 @pytest.mark.parametrize("edit, message", [
-    (lambda r: r.pop("fixture"), "missing key 'fixture'"),
-    (lambda r: r.update(extra=1), "unknown key(s) ['extra']"),
-    (lambda r: r["series"][0].update(mode="weekly"), "'mode' = 'weekly' is invalid"),
+    (lambda r: r.pop("fixture"), "missing field(s) fixture"),
+    (lambda r: r.update(extra=1), "unknown field(s) extra"),
+    (lambda r: r["series"][0].update(mode="weekly"), "'series[0].mode' must be one of"),
     (lambda r: r["series"][0].update({"lambda": 0}), "lambda > 0"),
     (lambda r: r["profile"].update(refit_rule="calendar_quarter_end"), "exactly one of"),
-    (lambda r: r["run"].update(workers="four"), "'workers' must be int"),
-    (lambda r: r.update(case="barra"), "must be 'ridge'"),
-    (lambda r: r["inputs"].update(registry="configs/none.json"), "'registry' (Data Family folder) not found"),
+    (lambda r: r["run"].update(workers="four"), "'run.workers' must be int"),
+    (lambda r: r.update(case="barra"), "'case' must be one of ['ridge']"),
+    (lambda r: r["inputs"].update(registry="configs/none.json"), "'inputs.registry' (Data Family folder) not found"),
 ])
 def test_invalid_configs_have_clear_errors(edit, message):
     raw = yaml.safe_load((ROOT / "configs" / "ridge" / "tiny.yaml").read_text())

@@ -52,9 +52,9 @@ def list_of(value, kind, name, src, **kw) -> tuple:
     return tuple(typed(v, kind, f"{name}[{i}]", src, **kw) for i, v in enumerate(value))
 
 
-def path_of(value, name, src) -> Path:
+def path_of(value, name, src, base: Path = ROOT) -> Path:
     path = Path(typed(value, str, name, src))
-    return path if path.is_absolute() else ROOT / path
+    return path if path.is_absolute() else base / path
 
 
 def existing(value, name, src) -> Path:

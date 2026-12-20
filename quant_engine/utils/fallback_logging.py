@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -10,15 +11,33 @@ from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 
-from loguru._logger import Core, Logger
-
 from ..records import DayPlan, Reason, Receipt, Status
 
-# A fresh core isolates this sink even when the application has uncopyable sinks.
-_log = Logger(core=Core(), exception=None, depth=0, record=False, lazy=False,
-              colors=False, raw=False, capture=True, patchers=[], extra={})
-_log.add(lambda message: sys.stderr.write(message), level="INFO", colorize=False,
-         format="{time:YYYY-MM-DDTHH:mm:ss.SSSZ} | {level} | {message}")
+
+class _StderrHandler(logging.StreamHandler):
+    """Resolve sys.stderr dynamically so capture harnesses (capsys/capfd) see emitted lines."""
+
+    @property
+    def stream(self):
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, _value):
+        pass
+
+
+class _UtcFormatter(logging.Formatter):
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
+        return datetime.fromtimestamp(record.created, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+_log = logging.getLogger("quant_engine.fallback")
+_log.setLevel(logging.INFO)
+_log.propagate = False
+if not _log.handlers:
+    _handler = _StderrHandler()
+    _handler.setFormatter(_UtcFormatter("%(asctime)s | %(levelname)s | %(message)s"))
+    _log.addHandler(_handler)
 
 
 @dataclass
@@ -43,7 +62,7 @@ def operation():
         yield counts
         count = len(counts.reused - counts.new)
         if count:
-            _log.info("FALLBACK reuse count={}", count)
+            _log.info("FALLBACK reuse count=%s", count)
     finally:
         _current.reset(token)
 
@@ -128,9 +147,9 @@ def published(root: Path, receipt: Receipt, trigger: dict | None) -> None:
         "origin_data_day": receipt.origin_data_day, "source_file_days": receipt.source_file_days,
         "source_snapshots": receipt.source_snapshots, "parents": receipt.parents,
     }
-    _log.warning("FALLBACK {}", _warning(event))
+    _log.warning("FALLBACK %s", _warning(event))
     try:
         with (root / "fallback.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(event, ensure_ascii=False) + "\n")
     except (OSError, ValueError, TypeError) as exc:
-        _log.error("fallback.jsonl append failed for {} in {}: {}", receipt.key, root, exc)
+        _log.error("fallback.jsonl append failed for %s in %s: %s", receipt.key, root, exc)

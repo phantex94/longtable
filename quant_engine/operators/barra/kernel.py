@@ -5,14 +5,16 @@ certificate; otherwise SVD of Q_I, then 80-digit SVD within the cap, then QUARAN
 """
 from __future__ import annotations
 
+import logging
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import numpy as np
-from loguru import logger
 
 from .basis import EPS, Basis, LegacyPolicy, Policy, mp_left_basis, rank_verdict
+
+logger = logging.getLogger(__name__)
 
 PATHS = ("B1", "B2", "B3")
 ROUTES = ("DIRECT", "COMPLEMENT", "SVD", "HIGH_PRECISION", "EMPTY", "EXACT_ZERO",
@@ -229,7 +231,7 @@ def finish_decomposition(y: np.ndarray, policy: Policy, residual: np.ndarray, co
                 if ratio <= policy.collinear_tol:
                     col.route = "COLLINEAR_ZERO"
                     out[rows] = 0.0
-                    logger.warning("Barra COLLINEAR_ZERO column={} n_valid={} residual_ratio={}",
+                    logger.warning("Barra COLLINEAR_ZERO column=%s n_valid=%s residual_ratio=%s",
                                    j, col.n_valid, ratio)
             out *= scale[j]
         if policy.decomp_mode == "nonzero" and policy.zero_output == "preserve_zero":

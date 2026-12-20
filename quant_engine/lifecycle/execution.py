@@ -15,7 +15,7 @@ from ..api import Catalog, Engine, OutputStore, Refusal, Reason, Receipt, Status
 from ..records import receipt_key
 from ..runtime import partition_blocks
 from ..utils import fallback_logging
-from ..utils.execution import _retire_access, contiguous_ranges, release_engine, run_groups
+from ..utils.execution import _retire_access, contiguous_ranges, release_engine, run_blocks, run_groups
 from .training import TrainingLifecycle
 
 BACKFILL_TOPOLOGIES = ("contiguous", "shuffled")
@@ -87,49 +87,14 @@ def _preload_alpha_frames(eng: Engine, names: tuple[str, ...], days: Sequence[da
 
 def _exec_l1_blocks(lab: TrainingLifecycle, eng: Engine, blocks: Sequence[Sequence[date]]) -> None:
     """Execute L1 groups one bounded date block at a time with Polars preload and atomic commit_batch."""
-    groups = l1_groups(eng)
-    for blk in blocks:
-        if lab.read_mode != "independent" and len(blk) > 1:
-            eng.prepare_block(blk, groups)
-        staged_items = []
-        try:
-            for d in blk:
-                if lab.read_mode == "shared_day":
-                    eng.prepare_day(d)
-                try:
-                    for g in groups:
-                        if lab.read_mode == "independent":
-                            _retire_access(eng)
-                        _, staged = eng.stage_group(g, d, fast=True, keep_block_frame=True)
-                        if staged is not None:
-                            staged_items.append(staged)
-                finally:
-                    eng.release_day(d)
-            if staged_items:
-                eng.store.commit_batch(staged_items)
-        finally:
-            eng.release_block()
+    run_blocks(eng, l1_groups(eng), blocks, read_mode=lab.read_mode)
 
 
 def _exec_infer_blocks(lab: TrainingLifecycle, eng: Engine, blocks: Sequence[Sequence[date]]) -> None:
     """Execute L2/L3 groups one bounded date block at a time with Polars L1 preload and atomic commit_batch."""
     upper = tuple(n for n in eng.dag.order if eng.dag[n].level != "L1")
-    for blk in blocks:
-        _preload_alpha_frames(eng, lab.groups, blk)
-        staged_items = []
-        try:
-            for d in blk:
-                try:
-                    for name in upper:
-                        _, staged = eng.stage_group(name, d, fast=True, keep_block_frame=True)
-                        if staged is not None:
-                            staged_items.append(staged)
-                finally:
-                    eng.release_day(d)
-            if staged_items:
-                eng.store.commit_batch(staged_items)
-        finally:
-            eng.release_block()
+    run_blocks(eng, upper, blocks, preload=lambda blk: _preload_alpha_frames(eng, lab.groups, blk),
+               prepare_days=False)
 
 
 @fallback_logging.operation()
