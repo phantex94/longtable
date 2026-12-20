@@ -14,20 +14,21 @@ Imports point from higher to lower layers. Alpha flow (`L1 -> L2 -> L3`) is inde
 | 1 · Lifecycle | `lifecycle` (sample selection, refits, candidates, pins, inference order) | Backbone, Lifecycle |
 | 2 · Operators | `operators/barra`, `operators/multivalue` | Backbone + own package (no `lifecycle`, no siblings) |
 | 2 · Models | `models/ridge` (and future models) | Backbone, Lifecycle + own package (no siblings) |
-| 3 · Assembly | `__main__`, `acceptance`, `benchmark`, `book`, `chain`, `cli`, `config`, `eval`, `evidence`, `registry`, `report`, `scale` | All layers |
+| 3 · Assembly | `__main__`, `acceptance`, `ams`, `benchmark`, `book`, `chain`, `cli`, `config`, `eval`, `evidence`, `registry`, `report`, `scale` | All layers |
 
 Guard: `python -m pytest -q tests/test_architecture_layers.py` (new top-level modules must be assigned a layer; `utils/fallback_logging.py` is Layer 0; `access.bench.__main__` and `access.parity.__main__` are Layer 3 entry points).
 
-## CLI Single Entry Point (13 Live Commands, 25 Call Paths)
+## CLI Single Entry Point (14 Live Commands)
 
 Run `python -m quant_engine <command> [<action>] -c <yaml> [--dry-run]` (exit `0` ok, `1` failed/parity, `2` invalid config/refusal).
-`guide` is read-only and needs no `-c`. `guide configs` lists 25 runnable YAMLs, 3 region declarations, and `configs/taxonomy/tags.yaml`. Other commands validate job YAML strictly, print a JSON summary and write `<work_dir>/runs/*.json` (`data/runs/` for `mock` / `access grid`).
+`guide` is read-only and needs no `-c`. `guide configs` lists 26 runnable YAMLs, 3 region declarations, and `configs/taxonomy/tags.yaml`. Other commands validate job YAML strictly, print a JSON summary and write `<work_dir>/runs/*.json` (`data/runs/` for `mock` / `access grid`).
 
 | Command | Actions / Flags | Config / Topic |
 |---|---|---|
 | `guide` | `commands` \| `configs` \| `regions` \| `layers` \| `sizing` | read-only JSON index & SOP sizing (`--ram-gb`, `--days`, `--alphas`, ...) |
-| `alpha` | `check` | `configs/alpha/check_tiny.yaml` (region, PIT, parity, active/zero/finite coverage, cache budget) |
-| `mock` | — | `configs/mock/tiny.yaml` |
+| `alpha` | `check` \| `submit` | `configs/alpha/check_tiny.yaml` (check) \| `--alpha ... --backend ... --owner ...` (AMS submit) |
+| `mock` | `[dataset]` | `configs/mock/tiny.yaml` \| `mock dataset --region JP --out <dir>` (`dataset.json` + DI-2 `barra/basis`) |
+| `prod` | `plan` \| `daily --date D` \| `backfill [--start D --end D]` | `configs/prod/jp_tiny.yaml` (AMS manifest validation, `prod_state.json`, L1 -> L2 -> L3) |
 | `barra` | `residualize` \| `dump` \| `evaluate` | `configs/barra/*.yaml` |
 | `ridge` | `fit` \| `infer` \| `run` | `configs/ridge/*.yaml` |
 | `pipeline` | — | `configs/pipeline/*.yaml` (Barra + Ridge L1 -> L2 -> L3) |

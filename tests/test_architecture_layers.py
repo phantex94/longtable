@@ -12,7 +12,7 @@ BACKBONE = {
     "profiling", "projection", "records", "runtime", "segmented", "storage", "temporal", "utils",
 }
 ASSEMBLY = {
-    "__main__", "acceptance", "benchmark", "book", "chain", "cli", "config",
+    "__main__", "acceptance", "ams", "benchmark", "book", "chain", "cli", "config",
     "eval", "evidence", "registry", "report", "scale",
 }
 

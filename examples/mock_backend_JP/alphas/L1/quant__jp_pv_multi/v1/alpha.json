@@ -1,0 +1,46 @@
+{
+  "name": "jp_pv_multi",
+  "version": "v1",
+  "level": "L1",
+  "region": "JP",
+  "outputs": [
+    {
+      "name": "mom",
+      "dtype": "float64",
+      "semantic": "2-session price momentum",
+      "tags": {
+        "data_source_type": ["price_volume"],
+        "economic_driver": ["behavioral_momentum"],
+        "horizon": ["daily"],
+        "signal_style": ["momentum"]
+      }
+    },
+    {
+      "name": "vol_z",
+      "dtype": "float64",
+      "semantic": "cross-sectional volume z-score",
+      "tags": {
+        "data_source_type": ["price_volume"],
+        "economic_driver": ["liquidity_microstructure"],
+        "horizon": ["daily"],
+        "signal_style": ["cross_sectional"]
+      }
+    },
+    {
+      "name": "rev",
+      "dtype": "float64",
+      "semantic": "1-day return reversal",
+      "tags": {
+        "data_source_type": ["price_volume"],
+        "economic_driver": ["behavioral_momentum"],
+        "horizon": ["daily"],
+        "signal_style": ["reversal"]
+      }
+    }
+  ],
+  "reads": [
+    {"family": "mkt/pv", "fields": ["close", "volume", "ret1d"], "lookback": 2}
+  ],
+  "sample_policy": "observed",
+  "description": "JP L1 multi-column price-volume alpha"
+}

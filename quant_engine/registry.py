@@ -6,6 +6,7 @@ import sys
 from argparse import ArgumentParser, Namespace
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from .config import ROOT, ConfigError, load
@@ -37,7 +38,27 @@ class Command:
 _HINT = "Next: use --dry-run to validate YAML, `guide` for index/sizing, or .agents/skills/longtable-ops/SKILL.md."
 
 
+def _flags(p: ArgumentParser, *specs) -> None:
+    for name, kw in specs:
+        p.add_argument(name, **kw)
+
+
+def _mock_config(args):
+    if args.action != "dataset":
+        if args.config is None:
+            raise ConfigError("mock requires -c <yaml> or 'mock dataset --region <R> --out <dir>'")
+        return _shared_config(args)
+    from .utils.config import load_region
+    spec = load_region(args.region)
+    if args.out is None or args.days < 3 or args.tickers <= spec.barra.factor_count:
+        raise ConfigError("mock dataset needs --out, --days>=3 and --tickers>factor_count")
+    return {"out": args.out, "region": spec.region, "days": args.days, "tickers": args.tickers}, None
+
+
 def _mock(args, cfg):
+    if args.action == "dataset":
+        from .ams import generate_mock_dataset
+        return generate_mock_dataset(**cfg)
     from .scale import generate_mock
     return generate_mock(cfg)
 
@@ -88,14 +109,38 @@ def _ridge(args, cfg):
 
 
 def _alpha_config(args):
+    if args.action == "submit":
+        from .ams import STATUSES
+        from .utils.config import load_region
+        if args.alpha is None or args.backend is None or not args.owner or args.status not in STATUSES:
+            raise ConfigError("alpha submit requires --alpha, --backend, --owner and valid --status")
+        load_region(args.backend / "region.yaml")
+        return {"alpha_json": args.alpha, "backend": args.backend, "owner": args.owner,
+                "status": args.status, "index_path": args.index}, None
+    if args.config is None:
+        raise ConfigError("alpha check requires -c <yaml>")
     from .eval.alpha_check import load_config
     cfg = load_config(args.config)
     return cfg, cfg.work_dir / "runs"
 
 
 def _alpha(args, cfg):
+    from .ams import submit_alpha
     from .eval.alpha_check import run_check
-    return run_check(cfg)
+    return submit_alpha(**cfg) if args.action == "submit" else run_check(cfg)
+
+
+def _prod_config(args):
+    from .ams import load_prod_config
+    cfg = load_prod_config(args.config)
+    if args.action == "daily" and args.date is None:
+        raise ConfigError("prod daily needs --date YYYY-MM-DD")
+    return cfg, cfg.work_dir / "runs"
+
+
+def _prod(args, cfg):
+    from .ams import run_prod
+    return run_prod(cfg, args.action, day=args.date, start=args.start, end=args.end)
 
 
 def _access_config(args):
@@ -184,11 +229,22 @@ COMMANDS = {
                      _guide, _guide_config, ("commands", "configs", "regions", "layers", "sizing"),
                      epilogue=f"Examples: guide commands | guide configs | guide regions | guide layers | guide sizing --ram-gb 32\n{_HINT}",
                      needs_config=False, add_args=_guide_args),
-    "alpha": Command("check alpha PIT, equivalence, output quality and performance",
-                     _alpha, _alpha_config, ("check",),
-                     epilogue=f"Config: configs/alpha/check_tiny.yaml (keys: fixture, start, end, raw_budget_mb, alpha)\n{_HINT}"),
-    "mock": Command("generate mock fixtures (mock/generate.py) listed in a mock config", _mock,
-                    epilogue=f"Config: configs/mock/tiny.yaml (keys: fixtures)\n{_HINT}"),
+    "alpha": Command("check or submit an alpha (check -c <yaml> | submit --alpha ... --backend ... --owner ...)",
+                     _alpha, _alpha_config, ("check", "submit"),
+                     epilogue=f"Config: configs/alpha/check_tiny.yaml (keys: fixture, start, end, raw_budget_mb, alpha)\n{_HINT}",
+                     needs_config=False,
+                     add_args=lambda p: _flags(p, ("-c", {"dest": "config", "type": Path}), ("--alpha", {"type": Path}),
+                                               ("--backend", {"type": Path}), ("--owner", {}), ("--status", {"default": "submitted"}), ("--index", {"type": Path}))),
+    "mock": Command("generate mock fixtures (-c <yaml>) or regional dataset.json (mock dataset --region R --out DIR)",
+                    _mock, _mock_config,
+                    epilogue=f"Config: configs/mock/tiny.yaml (keys: fixtures)\n{_HINT}",
+                    needs_config=False,
+                    add_args=lambda p: _flags(p, ("action", {"nargs": "?", "choices": ("dataset",)}), ("-c", {"dest": "config", "type": Path}),
+                                              ("--region", {"default": "JP"}), ("--out", {"type": Path}), ("--days", {"type": int, "default": 8}), ("--tickers", {"type": int, "default": 80}))),
+    "prod": Command("AMS production runner: plan | daily (--date) | backfill (--start/--end) (configs/prod/*.yaml)",
+                    _prod, _prod_config, ("plan", "daily", "backfill"),
+                    epilogue=f"Config: configs/prod/jp_tiny.yaml (keys: region, backend, manifest, dataset, work_dir)\n{_HINT}",
+                    add_args=lambda p: _flags(p, ("--date", {"type": date.fromisoformat}), ("--start", {"type": date.fromisoformat}), ("--end", {"type": date.fromisoformat}))),
     "barra": Command("Barra case: residualize | dump | evaluate (configs/barra/*.yaml)",
                      _barra, _barra_config, ("residualize", "dump", "evaluate"),
                      epilogue=f"Config: configs/barra/tiny.yaml (keys: out_dir, work_dir, run.variant, run.path)\n{_HINT}"),

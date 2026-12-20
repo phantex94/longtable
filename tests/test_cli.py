@@ -20,7 +20,7 @@ from quant_engine.config import ConfigError, load
 from quant_engine.utils.environment import blas_env
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMAND_OF = {"alpha_check": ["alpha", "check"], "sweep": ["sweep"],
+COMMAND_OF = {"alpha_check": ["alpha", "check"], "sweep": ["sweep"], "prod": ["prod", "plan"],
               "access_grid": ["access", "grid"], "access_workload": ["access", "workload"],
               "pipeline": ["pipeline"], "benchmark": ["benchmark"], "acceptance": ["acceptance"], "mock": ["mock"],
               "barra": ["barra", "evaluate"], "ridge": ["ridge", "run"], "multivalue": ["multivalue", "run"]}
