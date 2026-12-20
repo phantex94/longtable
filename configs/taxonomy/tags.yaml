@@ -1,0 +1,47 @@
+data_source_type:
+  - price_volume
+  - orderbook_flow
+  - fundamental_financial
+  - analyst_estimate
+  - short_interest
+  - alternative_labor
+  - alternative_consumer
+  - alternative_web
+  - macro
+  - corporate_event
+economic_driver:
+  - short_interest
+  - trading_flow
+  - fundamental_financial
+  - earnings_revision
+  - labor_market
+  - consumer_demand
+  - supply_chain
+  - positioning_crowding
+  - liquidity_microstructure
+  - behavioral_momentum
+horizon:
+  - intraday
+  - overnight
+  - daily
+  - weekly
+  - monthly
+  - quarterly
+  - annual
+  - short
+  - medium
+  - long
+signal_style:
+  - momentum
+  - reversal
+  - mean_reversion
+  - value
+  - growth
+  - quality
+  - carry
+  - volatility
+  - event_driven
+  - cross_sectional
+  - time_series
+  - residual
+  - composite

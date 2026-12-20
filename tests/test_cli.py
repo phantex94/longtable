@@ -38,6 +38,10 @@ def test_every_shipped_config_validates(path, capsys):
         assert cli.main(["guide", "regions", "--dry-run"]) == 0
         assert json.loads(capsys.readouterr().out) == {"command": "guide", "action": "regions", "valid": True}
         return
+    if path.parent.name == "taxonomy":
+        from quant_engine.utils.dictionary import load_taxonomy
+        assert {"data_source_type", "economic_driver", "horizon", "signal_style"} <= set(load_taxonomy(path))
+        return
     case = yaml.safe_load(path.read_text()).get("case", f"{path.parent.name}_grid")
     assert cli.main([*COMMAND_OF[case], "-c", str(path), "--dry-run"]) == 0
     result = json.loads(capsys.readouterr().out)
@@ -182,7 +186,7 @@ def test_timing_fallback_audit_and_replay(tiny_pipeline, tmp_path, command):
     missing = next(e for e in events if e["output_group"] == "l1_pv" and e["requested_di"] == "2020-01-06")
     source, = missing["trigger"]["sources"]
     assert source["dataset"] == "ridge/raw/pv" and source["file_days"] == ["2020-01-03"]
-    assert missing["source_file_days"] == {"ridge/raw/pv": ["2020-01-02"]}
+    assert missing["source_file_days"] == {"ridge/raw/pv": {"first": "2020-01-02", "last": "2020-01-02", "count": 1, "rev": "r0"}}
     parent = next(e for e in events if e["fallback_reason"] == "parent_degraded")
     assert [p["output_group"] for p in parent["trigger"]["parents"]] == ["l1_pv"]
     assert parent["model_ref"] == "expanding_lam1:2020-01-07"

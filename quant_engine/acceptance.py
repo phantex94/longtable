@@ -27,8 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CASE = "Temporal"
 SUPPORTED_PROFILES = ("tiny",)
 DEFERRED: dict[str, str] = {}  # variants owned by another task and not yet built
-SCOPE_NOTE = ("Core variants use probe operators on tiny synthetic Parquet; bitwise is measured on the toy "
-              "path only and is not a strict production approval (O2).")
+SCOPE_NOTE = ("Core variants use probe operators on tiny synthetic Parquet; bitwise_equal is diagnostic-only "
+              "(O2 closed; unified numeric + Pearson equivalence governs parity; release remains gated on D1).")
 
 
 def _matrix_rows(case: str = CASE) -> list[dict]:
@@ -59,7 +59,7 @@ def _correctness(outcomes: list[dict], parity: dict, snapshot: str) -> list[dict
                 if not num_ok:
                     row["actual_status"] = "FAIL"
                 row["evidence"] += " ; results/core/parity.json"
-                row["notes"] = "bitwise on toy operator path only, not a strict production approval (O2)"
+                row["notes"] = "diagnostic bitwise_equal recorded (O2 closed; release gated on D1)"
             if o["test_id"] == "T-01":
                 row["evidence"] += " ; results/core/source_plan_sample.json"
             if o["test_id"] == "T-04":
@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         correctness_csv="results/core/correctness.csv", timings_csv=None,
         semantic_exact="PASS" if all_pass else "FAIL",
         numeric_tolerance="PASS" if modes and all(v["numeric_tolerance_pass"] for v in modes.values()) else "NOT_RUN",
-        bitwise_strict="NOT_RUN",
+        bitwise_strict="DIAGNOSTIC_ONLY (O2 closed; release gated on D1)",
         all_failures_and_quarantines=[r for r in rows if r["actual_status"] == "FAIL"],
         stop_reason=None if all_pass else "core T rows failed; see test_log.txt",
         notes=SCOPE_NOTE + f" pytest exit code {done.returncode}.")

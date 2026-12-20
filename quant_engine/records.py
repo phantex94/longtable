@@ -52,6 +52,14 @@ SPARSE_EVENT = "sparse_event"
 TRAINING_ONLY = "sample_day_training_only"
 MULTI_VALUE = "multi_value"   # 0..N records per (day, instrument); planned like a daily window (LTQE-5)
 RESERVED_OUTPUT_COLUMNS = frozenset({"use_day", "instrument_id", "segment_pos"})
+DECOMP_MODES = ("finite", "nonzero", "padding")
+
+
+def receipt_key(kind: str, group: str, use_day: str, snapshot: str,
+                region: str = "DEFAULT", decomp_mode: str | None = None) -> str:
+    """Logical receipt key scoped by kind, region, output group, use_day, snapshot and Barra mode."""
+    base = f"{kind}:{region}:{group}:{use_day}:{snapshot}"
+    return f"{base}:{decomp_mode}" if decomp_mode else base
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,11 @@ class AlphaSpec:
     anchor: str | tuple[str, ...] | None = None  # dataset(s) whose ids (union) form the axis
     region: str = "DEFAULT"
     barra: BarraRegionSpec | None = None
+    decomp_mode: str | None = None
+
+    @property
+    def spec_rev(self) -> str:
+        return f"{self.operator.version}:{self.decomp_mode}" if self.decomp_mode else self.operator.version
 
 
 @dataclass(frozen=True)
@@ -169,6 +182,26 @@ class DayPlan:
     def source_snapshots(self) -> list[str]:
         return [r.snapshot_id for n in self.needs for r in n.chosen]
 
+    def source_windows(self) -> dict[str, dict[str, Any]]:
+        """Compact {first, last, count, rev} summary per raw source (replaces flat per-day arrays)."""
+        out: dict[str, dict[str, Any]] = {}
+        for n in self.needs:
+            if n.spec.dataset in out and len(n.chosen) <= out[n.spec.dataset]["count"]:
+                continue
+            days = [d.isoformat() for d in n.file_days]
+            revs = {r.file_day.isoformat(): r.revision_id for r in n.chosen}
+            uniq = list(dict.fromkeys(revs.values()))
+            if not revs:
+                rev: Any = None
+            elif len(uniq) == 1:
+                rev = uniq[0]
+            else:
+                mode = max(uniq, key=lambda v: sum(1 for x in revs.values() if x == v))
+                rev = {"default": mode, "overrides": {d: r for d, r in revs.items() if r != mode}}
+            out[n.spec.dataset] = {"first": days[0] if days else None, "last": days[-1] if days else None,
+                                   "count": len(n.chosen), "rev": rev}
+        return out
+
 
 @dataclass(frozen=True)
 class AlignedBlock:
@@ -202,7 +235,7 @@ class Receipt:
     status: Status
     fallback_depth: int
     fallback_reason: str | None
-    source_file_days: dict[str, list[str]]
+    source_file_days: dict[str, Any]
     source_snapshots: list[str]
     cutoff: str
     parents: list[str]
@@ -218,10 +251,13 @@ class Receipt:
     region: str = "DEFAULT"
     model_id: str | None = None
     factor_count: int | None = None
+    decomp_mode: str | None = None
+    spec_rev: str | None = None
 
     @property
     def key(self) -> str:
-        return f"{self.kind}:{self.output_group}:{self.use_day}:{self.snapshot}"
+        return receipt_key(self.kind, self.output_group, self.use_day, self.snapshot,
+                           self.region, self.decomp_mode)
 
 
 @dataclass(frozen=True)

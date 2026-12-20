@@ -150,8 +150,8 @@ def test_symbol_master_matches_identity_at_5000_tickers(tmp_path):
 
     a, b = stores["identity"], stores["symbol_master"]
     parity = compare_stores_numeric(a, [group], b, [group], days, root.name, atol=0.0)
-    print(f"max_abs_diff={parity['max_abs_diff']}, min_rank_ic={parity['min_rank_ic']}")
+    print(f"max_abs_diff={parity['max_abs_diff']}, min_pearson_ic={parity['min_pearson_ic']}")
     assert parity["parity_ok"] and parity["fresh_compared"] == spec.days
     assert parity["max_abs_diff"] == 0.0
-    assert parity["min_rank_ic"] >= 1.0 - 1e-12
+    assert parity["min_pearson_ic"] >= 1.0 - 1e-12
     assert compare_stores(a, b)["bitwise_equal"]

@@ -168,7 +168,7 @@ def test_panel_budget_event_exclusion_and_bitwise_outputs(tmp_path):
             assert not acc._panels
     result = compare_stores_numeric(tmp_path / "shared_day", names, tmp_path / "independent", names, days, root.name)
     assert result["parity_ok"] and result["fresh_compared"] == spec.days
-    assert result["max_abs_diff"] == 0 and result["min_rank_ic"] == pytest.approx(1.0, abs=1e-14)
+    assert result["max_abs_diff"] == 0 and result["min_pearson_ic"] == pytest.approx(1.0, abs=1e-14)
     stores = [OutputStore(tmp_path / mode) for mode in ("shared_day", "independent")]
     for day in days:
         frames = [store.read(store.receipt(alpha.meta.name, day.isoformat(), root.name)) for store in stores]

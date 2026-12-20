@@ -32,8 +32,8 @@ RIDGE_EVIDENCE_FILES = (
 )
 SCOPE_NOTE = ("Ridge rows on mock/generate.py ridge fixtures (base, timing, invalid at tiny; base, timing at dev and "
               "realistic; at realistic the oracle checks use the reference_sample of the YAML). "
-              "Infer tolerance 1e-9 is provisional (O1). Bitwise parity is measured on this machine only and is not a "
-              "strict production approval (O2).")
+              "Infer tolerance 1e-9 is provisional (O1). Bitwise parity is diagnostic-only (O2 closed; release "
+              "remains gated on D1).")
 
 
 def _rows(outcomes: list[dict], evidence: Path, snapshot: str) -> list[dict]:
@@ -70,7 +70,7 @@ def _rows(outcomes: list[dict], evidence: Path, snapshot: str) -> list[dict]:
         by[("R11", "core")].update(numeric_pass=str(num_ok).lower(),
                                    bitwise_pass=str(bool(modes) and all(v["bitwise_equal"] for v in modes.values())).lower(),
                                    evidence=by[("R11", "core")]["evidence"] + " ; r11_parity.json",
-                                   notes="bitwise measured on this machine only; not a strict production approval (O2)")
+                                   notes="diagnostic bitwise_equal recorded (O2 closed)")
         if not num_ok:
             by[("R11", "core")]["actual_status"] = "FAIL"
     if "r14_diagnostics" in ev and ("R14", "core") in by:
@@ -274,8 +274,8 @@ def main(profile: str, out: Path | None, *, timings: bool = True, config_path: P
         semantic_exact="PASS" if modes and all(v["semantic_exact"] for v in modes.values()) else "NOT_RUN",
         numeric_tolerance="PASS" if modes and all(v["numeric_tolerance_pass"] for v in modes.values()) else (
             "FAIL" if modes else "NOT_RUN"),
-        bitwise_strict="NOT_APPROVED (measured bitwise_equal="
-                       f"{all(v['bitwise_equal'] for v in modes.values()) if modes else None}; O2)",
+        bitwise_strict="DIAGNOSTIC_ONLY (O2 closed; measured bitwise_equal="
+                       f"{all(v['bitwise_equal'] for v in modes.values()) if modes else None})",
         all_failures_and_quarantines=[r for r in rows if r["actual_status"] != "PASS"],
         stage_wall_s=stage_s,
         reference_checks=("every fit and J_t day" if not cfg.reference_sample else

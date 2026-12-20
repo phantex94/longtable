@@ -14,11 +14,13 @@ from typing import Any
 
 from ..records import RESERVED_OUTPUT_COLUMNS, AlphaSpec, Operator, Reason, Refusal
 from ..utils.config import region_name
+from ..utils.dictionary import OutputField, validate_tags
 from .family import FamilyRegistry
 from .series import SAMPLE_POLICIES
 
 LEVELS = ("L1", "L2", "L3")
 META_KEYS = {"name", "version", "level", "outputs", "reads", "anchor", "sample_policy", "params", "description", "region"}
+OUTPUT_KEYS = {"name", "dtype", "semantic", "tags"}
 
 
 class AlphaMetaError(ValueError):
@@ -48,6 +50,7 @@ class AlphaMeta:
     description: str | None = None
     source: str = ""
     region: str = "DEFAULT"
+    output_fields: tuple[OutputField, ...] = ()
 
     def __post_init__(self) -> None:
         source = self.source or self.name
@@ -66,6 +69,16 @@ class AlphaMeta:
         _need(not reserved, source, "outputs", f"cannot use reserved key column(s) {reserved}")
         _need(not any(o.endswith(("__filled", "__absent")) for o in self.outputs), source, "outputs",
               "names ending in '__filled' / '__absent' are reserved")
+        if not self.output_fields:
+            object.__setattr__(self, "output_fields", tuple(OutputField(o) for o in self.outputs))
+        else:
+            _need(tuple(f.name for f in self.output_fields) == self.outputs, source, "output_fields",
+                  "must match outputs in name and order")
+            for f in self.output_fields:
+                try:
+                    validate_tags(f.tags, f"{source}:{f.name}")
+                except ValueError as exc:
+                    raise AlphaMetaError(str(exc)) from exc
 
     @property
     def parents(self) -> tuple[str, ...]:
@@ -83,6 +96,34 @@ def _need(cond: bool, src: str, member: str, why: str) -> None:
         raise AlphaMetaError(f"{src}: member '{member}' {why}")
 
 
+def _parse_outputs(raw_outputs: Any, src: str) -> tuple[tuple[str, ...], tuple[OutputField, ...]]:
+    _need(isinstance(raw_outputs, list) and raw_outputs, src, "outputs", "must be a non-empty list of outputs")
+    names, fields = [], []
+    for k, item in enumerate(raw_outputs):
+        if isinstance(item, str) and item:
+            names.append(item)
+            fields.append(OutputField(item))
+        elif isinstance(item, dict):
+            extra = sorted(set(item) - OUTPUT_KEYS)
+            _need(not extra, src, f"outputs[{k}].{','.join(extra)}", "is not an output member")
+            name = item.get("name")
+            _need(isinstance(name, str) and name, src, f"outputs[{k}].name", "is required text")
+            dtype = item.get("dtype", "float64")
+            _need(isinstance(dtype, str) and dtype, src, f"outputs[{k}].dtype", "must be text")
+            semantic = item.get("semantic")
+            _need(semantic is None or isinstance(semantic, str), src, f"outputs[{k}].semantic", "must be text or null")
+            try:
+                tags = validate_tags(item.get("tags"), f"{src}:outputs[{k}]")
+            except ValueError as exc:
+                raise AlphaMetaError(str(exc)) from exc
+            names.append(name)
+            fields.append(OutputField(name, dtype, semantic, tags))
+        else:
+            raise AlphaMetaError(f"{src}: member 'outputs[{k}]' must be a column name or {{name, dtype, semantic, tags}}")
+    _need(len(set(names)) == len(names), src, "outputs", "must be unique")
+    return tuple(names), tuple(fields)
+
+
 def parse_meta(raw: dict, src: str = "<memory>", *, region: str | None = None) -> AlphaMeta:
     _need(isinstance(raw, dict), src, "<root>", "must be a JSON object")
     unknown = sorted(set(raw) - META_KEYS)
@@ -90,10 +131,7 @@ def parse_meta(raw: dict, src: str = "<memory>", *, region: str | None = None) -
     for key in ("name", "version"):
         _need(isinstance(raw.get(key), str) and raw[key], src, key, "is required text")
     _need(raw.get("level") in LEVELS, src, "level", f"must be one of {LEVELS}")
-    outputs = raw.get("outputs")
-    _need(isinstance(outputs, list) and outputs and all(isinstance(o, str) for o in outputs), src, "outputs",
-          "must be a non-empty list of column names")
-    _need(len(set(outputs)) == len(outputs), src, "outputs", "must be unique")
+    outputs, output_fields = _parse_outputs(raw.get("outputs"), src)
     reads = []
     for k, r in enumerate(raw.get("reads") or []):
         where = f"reads[{k}]"
@@ -121,8 +159,8 @@ def parse_meta(raw: dict, src: str = "<memory>", *, region: str | None = None) -
     _need(sample in SAMPLE_POLICIES, src, "sample_policy", f"must be one of {SAMPLE_POLICIES}")
     params = raw.get("params", {})
     _need(isinstance(params, dict), src, "params", "must be an object")
-    meta = AlphaMeta(raw["name"], raw["version"], level, tuple(outputs), tuple(reads), anchor, sample, params,
-                     raw.get("description"), src, raw.get("region", "DEFAULT"))
+    meta = AlphaMeta(raw["name"], raw["version"], level, outputs, tuple(reads), anchor, sample, params,
+                     raw.get("description"), src, raw.get("region", "DEFAULT"), output_fields)
     return meta if region is None else meta.bind_region(region)
 
 

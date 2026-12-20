@@ -177,7 +177,7 @@ def test_run_groups_dask_parity_1d_and_multiday(tmp_path, dask_client):
         parity = compare_stores_numeric(s_ref_1d, groups, store_path, groups, [d1], snap, atol=1e-12)
         assert parity["parity_ok"] is True
         assert parity["max_abs_diff"] <= 1e-12
-        assert parity["min_rank_ic"] is not None and parity["min_rank_ic"] >= 0.999999
+        assert parity["min_pearson_ic"] is not None and parity["min_pearson_ic"] >= 0.999999
 
     # 3-day short window: default chunks=None (P=2) keeps shared_day + RollingDailyPanel warm
     s_chunked_3d = tmp_path / "dask_chunked_3d"
@@ -192,7 +192,7 @@ def test_run_groups_dask_parity_1d_and_multiday(tmp_path, dask_client):
     parity_3d = compare_stores_numeric(s_ref_3d, groups, s_chunked_3d, groups, d3, snap, atol=1e-12)
     assert parity_3d["parity_ok"] is True
     assert parity_3d["max_abs_diff"] <= 1e-12
-    assert parity_3d["min_rank_ic"] is not None and parity_3d["min_rank_ic"] >= 0.999999
+    assert parity_3d["min_pearson_ic"] is not None and parity_3d["min_pearson_ic"] >= 0.999999
 
     # Zero-arg factory also supported cleanly
     s_zero_1d = tmp_path / "dask_zero_1d"

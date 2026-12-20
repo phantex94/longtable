@@ -37,9 +37,6 @@ STAGE_TEXT = {
     "output_read": "reads of committed outputs (parents, carries)",
 }
 UNMET_GATES = (
-    "Strict bitwise production approval: NOT GIVEN (O2). Bitwise equality is measured on this Mac backend "
-    "(1 BLAS thread) for full / incremental / restart / Dask runs; cross-machine or multi-thread BLAS bitwise is "
-    "not proven.",
     "max_fallback_depth is null in configs/lab.json: every receipt carries release_gate "
     "['max_fallback_depth_unset'] (D1); no output is release-approved until a business number is set.",
     "Barra certificates are research-grade (sqrt(n) rounding model, not interval arithmetic; DECISIONS B6/B7); "
@@ -118,9 +115,8 @@ def _chain_rows(profile: str, s4: Path) -> list[dict]:
                                              if k.startswith(("daily_", "backfill_")))).lower(),
                      "input_snapshot": "S4 scale fixture (benchmark)", "evidence": f"results/s4/{profile}/parity.json",
                      "notes": f"{len(modes)} comparisons: read modes, Dask daily, fresh process and Dask backfill shards "
-                              f"(same kernel path and layout: bitwise column), cross-layout and B0 reference "
-                              f"(tolerance only); numeric = ACCEPTANCE §A relative errors <= 1e-8; not a strict "
-                              f"approval (O2)"})
+                              f"(diagnostic bitwise column, O2 closed), cross-layout and B0 reference; "
+                              f"numeric = ACCEPTANCE §A relative errors <= 1e-8"})
     return rows
 
 
@@ -340,8 +336,8 @@ def manifest(results: Path, rows: list[dict], status: list[dict]) -> dict:
         correctness_csv="results/correctness.csv", timings_csv="results/timings.csv",
         semantic_exact="PASS" if semantic else "FAIL",
         numeric_tolerance="PASS" if numeric and all(v == "true" for v in numeric) else "FAIL",
-        bitwise_strict=("NOT_APPROVED (measured bitwise equal on this backend in "
-                        f"{bitwise.count('true')}/{len(bitwise)} rows; O2)"),
+        bitwise_strict=("DIAGNOSTIC_ONLY (O2 closed; measured bitwise equal in "
+                        f"{bitwise.count('true')}/{len(bitwise)} rows)"),
         all_failures_and_quarantines=[r for r in rows if r["actual_status"] not in ("PASS",)],
         performance_target_comparison="see REPORT.md (measured; prior-design targets are not SLAs)",
         stop_reason=_stop_reason(runs), notes=MODEL_NOTE)
@@ -554,7 +550,7 @@ def _overhead_text(results: Path) -> str:
 
 
 def _status_section(rows: list[dict], status: list[dict]) -> str:
-    out = ["| case | semantic | tolerance numerical | bitwise (measured) | strict production |\n|---|---|---|---|---|\n"]
+    out = ["| case | semantic | tolerance numerical | bitwise (diagnostic) | release gate (D1) |\n|---|---|---|---|---|\n"]
     case_of = {m["id"]: m["case"] for m in _matrix()}
     for case in ("Temporal", "Barra", "Ridge", "Access", "Multivalue"):
         rs = [r for r in rows if case_of.get(r["test_id"]) == case]
@@ -564,7 +560,7 @@ def _status_section(rows: list[dict], status: list[dict]) -> str:
         out.append(f"| {case} | {sem} ({len(rs)} rows) | "
                    f"{'PASS' if num and all(v == 'true' for v in num) else 'FAIL' if num else 'n/a'} ({len(num)} rows) | "
                    f"{'equal' if bit and all(v == 'true' for v in bit) else 'NOT equal in some rows' if bit else 'n/a'}"
-                   f" ({len(bit)} rows) | NOT APPROVED (O2) |\n")
+                   f" ({len(bit)} rows) | GATED (D1; O2 closed) |\n")
     out.append("\n")
     out.append(_table([{"id": s["id"], "case": s["case"], "status": s["status"], "rows": s["rows"],
                         "profiles": ",".join(s["profiles"]), "variants": ",".join(s["variants"])}

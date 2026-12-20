@@ -6,7 +6,7 @@
 - Semantic Exact: Full History / Incremental / restart / random time blocks / workers changed 的 use_day、instrument_id、有效覆盖、NaN 位、训练日期集合、sample_count、source refs、model pin、fallback depth/reason 完全一致。
 - Numerical tolerance: 对同一冻结数据独立 reference 比例误差计算。Barra 主要 reference 是 Q_I 直接 SVD（threshold=1e-12 relative）；原始 SX_I SVD 为独立业务核验，阈值约定不等价单独报告。按旧 solver contract，weighted forward error ≤1e-8，raw forward error ≤1e-8，分别分母为 max(||z||,1e-30) 与 max(||y||,1e-30)。检查归一化正交残差和原始风险列暴露，不能通过截断掩盖未中性化的风险。高 leverage、weak directions 及近阈值要独立高精度验证，不能只用 Gram/QR/SVD 互相比对；无法认证 quarantine。
 - Ridge: sum-loss，λ>0，一次加入；J 日贡献对照 atol=1e-8 rtol=1e-10；β vs augmented raw reference atol=1e-9 rtol=1e-9；正规方程 relative residual ≤1e-10。依照实际尺度报告相对和绝对误差，不擅自放宽。窗口日期和模型 pin 必须精确一致。infer 值及缺失掩码单独比较，初始 atol=1e-9 rtol=1e-9（新增建议，需按业务单位确认）。
-- Strict Numerical Exact: 逐位浮点比较（对有效数值规范化固定 dtype/顺序；缺失位置精确比较；NaN payload 不作为业务数值），固定后端一组合法物理分片。只有确实 bitwise pass 才批准 strict。若研究级容差通过但 bitwise 未验证/失败，注明不满足 strict production 合同。
+- Unified Equivalence (O2 closed): 语义、键、状态、有效覆盖与缺失掩码完全一致，叠加数值容差（Barra ≤1e-8 相对误差 / Ridge 1e-9 / access atol）与横截面 Pearson 相关 ≥ 0.999999；`bitwise_equal` 降级为诊断字段（diagnostic-only），不再作为跨机/多线程上线门禁（生产发布门禁仍受 D1 `max_fallback_depth` 约束）。
 - Failure explicit: failed / unavailable / fallback / quarantined 不是普通 null，不输出伪 fresh，不忽略异常样本。mock 参数、seed、版本、失败路线全部可追溯。
 - Atomic publication: stage, verify, commit；checkpoint/model 候选与 pin 分离。重复键重试不重复入队或发布，半成品不可见。数据修订不得覆盖旧已服务产物。
 

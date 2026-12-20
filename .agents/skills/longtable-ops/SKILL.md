@@ -76,7 +76,10 @@ Stop and correct course immediately if any of the following is proposed:
 - **Never** bypass the Data Family registry or hand-join Parquet paths / ignore PIT triple gates (`calendar`, `available_time <= cutoff(DI)`, committed manifest).
 - **Never** import upward across layers, import `lifecycle` from `operators/`, or cross-import sibling `operators/*` or `models/*`.
 - **Never** use `ctx.emit_rows` when `ctx.emit(series.with_values(...))` preserves domain and `__filled`/`__absent` masks.
-- **Never** confuse `parity_ok` (research tolerance) with `bitwise_ok` (strict bitwise release gate).
+- **Never** treat `bitwise_equal` / `bitwise_ok` as a cross-machine release gate (`O2` closed: unified equivalence = exact semantic/key/status/mask + numeric tolerance + cross-sectional Pearson `>= 0.999999`; `bitwise_equal` is diagnostic-only; production release stays gated on `D1`).
+- **Never** exceed the lean code budget (`<= 300` net `quant_engine/` LOC, `<= 150` net `tests/` LOC per typical PR), build multi-file mini-frameworks, or add speculative crash-recovery suites / legacy dual-format shims / redundant parallel ledgers unless asked.
+- **Never** put controlled tags (`configs/taxonomy/tags.yaml`, `alpha_dictionary.json`) into math conflict keys (`specs.json` / `Receipt.key`), copy flat per-day arrays or `origin_inputs` into `receipts.jsonl`, or materialize unrequested L1 columns on L2/L3 `scan_parquet` reads.
+- **Never** run full slow suites or 3-minute `acceptance tiny` on ordinary PRs when targeted `pytest -q -m "not slow"` + `test_architecture_layers.py` / `test_docs_cli.py` / `test_agent_ops.py` suffices (reserve full suites for Layer 0 PIT/storage core changes or milestone releases).
 - **Never** treat `fallback.jsonl` as visibility authority — `receipts.jsonl` is authoritative; replay logs `FALLBACK reuse count=N` and never reconstructs missing audit lines.
 - **Never** overwrite `results/REPORT.md`, modify seed data / reference oracles / acceptance thresholds, or commit local paths, hostnames, internal IDs, or hashes.
 

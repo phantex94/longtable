@@ -216,13 +216,13 @@ def test_dump_selects_requested_identity_and_enforces_uniqueness(tmp_path):
     assert out_timing["receipts"] == 8
     assert out_timing["output_group"] == bp.GROUP
     assert out_timing["snapshot"] == "tiny-timing"
-    assert out_timing["operator_version"] == "barra_residual@1-B3"
+    assert out_timing["operator_version"] == "barra_residual@1"
 
     df = pl.read_parquet(dump_path)
     assert df.select("use_day", "instrument_id").is_duplicated().sum() == 0
     assert df["output_group"].unique().to_list() == [bp.GROUP]
     assert df["snapshot"].unique().to_list() == ["tiny-timing"]
-    assert df["operator_version"].unique().to_list() == ["barra_residual@1-B3"]
+    assert df["operator_version"].unique().to_list() == ["barra_residual@1"]
 
     rec_df = pl.read_parquet(out_timing["receipts_file"])
     assert rec_df.height == 8
@@ -246,10 +246,12 @@ def test_dump_selects_requested_identity_and_enforces_uniqueness(tmp_path):
     other_store.commit(other_store.stage(other_draft, other_frame))
     assert bp.dump(q)["receipts"] == 8
 
-    # Wrong operator path / version is refused (no silent mix or wrong-version export)
+    # Shared B2/B3 identity dumps cleanly; non-shared operator path (B1) is refused
     q_b2 = replace(q, run=replace(q.run, path="B2"))
+    assert bp.dump(q_b2)["receipts"] == 8
+    q_b1 = replace(q, run=replace(q.run, path="B1"))
     with pytest.raises(ValueError, match="no committed receipts"):
-        bp.dump(q_b2)
+        bp.dump(q_b1)
 
     # Duplicate (use_day, instrument_id) rows inside a snapshot are refused before writing
     dup_rec = replace(sample_rec, commit_seq=999)

@@ -446,9 +446,9 @@ def run_benchmark(cfg: BenchmarkConfig) -> dict:
 
 
 def parity_ok(parity: dict) -> bool:
-    """Research tolerance gate: every comparison that ran is semantic + mask exact on a non-empty store and
-    within the Barra forward budget (raw and weighted relative 1e-8 per column, ACCEPTANCE §A); skipped entries
-    do not count. Same-path bitwise parity is checked separately by `bitwise_ok`."""
+    """Unified equivalence gate (O2 closed): every comparison that ran is semantic + mask exact on a non-empty
+    store and within the Barra forward budget (raw and weighted relative 1e-8 per column, ACCEPTANCE §A); skipped
+    entries do not count. Diagnostic bitwise equality is reported separately by `bitwise_ok`."""
     ran = [v for v in parity.values() if "semantic_exact" in v]
     return bool(ran) and all(v["semantic_exact"] and v["mask_exact"] and v["receipts"] > 0
                              and v.get("max_rel_raw") is not None and v["max_rel_raw"] <= NUMERIC_BUDGET
@@ -456,9 +456,8 @@ def parity_ok(parity: dict) -> bool:
 
 
 def bitwise_ok(parity: dict) -> bool:
-    """Strict same-path bitwise gate (this machine only; not cross-machine release approval O2): every
-    same-layout / same-kernel comparison (`daily_*`, `backfill_*`) is bitwise equal on a non-empty store.
-    Cross-layout (`layout_*`) and independent reference (`reference_B0_*`) comparisons are tolerance-only."""
+    """Diagnostic-only same-path bitwise check (O2 closed; not a release gate): reports whether every
+    same-layout / same-kernel comparison (`daily_*`, `backfill_*`) is bitwise equal on a non-empty store."""
     same_path = [v for k, v in parity.items() if "semantic_exact" in v and k.startswith(("daily_", "backfill_"))]
     return bool(same_path) and all(v["semantic_exact"] and v["mask_exact"] and v["receipts"] > 0
                                    and bool(v.get("bitwise_equal")) for v in same_path)

@@ -30,7 +30,7 @@ EVIDENCE = {"A01": "a01_key_mapping.json", "A02": "a02_exact_map.json", "A03": "
             "A08": "a08_shared_scan.json", "A09": "a09_ring.json", "A10": "a10_run_modes.json",
             "A11": "a11_fallback.json", "A12": "case_parity.json", "A13": "a13_stage_timings.json"}
 SCOPE_NOTE = ("TC03 on synthetic mock Data Families (mock/tc03.py, seed 261218) and the seed Barra/Ridge fixtures. "
-              "Bitwise equality is measured on this machine only; it is not a strict production approval (O2). "
+              "Bitwise equality is diagnostic-only (O2 closed; release remains gated on D1). "
               "Grid timings are single-machine measurements, not production guarantees.")
 
 
@@ -241,8 +241,8 @@ def main(profile: str, out: Path | None = None, *, timings: bool = True, grid: P
         timings_csv=f"{rel}/scale_grid.csv" if (out / "scale_grid.csv").exists() else None,
         semantic_exact="PASS" if all_pass else "FAIL",
         numeric_tolerance="PASS" if all_pass and parity.get("max_abs_diff") == 0.0 else "FAIL",
-        bitwise_strict="NOT_APPROVED (A10 run modes and Barra/Ridge before/after measured bitwise_equal="
-                       f"{parity.get('all_bitwise_equal')}; O2)",
+        bitwise_strict="DIAGNOSTIC_ONLY (O2 closed; A10/A12 measured bitwise_equal="
+                       f"{parity.get('all_bitwise_equal')})",
         all_failures_and_quarantines=[r for r in rows if r["actual_status"] != "PASS"],
         stop_reason=stop_reason if all_pass else "access rows failed or not run; see test_log.txt",
         notes=SCOPE_NOTE + f" pytest exit code {done.returncode}.")

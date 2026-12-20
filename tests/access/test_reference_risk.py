@@ -74,10 +74,10 @@ def test_l2_pit_replay_and_validation(tmp_path):
     signal, mixed = receipts["signal"], receipts["combined"]
     assert mixed.status == Status.FRESH
     assert mixed.parents == [f"signal:{di}:FRESH"]
-    assert signal.source_file_days == {"market": [str(DAYS[1])]}
-    assert mixed.source_file_days == {"risk": [str(DAYS[0])]}
-    assert mixed.diagnostics["binding"]["origin_inputs"] == signal.source_snapshots + mixed.source_snapshots
-    assert (mixed.source_snapshots[0], "reference_risk") in engine.catalog.read_log
+    assert signal.source_file_days == {"market": {"first": str(DAYS[1]), "last": str(DAYS[1]), "count": 1, "rev": "r0"}}
+    assert mixed.source_file_days == {"risk": {"first": str(DAYS[0]), "last": str(DAYS[0]), "count": 1, "rev": "r0"}}
+    assert "binding" not in mixed.diagnostics and "origin_inputs" not in mixed.diagnostics
+    assert (f"risk:{DAYS[0]}:r0", "reference_risk") in engine.catalog.read_log
     assert engine.store.read(mixed)["y"].to_list() == [12.0]
     with open_context(dict(fixture=root, store=store), Combined(_meta()), di) as ctx:
         assert ctx.read("signal.x").last().item() == 2.0

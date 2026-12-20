@@ -75,7 +75,7 @@ def test_t02_cutoff_excludes_late_file_and_late_rows(mock_root, tmp_path, capfd)
     assert "FALLBACK" not in capfd.readouterr().err
     # raw idx 6 has r0 and a later r1 (known S[8] 12:00): DI=S[7] must read r0 values
     r7 = eng.run("barra_l1", S[7])
-    assert "barra/raw_alpha:%s:r0" % S[6].isoformat() in r7.source_snapshots
+    assert r7.source_file_days["barra/raw_alpha"] == {"first": S[6].isoformat(), "last": S[6].isoformat(), "count": 1, "rev": "r0"}
     out = eng.store.read(r7).sort("instrument_id")
     r0 = fx.read_raw(src, "barra/raw_alpha", S[6], "r0").sort("instrument_id")
     np.testing.assert_array_equal(out["a0"].to_numpy(), r0["alpha_000"].to_numpy())
@@ -126,7 +126,7 @@ def test_explicit_carry_logs_uncommitted_trigger_and_committed_origin(mock_root,
     source, = event["trigger"]["sources"]
     assert (source["dataset"], source["file_days"], source["reason"]) == (
         "barra/weight", [S[2].isoformat()], "not_committed")
-    assert event["source_file_days"]["barra/weight"] == [S[1].isoformat()]
+    assert event["source_file_days"]["barra/weight"] == {"first": S[1].isoformat(), "last": S[1].isoformat(), "count": 1, "rev": "r0"}
     assert event["source_snapshots"] == rec.source_snapshots
     warning = capfd.readouterr().err
     assert warning.count("WARNING") == 1 and "barra/weight" in warning and "not_committed" in warning

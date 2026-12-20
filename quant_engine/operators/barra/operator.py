@@ -17,6 +17,7 @@ from .kernel import FactorCache, KernelResult, decomposition_inputs, finish_deco
 ALPHA = "barra/raw_alpha"
 OPERATOR_NAME = "barra_residual"
 OPERATOR_VERSION = "1"
+SHARED_SOLVER_PATHS = ("B2", "B3")
 
 
 @dataclass
@@ -203,12 +204,15 @@ class BarraAlpha(Alpha):
         self.runner = runner
 
     def operator(self) -> Operator:
-        return Operator(OPERATOR_NAME, f"{OPERATOR_VERSION}-{self.runner.path}", self.run, context=self.meta)
+        ver = self.meta.version if self.runner.path in SHARED_SOLVER_PATHS else f"{self.meta.version}-{self.runner.path}"
+        return Operator(OPERATOR_NAME, ver, self.run, context=self.meta)
 
     def spec(self, registry, params=()) -> AlphaSpec:
-        if isinstance(self.runner.policy, LegacyPolicy):
-            return super().spec(registry, (*params, ("path", self.runner.path)))
-        spec = super().spec(registry, (*params, ("path", self.runner.path), ("policy", self.runner.policy.label)))
+        policy = self.runner.policy
+        spec = super().spec(registry, (*params, ("policy", policy.label)))
+        spec = replace(spec, decomp_mode=policy.decomp_mode)
+        if isinstance(policy, LegacyPolicy):
+            return spec
         market = self.runner.region_spec
         if not market:
             if spec.level == "L1":

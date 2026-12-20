@@ -69,7 +69,8 @@ def _from_parents(access, store, alpha, day):
         rec = store.receipt(name, day.isoformat(), access.catalog.snapshot)
         if rec is None or rec.status != Status.FRESH:
             raise Refusal(Reason.PARENT_DEGRADED, {"parent": name, "day": day.isoformat()})
-        level = rec.diagnostics.get("binding", {}).get("level")
+        spec = store.spec(name, rec.spec_rev) or rec.diagnostics.get("binding") or {}
+        level = spec.get("level")
         if access.region_spec:
             access.region_spec.check_receipt(rec)
         if (rec.cutoff != cutoff.isoformat() or level != expected_level
@@ -77,7 +78,7 @@ def _from_parents(access, store, alpha, day):
             raise Refusal(Reason.CONTENT_CONFLICT, {"parent": rec.key})
         origin = rec.origin_data_day
         fields = tuple(f for r in meta.reads if r.source == name for f in r.fields)
-        frames.append(FrameInput(name, store.read(rec), rec.key, fields))
+        frames.append(FrameInput(name, store.read(rec, columns=fields), rec.key, fields))
         parents.append(DayPlan(day, day, rec.status, name, level, date.fromisoformat(origin), cutoff,
                                (), (), 0, None, rec.snapshot, effective=True))
     spec = alpha.spec(access.registry)

@@ -217,13 +217,12 @@ def test_b09_pit_and_whole_group_fallback(barra_fx, tmp_path):
     assert rec[2].resolved_di == rec[3].resolved_di == days[1]
     assert rec[2].fallback_reason == "missing_partition" and rec[5].fallback_reason == "not_available_at_cutoff"
     for r in rec:
-        assert {k.split(":")[0] for k in r.source_snapshots} == {"barra/exposure", "barra/weight",
-                                                                  "barra/raw_alpha"}   # basis version bound
+        assert set(r.source_file_days) == {"barra/exposure", "barra/weight",
+                                           "barra/raw_alpha"}   # basis version bound
     carried = OutputStore(res.store).read(rec[3]).drop("use_day")
     assert carried.equals(OutputStore(res.store).read(rec[1]).drop("use_day"))
     assert rec[7].status == Status.FRESH and rec[7].row_count == 0        # committed empty snapshot
-    assert all("revision=r1" not in s for s in rec[6].source_snapshots) and \
-        any(s.endswith(":r0") and "raw_alpha" in s for s in rec[6].source_snapshots)
+    assert rec[6].source_file_days["barra/raw_alpha"]["rev"] == "r0"
     # exposure missing on one day: whole basis group falls back, no per-stock fill
     base = shutil.copytree(barra_fx("base"), tmp_path / "base_copy")
     target = data_days(base)[use_days(base)[4].isoformat()]

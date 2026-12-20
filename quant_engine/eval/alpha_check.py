@@ -347,7 +347,7 @@ def _summary_lines(report):
         yield f"  {r['source']}  W={r['lookback']}  {', '.join(r['fields'])}"
     for label, check in report["equivalence"].items():
         yield (f"{label.replace('_', ' ')}  max_abs_diff={check['max_abs_diff']:.3g}  "
-               f"min Spearman Rank IC={_number(check['min_rank_ic'], 6)}  "
+               f"min Pearson IC={_number(check['min_pearson_ic'], 6)}  "
                f"semantic={check['semantic_exact']}  parity={check['parity_ok']}  bitwise={check['bitwise_equal']}")
     yield "Field            cover% active%   zero% finite% observed% filled% absent%    NaN% inf_sanitized  |z|>5%    lag-1"
     for c, v in report["columns"].items():
