@@ -32,6 +32,11 @@ def shipped_configs() -> list[Path]:
 
 @pytest.mark.parametrize("path", shipped_configs(), ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_every_shipped_config_validates(path, capsys):
+    if path.parent.name == "taxonomy":
+        from quant_engine.utils.taxonomy import taxonomy
+        assert path.name == "tags.yaml"
+        assert {key: list(values) for key, values in taxonomy().items()} == yaml.safe_load(path.read_text())
+        return
     if path.parent.name == "regions":
         from quant_engine.utils.config import load_regions
         assert load_regions(path.parent)[path.stem].region == path.stem

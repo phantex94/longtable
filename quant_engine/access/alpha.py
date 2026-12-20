@@ -8,21 +8,63 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import json
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
 from ..records import RESERVED_OUTPUT_COLUMNS, AlphaSpec, Operator, Reason, Refusal
-from ..utils.config import region_name
+from ..utils.columns import DTYPES, MARK_SUFFIXES
+from ..utils.config import ConfigError, region_name
+from ..utils.taxonomy import Tags, normalize_tags
 from .family import FamilyRegistry
 from .series import SAMPLE_POLICIES
 
 LEVELS = ("L1", "L2", "L3")
-META_KEYS = {"name", "version", "level", "outputs", "reads", "anchor", "sample_policy", "params", "description", "region"}
+META_KEYS = {"name", "version", "level", "outputs", "reads", "anchor", "sample_policy", "params",
+             "description", "region", "owner", "notes", "tags"}
 
 
 class AlphaMetaError(ValueError):
     """Alpha JSON invalid; names the file and member."""
+
+
+def _tags(raw, where: str) -> Tags:
+    try:
+        return normalize_tags(raw, where)
+    except ConfigError as exc:
+        raise AlphaMetaError(str(exc)) from exc
+
+
+@dataclass(frozen=True)
+class OutputColumn:
+    """One declared signal column, independent of the optional physical provenance marks."""
+    name: str
+    dtype: str = "float64"
+    semantic: str = "signal"
+    nullable: bool = True
+    unit: str | None = None
+    description: str | None = None
+    tags: Tags = field(default_factory=dict)
+
+
+def _column(raw, source: str, index: int) -> OutputColumn:
+    where = f"outputs[{index}]"
+    if isinstance(raw, dict):
+        extra = set(raw) - {f.name for f in fields(OutputColumn)}
+        _need(not extra, source, where, f"has unknown column members {sorted(extra, key=str)}")
+        _need("name" in raw, source, f"{where}.name", "is required")
+        raw = OutputColumn(**raw)
+    column = raw if isinstance(raw, OutputColumn) else OutputColumn(raw)
+    _need(isinstance(column.name, str) and column.name.strip(), source, f"{where}.name", "must be non-empty text")
+    _need(isinstance(column.dtype, str) and column.dtype in DTYPES, source, f"{where}.dtype",
+          f"must be one of {list(DTYPES)}")
+    _need(isinstance(column.nullable, bool), source, f"{where}.nullable", "must be a boolean")
+    _need(isinstance(column.semantic, str) and column.semantic.strip(), source, f"{where}.semantic",
+          "must be non-empty text")
+    for key in ("unit", "description"):
+        value = getattr(column, key)
+        _need(value is None or isinstance(value, str), source, f"{where}.{key}", "must be text or null")
+    return replace(column, tags=_tags(column.tags, f"{source}: {where}.tags"))
 
 
 @dataclass(frozen=True)
@@ -48,10 +90,28 @@ class AlphaMeta:
     description: str | None = None
     source: str = ""
     region: str = "DEFAULT"
+    owner: str | None = None
+    notes: str | None = None
+    tags: Tags = field(default_factory=dict)
+    columns: tuple[OutputColumn, ...] = ()
 
     def __post_init__(self) -> None:
         source = self.source or self.name
         region_name(self.region, source)
+        for key in ("owner", "description", "notes"):
+            value = getattr(self, key)
+            _need(value is None or isinstance(value, str), source, key, "must be text or null")
+        object.__setattr__(self, "tags", _tags(self.tags, f"{source}: tags"))
+        raw = self.columns or self.outputs
+        _need(isinstance(raw, (tuple, list)) and raw and (all(isinstance(o, str) for o in raw)
+              or all(isinstance(o, (dict, OutputColumn)) for o in raw)), source, "outputs",
+              "must be a non-empty list of column names or column objects")
+        columns = tuple(_column(o, source, i) for i, o in enumerate(raw))
+        names = tuple(c.name for c in columns)
+        _need(not self.columns or names == tuple(self.outputs), source, "outputs", "must match the column schema")
+        _need(len(set(names)) == len(names), source, "outputs", "must be unique")
+        object.__setattr__(self, "columns", columns)
+        object.__setattr__(self, "outputs", names)
         expected = {"L1": {("family", "read")}, "L2": {("alpha", "read"), ("family", "reference_risk")},
                     "L3": {("alpha", "read")}}
         _need(self.level in expected and self.reads and all((r.kind, r.purpose) in expected[self.level]
@@ -64,12 +124,16 @@ class AlphaMeta:
               source, "reads", "parent and family names must be distinct")
         reserved = sorted(set(self.outputs) & RESERVED_OUTPUT_COLUMNS)
         _need(not reserved, source, "outputs", f"cannot use reserved key column(s) {reserved}")
-        _need(not any(o.endswith(("__filled", "__absent")) for o in self.outputs), source, "outputs",
+        _need(not any(o.endswith(MARK_SUFFIXES) for o in self.outputs), source, "outputs",
               "names ending in '__filled' / '__absent' are reserved")
 
     @property
     def parents(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(r.source for r in self.reads if r.kind == "alpha"))
+
+    def parent_fields(self, name: str) -> tuple[str, ...]:
+        """Combine repeated declarations without widening a same-day parent read."""
+        return tuple(dict.fromkeys(f for r in self.reads if r.kind == "alpha" and r.source == name for f in r.fields))
 
     def bind_region(self, region: str) -> AlphaMeta:
         """Instantiate a template without relabelling an already-bound alpha."""
@@ -91,9 +155,7 @@ def parse_meta(raw: dict, src: str = "<memory>", *, region: str | None = None) -
         _need(isinstance(raw.get(key), str) and raw[key], src, key, "is required text")
     _need(raw.get("level") in LEVELS, src, "level", f"must be one of {LEVELS}")
     outputs = raw.get("outputs")
-    _need(isinstance(outputs, list) and outputs and all(isinstance(o, str) for o in outputs), src, "outputs",
-          "must be a non-empty list of column names")
-    _need(len(set(outputs)) == len(outputs), src, "outputs", "must be unique")
+    _need(isinstance(outputs, list), src, "outputs", "must be a list of column names or column objects")
     reads = []
     for k, r in enumerate(raw.get("reads") or []):
         where = f"reads[{k}]"
@@ -122,7 +184,8 @@ def parse_meta(raw: dict, src: str = "<memory>", *, region: str | None = None) -
     params = raw.get("params", {})
     _need(isinstance(params, dict), src, "params", "must be an object")
     meta = AlphaMeta(raw["name"], raw["version"], level, tuple(outputs), tuple(reads), anchor, sample, params,
-                     raw.get("description"), src, raw.get("region", "DEFAULT"))
+                     raw.get("description"), src, raw.get("region", "DEFAULT"), owner=raw.get("owner"),
+                     notes=raw.get("notes"), tags=raw.get("tags", {}))
     return meta if region is None else meta.bind_region(region)
 
 

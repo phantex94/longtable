@@ -14,6 +14,7 @@ import polars as pl
 from ..api import Catalog, Engine, OutputStore, Refusal, Reason, Receipt, Status
 from ..runtime import partition_blocks
 from ..utils import fallback_logging
+from ..utils.columns import validate_schema
 from ..utils.execution import _retire_access, contiguous_ranges, release_engine, run_groups
 from .training import TrainingLifecycle
 
@@ -39,16 +40,20 @@ def l1_groups(eng: Engine) -> tuple[str, ...]:
 
 
 def _preload_alpha_frames(eng: Engine, names: tuple[str, ...], days: Sequence[date]) -> None:
-    """Batch-read committed FRESH alpha frames of a block via Polars scan_parquet into eng._block_frames."""
+    """Cache only whole frames. Narrow consumers use the Engine's projected parent scan."""
     uniq_days = tuple(dict.fromkeys(days))
-    if not uniq_days:
+    narrow = {p for child in eng.dag.alphas.values() for p in child.parents
+              if child.operator.context is not None
+              and len(child.operator.context.parent_fields(p)) < len(eng.dag[p].outputs)}
+    names = tuple(n for n in names if n not in narrow)
+    if not uniq_days or not names:
         return
     snap = eng.catalog.snapshot
     eng.store._refresh()
     eng.store.preload_keys([f"alpha:{n}:{d.isoformat()}:{snap}" for n in names for d in uniq_days
                             if (n, d) not in eng._block_frames and (n, d) not in eng._frames])
     for name in names:
-        items: list[tuple[date, str]] = []
+        items: list[tuple[date, Receipt]] = []
         for d in uniq_days:
             if (name, d) in eng._block_frames or (name, d) in eng._frames:
                 continue
@@ -57,28 +62,28 @@ def _preload_alpha_frames(eng: Engine, names: tuple[str, ...], days: Sequence[da
                 continue
             eng._check_receipt(name, d, rec)
             if rec.status == Status.FRESH and rec.path is not None:
-                items.append((d, str(eng.store.root / rec.path)))
+                items.append((d, rec))
         if not items:
             continue
         if len(items) == 1:
-            d, path_str = items[0]
-            with eng.store.watch.section("output_read"):
-                eng._block_frames[(name, d)] = pl.read_parquet(path_str)
+            d, rec = items[0]
+            eng._block_frames[(name, d)] = eng.store.read(rec)
             continue
-        unique_paths = list(dict.fromkeys(p for _, p in items))
+        paths = [str(eng.store.root / rec.path) for _, rec in items]
+        for (_, rec), path in zip(items, paths):
+            validate_schema(rec, pl.read_parquet_schema(path), reading=True)
         try:
             with eng.store.watch.section("output_read"):
-                combined = pl.scan_parquet(unique_paths, include_file_paths="__qe_path").collect()
+                combined = pl.scan_parquet(paths, include_file_paths="__qe_path").collect()
                 schema = {c: t for c, t in combined.schema.items() if c != "__qe_path"}
                 empty = pl.DataFrame(schema=schema)
                 parts = (combined.partition_by("__qe_path", as_dict=True, maintain_order=True, include_key=False)
                          if combined.height else {})
-            for d, path_str in items:
-                eng._block_frames[(name, d)] = parts.get((path_str,), empty)
-        except Exception:
-            for d, path_str in items:
-                with eng.store.watch.section("output_read"):
-                    eng._block_frames[(name, d)] = pl.read_parquet(path_str)
+            for (d, _), path in zip(items, paths):
+                eng._block_frames[(name, d)] = parts.get((path,), empty)
+        except pl.exceptions.PolarsError:
+            for d, rec in items:
+                eng._block_frames[(name, d)] = eng.store.read(rec)
 
 
 def _exec_l1_blocks(lab: TrainingLifecycle, eng: Engine, blocks: Sequence[Sequence[date]]) -> None:

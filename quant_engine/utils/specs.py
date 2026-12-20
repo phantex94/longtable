@@ -51,6 +51,27 @@ def static_binding(receipt: Receipt) -> dict:
     return {k: v for k, v in binding.items() if k != "origin_inputs"}
 
 
+def parent_id(binding: dict, name: str) -> str:
+    parent = binding["dependencies"][name]
+    return alpha_identity(binding.get("region", "DEFAULT"), name, parent["version"],
+                          parent["binding"].get("decomp_mode"))
+
+
+def field_lineage(identity: str, version: str, binding: dict) -> list[dict]:
+    """Link declared input fields to each result, preserving one-to-one Barra residuals."""
+    edges = []
+    for name, parent in binding.get("dependencies", {}).items():
+        source = parent_id(binding, name)
+        fields = parent["binding"]["outputs"]
+        if "context" in binding:
+            reads = binding["context"]["reads"]
+            fields = dict.fromkeys(f for r in reads if r["kind"] == "alpha" and r["source"] == name for f in r["fields"])
+        for output in binding["outputs"]:
+            inputs = [output] if version.startswith("barra_residual@") and output in fields else fields
+            edges.extend({"from": f"{source}.{f}", "to": f"{identity}.{output}"} for f in inputs)
+    return edges
+
+
 def _check_binding(binding: dict, ref: str) -> None:
     if (not isinstance(binding, dict) or "origin_inputs" in binding
             or binding.get("level") not in ("L1", "L2", "L3")
@@ -62,13 +83,10 @@ def _check_binding(binding: dict, ref: str) -> None:
 
 def _expand_dependencies(binding: dict, entries: dict) -> None:
     refs = binding.get("dependencies", {})
-    region = binding.get("region", "DEFAULT")
     for group, ref in refs.items():
-        parent = entries[ref]
-        mode = parent["binding"].get("decomp_mode")
-        if ref != spec_ref(alpha_identity(region, group, parent["version"], mode)):
+        refs[group] = entries[ref]
+        if ref != spec_ref(parent_id(binding, group)):
             raise ValueError(f"wrong dependency for {group}")
-        refs[group] = parent
 
 
 class SpecLedger:
@@ -113,6 +131,9 @@ class SpecLedger:
                     raise ValueError("invalid or duplicate spec")
                 _check_binding(binding, ref)
                 _expand_dependencies(binding, entries)
+                if "field_lineage" in row and row["field_lineage"] != field_lineage(
+                        row["alpha_id"], row["operator_version"], binding):
+                    raise ValueError("field lineage differs from the declared inputs")
                 entries[ref] = {"version": row["operator_version"], "binding": binding}
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 raise Refusal(Reason.CONTENT_CONFLICT, {"specs": str(exc), "line": len(entries) + 1}) from exc
@@ -149,7 +170,8 @@ class SpecLedger:
                     name: register(region, name, parent["version"], parent["binding"])
                     for name, parent in binding["dependencies"].items()
                 }
-            rows.append(dict(alpha_id=identity, spec_rev=1, spec_ref=ref, operator_version=version, binding=stored))
+            rows.append(dict(alpha_id=identity, spec_rev=1, spec_ref=ref, operator_version=version, binding=stored,
+                             field_lineage=field_lineage(identity, version, binding)))
             pending[ref] = contract
             groups.add(group)
             return ref

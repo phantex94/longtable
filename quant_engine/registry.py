@@ -163,8 +163,16 @@ def _acceptance(args, cfg):
 
 
 def _guide_config(args):
-    if args.store is not None and args.action != "specs":
-        raise ConfigError("--store belongs to guide specs")
+    if args.store is not None and args.action not in ("specs", "dictionary"):
+        raise ConfigError("--store belongs to guide specs or guide dictionary")
+    if args.action == "dictionary" and args.store is None:
+        raise ConfigError("guide dictionary requires --store")
+    if args.tag is not None:
+        if args.action != "dictionary" or args.tag.count("=") != 1:
+            raise ConfigError("guide dictionary expects --tag facet=value")
+        from .utils.taxonomy import normalize_tags
+        facet, value = args.tag.split("=")
+        normalize_tags({facet: value}, "--tag")
     if args.action == "regions" and args.dry_run:
         from .eval.guide import regions_guide
         regions_guide()
@@ -173,7 +181,8 @@ def _guide_config(args):
 
 def _guide_args(p: ArgumentParser) -> None:
     from .eval.guide import add_sizing_args
-    p.add_argument("--store", type=Path, help="specs: inspect the directory containing receipts.jsonl")
+    p.add_argument("--store", type=Path, help="specs or dictionary: directory containing receipts.jsonl")
+    p.add_argument("--tag", metavar="facet=value", help="dictionary: match a controlled tag")
     add_sizing_args(p)
 
 
@@ -183,9 +192,10 @@ def _guide(args, cfg):
 
 
 COMMANDS = {
-    "guide": Command("read-only index: commands | configs | regions | specs | layers | sizing (no -c required)",
-                     _guide, _guide_config, ("commands", "configs", "regions", "specs", "layers", "sizing"),
-                     epilogue=f"Examples: guide commands | guide regions | guide specs --store store/alpha | guide sizing --ram-gb 32\n{_HINT}",
+    "guide": Command("read-only index: commands | configs | regions | specs | dictionary | layers | sizing (no -c required)",
+                     _guide, _guide_config, ("commands", "configs", "regions", "specs", "dictionary", "layers", "sizing"),
+                     epilogue=f"Examples: guide commands | guide regions | guide specs --store store/alpha | "
+                              f"guide dictionary --store store/alpha --tag horizon=daily | guide sizing --ram-gb 32\n{_HINT}",
                      needs_config=False, add_args=_guide_args),
     "alpha": Command("check alpha PIT, equivalence, output quality and performance",
                      _alpha, _alpha_config, ("check",),

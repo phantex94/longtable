@@ -102,6 +102,27 @@ def _bundle(cat, cal, parent, root, path, policy):
         release_engine(engine)
 
 
+def test_regional_dictionary_keeps_per_column_barra_lineage(tmp_path):
+    region = load_region("JP")
+    cat, cal, *_ = market(tmp_path / "inputs", region)
+    precompute_bases(cat, cal, DAYS[0], DAYS[0], region="JP")
+    root = region_store_root(tmp_path / "store", "JP")
+    columns = tuple(replace(c, tags={"signal_style": [style]})
+                    for c, style in zip(TEMPLATE.columns, ("value", "momentum")))
+    parent = Signal(replace(TEMPLATE, columns=columns, region="JP")).spec(cat.registry)
+    for mode in ("finite", "padding"):
+        child, carried, _ = _bundle(cat, cal, parent, root, "B3", Policy(decomp_mode=mode))
+        data = json.loads((root / "alpha_dictionary.json").read_text())
+        group = data["groups"][child.alpha_id]
+        assert group["region"] == "JP" and group["last_day"] == carried.use_day
+        for column in columns:
+            field = data["fields"][f"{child.alpha_id}.{column.name}"]
+            assert field["parents"] == [f"{parent.alpha_id}.{column.name}"]
+            assert field["effective_tags"] == column.tags
+            assert group["columns"][column.name]["has_marks"] == (mode == "finite")
+    assert len(data["groups"]) == 3 and len(data["field_lineage"]) == 4
+
+
 def test_decomposition_modes_and_regional_markets_share_one_store(tmp_path):
     identities = set()
     for region in ("DEFAULT", "JP", "TW", "CN"):

@@ -1,6 +1,6 @@
-# Sub-Space 6: CLI Context-Compression Map (13 Live Commands, 26 Call Paths)
+# Sub-Space 6: CLI Context-Compression Map (13 Live Commands, 27 Call Paths)
 
-`guide configs` includes job profiles and region declarations. Shared settings and seed metadata live in `configs/lab.json` and `configs/datasets.json`, with Data Families under `configs/families/`.
+`guide configs` includes 25 job profiles and 3 region declarations. The separate vocabulary in `configs/taxonomy/tags.yaml` controls dictionary queries. Shared settings and seed metadata live in `configs/lab.json` and `configs/datasets.json`, with Data Families under `configs/families/`.
 
 Use the CLI itself as the cheapest, always-current source of schema and routing truth — avoid reading large Python modules (`config.py`, `benchmark.py`, `workload.py`) to guess flags.
 
@@ -12,6 +12,7 @@ python -m quant_engine guide configs
 python -m quant_engine guide regions
 python -m quant_engine guide specs
 python -m quant_engine guide specs --store data/pipeline/tiny/store/alpha
+python -m quant_engine guide dictionary --store data/pipeline/tiny/store/alpha --tag data_source_type=price_volume
 python -m quant_engine guide layers
 python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
 python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alphas 50 --kernel-ms 80 --ram-gb 32
@@ -24,7 +25,7 @@ Every command supports `--help` (with concise agent epilogue) and `--dry-run` (v
 
 | Command | Actions / Key Flags | `configs/` Directory | Purpose |
 |---|---|---|---|
-| `guide` | `commands` \| `configs` \| `regions` \| `specs` \| `layers` \| `sizing` | none (read-only) | JSON index, regional declarations, alpha contracts and sizing |
+| `guide` | `commands` \| `configs` \| `regions` \| `specs` \| `dictionary` \| `layers` \| `sizing` | none (read-only) | JSON index, regional declarations, alpha contracts, fields, tags and sizing |
 | `alpha` | `check` | `configs/alpha/` | M5 PIT ledger, 3-path parity, quality diagnostics, `raw_budget_mb` |
 | `mock` | — | `configs/mock/` | Generate listed mock fixtures via `mock/generate.py` |
 | `barra` | `residualize` \| `dump` \| `evaluate` | `configs/barra/` | LT-TC01 Barra case (store / Parquet dump / B0..B4 eval) |

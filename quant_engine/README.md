@@ -85,7 +85,7 @@ first = store.receipts("alpha")[0]
 print(first.alpha_id, first.spec_ref, first.source_file_days)
 ```
 
-Back up the two ledgers and the referenced Parquet files together. Under the writer
+Back up both ledgers, `alpha_dictionary.json` and the referenced Parquet files together. Under the writer
 lock, new specs are synced before any referring receipt. A restart ignores an
 unterminated tail and reuses identical durable specs. Missing or inconsistent spec
 and parent references fail closed. `.receipts.idx` is a disposable offset cache.
@@ -95,6 +95,35 @@ store or a separate output root.
 Measure actual UTF-8 line sizes with `python -m pytest -q -s tests/barra/test_receipt_bytes.py`.
 The test uses three 200-session reads, a revision and a persisted Barra basis. Each
 daily L1 and L2 line must be more than 90% smaller than its expanded equivalent.
+
+## Find fields by tag
+
+Run the tiny pipeline first, then query the alpha directory for that region. Both queries
+read one snapshot without opening a writer, scanning Parquet or creating a run record.
+
+```bash
+python -m quant_engine pipeline -c configs/pipeline/tiny.yaml
+python -m quant_engine guide dictionary --store data/pipeline/tiny/store/alpha
+python -m quant_engine guide dictionary --store data/pipeline/tiny/store/alpha --tag data_source_type=price_volume
+```
+
+| Index in `alpha_dictionary.json` | Meaning |
+|---|---|
+| `groups[alpha_id]` | Producer, level, region, spec revision, layout and ordered columns. Each column records its declared type, meaning, unit, nullability and whether any partition contains marks. |
+| `fields[alpha_id + "." + column]` | Group, field name, dtype, level, effective tags and direct parent field IDs. |
+| `by_tag["facet:value"]` | Sorted group and field IDs. Pass `--tag facet=value` for the matching entries and their incident edges. |
+| `field_lineage` | Each edge points from a parent field to a child field. New specs record the same edges. Older contracts supply the declared reads for reconstruction. |
+
+`first_day` and `last_day` bound the committed `use_day` partitions, including carries and empty
+snapshots. They stay null for ancestors computed only in memory and groups without a partition.
+The layout describes the directory pattern. Use the receipt to locate a specific commit.
+
+The writer replaces the dictionary atomically after syncing receipts. Its `commit_seq` tracks
+the last indexed receipt. After an interrupted update or on an older store, the next alpha
+commit or verified replay catches up from the ledger and Parquet footers. To update descriptions
+or tags, replay a committed day with the revised [declarations](access/README.md#declare-output-columns).
+That refreshes descendant tags without changing specs, receipts or Parquet. Retain the declarations
+to restore mutable metadata if the dictionary is lost. A read-only query never repairs a store.
 
 ## Check an alpha and inspect its output
 

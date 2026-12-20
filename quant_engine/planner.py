@@ -56,6 +56,12 @@ class Dag:
                 if self.alphas[p].region != a.region:
                     raise Refusal(Reason.INVALID_INPUT, {"alpha": a.name, "region": a.region, "parent": p,
                                                          "parent_region": self.alphas[p].region})
+                meta = a.operator.context
+                if meta is not None:
+                    missing = set(meta.parent_fields(p)) - set(self.alphas[p].outputs)
+                    if missing:
+                        raise Refusal(Reason.INVALID_INPUT, {"alpha": a.name, "parent": p,
+                                                             "missing_columns": sorted(missing)})
         self.order = tuple(sorted(self.alphas, key=lambda n: (rank[self.alphas[n].level], n)))
 
     def __getitem__(self, name: str) -> AlphaSpec:

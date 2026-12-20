@@ -46,7 +46,7 @@ def test_shipped_registry_and_read_only_guide(capsys, monkeypatch, tmp_path):
     assert cli.main(["guide", "configs"]) == 0
     configs = json.loads(capsys.readouterr().out)
     assert set(configs["by_command"]["regions"]) == {row["config"] for row in rows.values()}
-    assert configs["total_files"] == len(list(ROOT.glob("configs/*/*.yaml")))
+    assert configs["total_files"] == configs["runnable_files"] + len(rows)
     assert list(tmp_path.iterdir()) == []
 
 

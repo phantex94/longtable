@@ -23,7 +23,7 @@ ACTIONS = {name: spec.actions for name, spec in REGISTRY.items() if spec.actions
 
 def parser() -> argparse.ArgumentParser:
     epilog = (
-        "Agent hints: run `python -m quant_engine guide [commands|configs|regions|specs|layers|sizing]`, "
+        "Agent hints: run `python -m quant_engine guide [commands|configs|regions|specs|dictionary|layers|sizing]`, "
         "use --dry-run to validate YAML, and see .agents/skills/longtable-ops/SKILL.md."
     )
     top = argparse.ArgumentParser(

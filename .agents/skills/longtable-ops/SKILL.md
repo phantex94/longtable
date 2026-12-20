@@ -50,7 +50,7 @@ python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alp
 | Write/refactor Alpha, `ReadDecl`, `with_values`, `xs_*`, `±inf` handling | [references/alpha-authoring.md](references/alpha-authoring.md) | Live M4 Pit-of-Success API (`ctx.read`, `ctx.align`, `ctx.emit(series.with_values(...))`, `inf_sanitized`) | Avoid `ctx.emit_rows` and wasteful `np.concatenate` 3D copies |
 | Export `[T, N, C]` / `memmap`, run `alpha check`, `open_context`, Barra, Ridge, Tree/MLP | [references/matrix-projection-and-modeling.md](references/matrix-projection-and-modeling.md) | Live M5 `project_panel(...)`, `alpha check`, `open_context`, Layer 2 Barra/Ridge & `Trainer`/`Predictor` | `project_panel` `110.7 ms` (`300x5000x10`); zero PIT leakage |
 | Modify `quant_engine/`, add module/operator/model, touch `fallback_logging.py`, run acceptance | [references/engine-maintenance.md](references/engine-maintenance.md) | 4-layer AST guard, sibling isolation, `fallback_logging.py`, `test_lifecycle.py`, `test_docs_cli.py`, `configs/acceptance/tiny.yaml` | 61/61 mandatory IDs; no upward/sibling imports |
-| Unknown command, YAML schema, `--dry-run`, JSON run record, stderr vs stdout, exit codes | [references/cli-context-map.md](references/cli-context-map.md) | 13 live CLI commands (26 paths), `guide`, 25 job YAMLs and 3 region declarations, `--help` epilogues | Use CLI `--dry-run` before reading large modules |
+| Unknown command, YAML schema, `--dry-run`, JSON run record, stderr vs stdout, exit codes | [references/cli-context-map.md](references/cli-context-map.md) | 13 live CLI commands (27 paths), `guide`, 25 job YAMLs and 3 region declarations, `--help` epilogues | Use CLI `--dry-run` before reading large modules |
 
 ### Common Cross-Scenario Pairings (Max 2 Files)
 - "Write a 120d rolling alpha and backfill 3 years" -> `alpha-authoring.md` + `research-backfill.md`
@@ -61,7 +61,8 @@ python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alp
 ## 4. Fast Context-Compression Loop
 
 For an existing alpha store, use `python -m quant_engine guide specs --store data/pipeline/tiny/store/alpha`.
-Replace the example directory with the one containing `receipts.jsonl`. Preserve its companion `specs.jsonl`.
+Find groups and fields with `python -m quant_engine guide dictionary --store data/pipeline/tiny/store/alpha --tag data_source_type=price_volume`.
+Replace the example directory with the one containing `receipts.jsonl`. Preserve its companions `specs.jsonl` and `alpha_dictionary.json`.
 See [engine maintenance](references/engine-maintenance.md) for replay and recovery.
 
 Before reading large source files (`config.py`, `benchmark.py`, `workload.py`), query the CLI:

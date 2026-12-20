@@ -24,7 +24,9 @@ from .records import (RESERVED_OUTPUT_COLUMNS, SPARSE_EVENT, AlignedBlock, Alpha
 from .storage import OutputStore, StagedOutput, read_partition
 from .temporal import Calendar
 from .utils import fallback_logging
+from .utils.columns import physical_frame, projected_columns
 from .utils.config import resolve_region
+from .utils.dictionary import describe
 from .utils.specs import semantic_params, spec_ref
 from .utils.validation import check_finite
 
@@ -117,6 +119,10 @@ def _alpha_binding(alpha: AlphaSpec, dag: Dag, bindings: dict, max_depth: int | 
     if meta is not None:
         spec["context"] = {"reads": [asdict(r) for r in meta.reads], "anchor": meta.anchor,
                            "sample_policy": meta.sample_policy, "params": semantic_params(meta.params)}
+        schema = {c.name: {"dtype": c.dtype, "nullable": c.nullable}
+                  for c in meta.columns if c.dtype != "float64" or not c.nullable}
+        if schema:
+            spec["output_schema"] = schema
     try:
         binding = json.loads(json.dumps(spec, allow_nan=False))
     except (TypeError, ValueError) as exc:
@@ -295,8 +301,21 @@ class Engine:
         self._evidence: dict[tuple[str, date], dict] = {}
         self._manifest_planner = Planner(catalog, calendar, dag, watch=self.watch)
         self._bindings: dict[str, dict] = {}
+        self._descriptions: dict[str, dict] = {}
+        self._described: set[str] = set()
+        registry = access.registry if access is not None else catalog.registry
         for name in dag.order:
-            self._bindings[name] = _alpha_binding(dag[name], dag, self._bindings, max_fallback_depth, self.region_spec)
+            alpha = dag[name]
+            self._bindings[name] = _alpha_binding(alpha, dag, self._bindings, max_fallback_depth, self.region_spec)
+            source_types = set()
+            if isinstance(registry, FamilyRegistry):
+                for source in alpha.sources:
+                    tag = registry[source.dataset].data_source_type
+                    if tag:
+                        source_types.add(tag)
+            descriptions = {k: v for p in alpha.parents for k, v in self._descriptions[p].items()}
+            descriptions[alpha.alpha_id] = describe(alpha, source_types)
+            self._descriptions[name] = descriptions
 
     def _output_binding(self, origin: DayPlan) -> dict:
         binding = self._bindings[origin.alpha]
@@ -350,6 +369,9 @@ class Engine:
                 if model.model_id != receipt.model_ref:
                     raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": receipt.key, "committed_model": receipt.model_ref,
                                                             "resolved_model": model.model_id})
+        if name not in self._described:
+            self.store.refresh_dictionary(self._descriptions[name])
+            self._described.add(name)
         self._checked_receipts.add(cache_key)
 
     def _settled(self, plan: DayPlan) -> DayPlan | None:
@@ -400,14 +422,16 @@ class Engine:
         """Kernel output of a FRESH plan; Refusal on invalid input or a non-FRESH parent."""
         alpha = self.dag[plan.alpha]
         parents = {}
+        meta = alpha.operator.context
         for p in alpha.parents:
-            frame = self.materialize(p, plan.requested_di)
+            fields = meta.parent_fields(p) if meta is not None else None
+            frame = self._load_parent_frame(p, plan.requested_di, fields)
             if frame is None:
                 raise Refusal(Reason.PARENT_DEGRADED, {"parent": p, "day": plan.requested_di.isoformat()})
             parents[p] = frame
         t0 = time.perf_counter()
         with self.watch.section("align"):
-            if alpha.operator.context is not None:
+            if meta is not None:
                 block = self.data_access().context(plan, alpha, parents)
             else:
                 block = load_aligned_day(plan, alpha, self.catalog, parents)
@@ -430,8 +454,10 @@ class Engine:
         segments = result.diagnostics.pop("segments", None)   # ctx.emit_segments: multi-value rows (LTQE-5)
         with self.watch.section("frame"):
             if segments is not None:
-                return segments.to_frame(plan.requested_di)
-            return output_frame(plan.requested_di, result.ids, result.values, alpha.outputs, marks)
+                frame = segments.to_frame(plan.requested_di)
+            else:
+                frame = output_frame(plan.requested_di, result.ids, result.values, alpha.outputs, marks)
+            return physical_frame(frame, self._bindings[alpha.name])
 
     def data_access(self):
         """Shared read path of this engine (one run / shard / worker): rings live and die with it."""
@@ -477,16 +503,19 @@ class Engine:
 
     def materialize(self, name: str, day: date) -> pl.DataFrame | None:
         """FRESH output of (name, day): committed copy or the cached computation; None if not FRESH."""
+        return self._load_parent_frame(name, day, None)
+
+    def _load_parent_frame(self, name: str, day: date, fields: tuple[str, ...] | None) -> pl.DataFrame | None:
+        """Project the same fields from a cached frame or the committed same-use-day partition."""
         if self.planner.resolve(name, day).status != Status.FRESH:
             return None
-        if (name, day) in self._frames:
-            return self._frames[(name, day)]
-        if (name, day) in self._day_frames:
-            return self._day_frames[(name, day)]
-        if (name, day) in self._block_frames:
-            return self._block_frames[(name, day)]
-        receipt = self._receipt(name, day)
-        return self.store.read(receipt)
+        for cache in (self._frames, self._day_frames, self._block_frames):
+            frame = cache.get((name, day))
+            if frame is not None:
+                if fields is None:
+                    return frame
+                return frame.select(pl.selectors.by_name(projected_columns(frame.schema, fields)))
+        return self.store.read(self._receipt(name, day), columns=fields)
 
     def _prepare_output(self, name: str, di: date, *, keep_day_frame: bool = False,
                         keep_block_frame: bool = False) -> tuple[Receipt, pl.DataFrame | None, dict | None]:
@@ -531,10 +560,10 @@ class Engine:
 
     def _stage(self, draft: Receipt, frame: pl.DataFrame | None, trigger: dict | None, *, fast=False) -> StagedOutput:
         staged = _stage_output(self.store, draft, frame, trigger, fast=fast)
+        origin = None
         if draft.parents and draft.resolved_di:
             origin = self.planner.resolve(draft.output_group, date.fromisoformat(draft.resolved_di))
-            return replace(staged, origin=origin)
-        return staged
+        return replace(staged, origin=origin, descriptions=self._descriptions[draft.output_group])
 
     def carry(self, plan: DayPlan) -> Receipt:
         """Copy the resolved day's FRESH rows under the requested use_day."""
