@@ -9,19 +9,16 @@ Exit codes: 0 all mandatory rows PASS, 1 a row failed, 2 refused request.
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import os
-import shutil
-import subprocess
 import sys
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .owned import fresh, mark
+from .eval import runner
 from .utils.config import lab as load_lab
-from .utils.environment import _environment, _git_revision
+from .utils.environment import _git_revision
 
 ROOT = Path(__file__).resolve().parents[1]
 CASE = "Temporal"
@@ -31,16 +28,10 @@ SCOPE_NOTE = ("Core variants use probe operators on tiny synthetic Parquet; bitw
               "(O2 closed; unified numeric + Pearson equivalence governs parity; release remains gated on D1).")
 
 
-def _matrix_rows(case: str = CASE) -> list[dict]:
-    with (ROOT / "acceptance" / "test_matrix.csv").open() as handle:
-        return [r for r in csv.DictReader(handle) if r["case"] == case]
-
-
 def _correctness(outcomes: list[dict], parity: dict, snapshot: str) -> list[dict]:
-    with (ROOT / "acceptance" / "correctness_template.csv").open() as handle:
-        fields = next(csv.reader(handle))
+    fields = runner.template_fields()
     rows = []
-    for item in _matrix_rows():
+    for item in runner.load_matrix(CASE):
         found = [o for o in outcomes if o["test_id"] == item["id"]] or [
             {"test_id": item["id"], "variant": "core", "status": "NOT_RUN", "nodeid": "", "notes": "no test"}]
         for o in sorted(found, key=lambda o: o["variant"] != "core"):
@@ -128,48 +119,27 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"refusal": "profile_not_implemented", "profile": args.profile,
                           "supported": SUPPORTED_PROFILES}), file=sys.stderr)
         return 2
-    out = args.out.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    mark(out)
-    scratch = out / "scratch"
-    scratch.mkdir(parents=True, exist_ok=True)
-    mark(scratch)
-    run_dir = fresh(scratch / "run")
-    outcomes_path = run_dir / "outcomes.json"
-    command = [sys.executable, "-m", "pytest", "tests", "-v", "-p", "no:cacheprovider"]
-    env = {**os.environ, "QE_EVIDENCE_DIR": str(run_dir), "QE_ACCEPTANCE_OUT": str(outcomes_path)}
+    out, _, run_dir, outcomes_path = runner.prepare_run(args.out or ROOT / "results" / "core", mark_out=True)
     started = datetime.now(timezone.utc)
-    done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
-    log = (done.stdout + done.stderr).replace(sys.executable, "<python>").replace(str(ROOT), "<repo>")
-    (out / "test_log.txt").write_text(log)
-    for name in ("parity.json", "source_plan_sample.json", "fallback_receipt_sample.json"):
-        src, dst = run_dir / name, out / name
-        if src.is_file():
-            shutil.copy2(src, dst)
-        elif dst.is_file():
-            dst.unlink()
-    outcomes = json.loads(outcomes_path.read_text()) if outcomes_path.exists() else []
-    parity_path = run_dir / "parity.json"
-    parity = json.loads(parity_path.read_text()) if parity_path.exists() else {}
+    done, outcomes = runner.run_pytest(
+        "tests", outcomes_path, {"QE_EVIDENCE_DIR": str(run_dir)}, log_path=out / "test_log.txt"
+    )
+    runner.sync_evidence(run_dir, out, ("parity.json", "source_plan_sample.json", "fallback_receipt_sample.json"))
+    parity = runner.read_json(run_dir / "parity.json") or {}
     snapshot = "mock/generate.py tiny base+timing+invalid, seeds barra 261217 ridge 261218"
     rows = _correctness(outcomes, parity, snapshot)
-    with (out / "correctness.csv").open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    runner.write_csv(out / "correctness.csv", rows)
     core = [r for r in rows if f"{r['test_id']}:{r['variant']}" not in DEFERRED]
-    all_pass = bool(core) and all(r["actual_status"] == "PASS" and r["numeric_pass"] != "false" for r in core)
-    manifest = json.loads((ROOT / "acceptance" / "run_manifest_template.json").read_text())
+    all_pass = runner.rows_pass(core)
     lab = load_lab()
     modes = {k: v for k, v in parity.items() if isinstance(v, dict)}
-    manifest.update(
-        run_id=f"core-acceptance-{args.profile}-{started.strftime('%Y%m%dT%H%M%SZ')}",
-        timestamp=started.isoformat(),
-        git_revision=_git_revision(), environment=_environment(),
+    command = runner.pytest_cmd("tests")
+    runner.write_manifest(
+        out, "core", args.profile, started,
         seed={"barra": lab["barra"]["seed"], "ridge": lab["ridge"]["seed"]}, scenario=["base", "timing", "invalid"],
-        profile=args.profile, config_ref=["configs/lab.json", "configs/datasets.json"],
-        input_snapshot_ref=snapshot, commands=[" ".join(["python", "-m", "quant_engine.acceptance", "--profile",
-                                                           args.profile]), " ".join(command[1:])],
+        config_ref=["configs/lab.json", "configs/datasets.json"], input_snapshot_ref=snapshot,
+        commands=[" ".join(["python", "-m", "quant_engine.acceptance", "--profile", args.profile]),
+                  " ".join(command[1:])],
         correctness_csv="results/core/correctness.csv", timings_csv=None,
         semantic_exact="PASS" if all_pass else "FAIL",
         numeric_tolerance="PASS" if modes and all(v["numeric_tolerance_pass"] for v in modes.values()) else "NOT_RUN",
@@ -177,9 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         all_failures_and_quarantines=[r for r in rows if r["actual_status"] == "FAIL"],
         stop_reason=None if all_pass else "core T rows failed; see test_log.txt",
         notes=SCOPE_NOTE + f" pytest exit code {done.returncode}.")
-    (out / "run_manifest.json").write_text(json.dumps(manifest, indent=2, default=str))
-    summary = {r["test_id"] + ":" + r["variant"]: r["actual_status"] for r in rows}
-    print(json.dumps({"all_core_pass": all_pass, "rows": summary}, indent=2))
+    runner.emit_summary("all_core_pass", all_pass, rows)
     return 0 if all_pass and done.returncode == 0 else 1
 
 

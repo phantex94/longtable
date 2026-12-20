@@ -7,16 +7,14 @@ from __future__ import annotations
 import csv
 from dataclasses import replace
 import json
-import os
-import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ...owned import fresh, mark
+from .. import runner
 from ...operators.barra.config import load_config
 from ...utils.config import ROOT, ConfigError
-from ...utils.environment import _git_revision, environment
+from ...utils.environment import _git_revision
 from .evaluate import UNPUBLISHED
 from .pipeline import run_barra
 
@@ -26,11 +24,6 @@ SCOPE_NOTE = ("Bitwise equality is diagnostic-only (O2 closed; unified numeric +
               "arithmetic (results/DECISIONS.md B-series).")
 
 
-def _matrix() -> list[dict]:
-    with (ROOT / "acceptance" / "test_matrix.csv").open() as handle:
-        return [r for r in csv.DictReader(handle) if r["case"] == "Barra"]
-
-
 def _max(rows, key):
     vals = [float(r[key]) for r in rows if r.get(key) not in ("", None, "None")]
     return f"{max(vals):.3e}" if vals else ""
@@ -38,12 +31,11 @@ def _max(rows, key):
 
 def correctness_rows(outcomes: list[dict], summary: dict, errors: list[dict], profile: str) -> list[dict]:
     """One row per B id / variant; numeric columns from the evidence tables of the same run."""
-    with (ROOT / "acceptance" / "correctness_template.csv").open() as handle:
-        fields = next(csv.reader(handle))
+    fields = runner.template_fields()
     published = [e for e in errors if e["route"] not in UNPUBLISHED]
     parity = summary.get("parity", {})
     rows = []
-    for item in _matrix():
+    for item in runner.load_matrix("Barra"):
         found = [o for o in outcomes if o["test_id"] == item["id"]] or [
             {"test_id": item["id"], "variant": "core", "status": "NOT_RUN", "nodeid": "", "notes": "no test"}]
         for o in sorted(found, key=lambda o: o["variant"]):
@@ -96,48 +88,30 @@ def main_barra(profile: str, config_path: Path | None, out: Path | None = None) 
     if out is not None:     # --out: tables, manifests, fixtures and stores all under out
         out = Path(out).resolve()
         config = replace(config, out_dir=out, work_dir=out / "work")
-    out = config.out_dir
-    out.mkdir(parents=True, exist_ok=True)
-    scratch = out / "scratch"
-    scratch.mkdir(parents=True, exist_ok=True)
-    mark(scratch)
-    run_dir = fresh(scratch / "run")
-    outcomes_path = run_dir / "outcomes.json"
+    out, _, _, outcomes_path = runner.prepare_run(config.out_dir)
     started = datetime.now(timezone.utc)
-    command = [sys.executable, "-m", "pytest", "tests/barra", "-v", "-p", "no:cacheprovider"]
-    env = {**os.environ, "QE_BARRA_PROFILE": profile, "QE_EVIDENCE_DIR": str(out),
-           "QE_ACCEPTANCE_OUT": str(outcomes_path), "QE_BARRA_REF_EVERY": str(config.reference_every)}
+    extra_env = {"QE_BARRA_PROFILE": profile, "QE_EVIDENCE_DIR": str(out),
+                 "QE_BARRA_REF_EVERY": str(config.reference_every)}
     if config.days:
-        env["QE_BARRA_DAYS"] = str(config.days)
-    done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
-    log = (done.stdout + done.stderr).replace(sys.executable, "<python>").replace(str(ROOT), "<repo>")
-    (out / "test_log.txt").write_text(log)
-    outcomes = json.loads(outcomes_path.read_text()) if outcomes_path.exists() else []
+        extra_env["QE_BARRA_DAYS"] = str(config.days)
+    done, outcomes = runner.run_pytest("tests/barra", outcomes_path, extra_env, log_path=out / "test_log.txt")
     summary = run_barra(config)
     with Path(summary["errors_detail_csv"]).open() as handle:
         errors = list(csv.DictReader(handle))
     rows = correctness_rows(outcomes, summary, errors, profile)
-    with (out / "correctness.csv").open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
-    all_pass = (bool(rows) and all(r["actual_status"] == "PASS" and r["numeric_pass"] != "false" for r in rows)
-                and done.returncode == 0 and summary["numeric_tolerance_pass"])
-    manifest = json.loads((ROOT / "acceptance" / "run_manifest_template.json").read_text())
+    runner.write_csv(out / "correctness.csv", rows)
+    all_pass = runner.rows_pass(rows) and done.returncode == 0 and summary["numeric_tolerance_pass"]
     parity = summary["parity"]
     modes = {k: v for k, v in parity.items() if "semantic_exact" in v and not k.startswith("sequential")}
-    revision = _git_revision() or ""
-    rel = out.relative_to(ROOT) if out.is_relative_to(ROOT) else out
-    manifest.update(
-        run_id=f"barra-acceptance-{profile}-{started.strftime('%Y%m%dT%H%M%SZ')}", timestamp=started.isoformat(),
-        git_revision=revision or None,
-        environment={**environment(), "worker_threads": config.dask.threads_per_worker}, seed=config.seed,
-        scenario=[v.name for v in config.variants], profile=profile, config_ref=[str(config.source),
-                                                                                 "configs/lab.json"],
+    rel = runner.rel_path(out)
+    command = runner.pytest_cmd("tests/barra")
+    runner.write_manifest(
+        out, "barra", profile, started, worker_threads=config.dask.threads_per_worker,
+        git_rev=_git_revision() or None, seed=config.seed, scenario=[v.name for v in config.variants],
+        config_ref=[str(config.source), "configs/lab.json"],
         input_snapshot_ref=f"mock/generate.py barra {profile}, {config.shape['days']} days (rebuilt under "
-                           f"{config.work_dir.relative_to(ROOT) if config.work_dir.is_relative_to(ROOT) else 'the --out folder'})",
-        commands=[f"python -m quant_engine.acceptance --profile {profile} --case barra",
-                  " ".join(command[1:])],
+                           f"{runner.rel_path(config.work_dir) if config.work_dir.is_relative_to(ROOT) else 'the --out folder'})",
+        commands=[f"python -m quant_engine.acceptance --profile {profile} --case barra", " ".join(command[1:])],
         correctness_csv=f"{rel}/correctness.csv", timings_csv=f"{rel}/timings.csv",
         semantic_exact="PASS" if all_pass else "FAIL",
         numeric_tolerance="PASS" if summary["numeric_tolerance_pass"] else "FAIL",
@@ -150,8 +124,5 @@ def main_barra(profile: str, config_path: Path | None, out: Path | None = None) 
         [{"route_totals": summary["route_totals"]}],
         stop_reason=None if all_pass else "B rows failed; see test_log.txt",
         notes=SCOPE_NOTE + f" pytest exit code {done.returncode}.")
-    (out / "run_manifest.json").write_text(json.dumps(manifest, indent=2, default=str))
-    print(json.dumps({"all_barra_pass": all_pass, "rows": {f"{r['test_id']}:{r['variant']}": r["actual_status"]
-                                                           for r in rows}}, indent=2))
-    return 0 if all_pass else 1
+    return runner.emit_summary("all_barra_pass", all_pass, rows)
 

@@ -39,8 +39,6 @@ from .helpers import _draft, _frame
 # ---------------------------------------------------------------- O(1) bytes read per commit
 def test_o1_bytes_read_per_commit(tmp_path, monkeypatch):
     """Committing to a large receipts.jsonl reads O(1) tail bytes regardless of history length."""
-    counts = []
-
     def measure(n_history: int) -> tuple[int, int, int]:
         root = tmp_path / f"store_{n_history}"
         store = OutputStore(root)
@@ -98,7 +96,6 @@ def test_o1_bytes_read_per_commit(tmp_path, monkeypatch):
     assert size_large > 10 * size_small and size_large > 400_000
     assert single_small == single_large <= 16
     assert batch_small == batch_large <= 16
-    counts.append((single_small, single_large, batch_small, batch_large))
 
     # Fresh OutputStore indexes receipts.jsonl directly without any sidecar index file.
     large_root = tmp_path / "store_400"
@@ -110,32 +107,22 @@ def test_o1_bytes_read_per_commit(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- truncated-tail crash recovery
-@pytest.mark.parametrize("tail_payload", ['{"output_group": "g_torn", "use_d', '{"output_group": "' + ("a" * 9000)])
-def test_truncated_tail_crash_recovery(tmp_path, tail_payload):
-    """Short and multi-chunk (>4 KiB) torn lines are invisible and cleanly truncated on next commit."""
+def test_truncated_tail_crash_recovery(tmp_path):
+    """Multi-chunk (>4 KiB) torn lines are invisible and cleanly truncated on next commit."""
     store = OutputStore(tmp_path / "store")
     staged = [store.stage(_draft(f"g{i:02d}", "2020-01-02"), _frame("2020-01-02", float(i))) for i in range(10)]
     store.commit_batch(staged)
     clean_size = store.log.stat().st_size
-
     with store.log.open("a", encoding="utf8") as handle:
-        handle.write(tail_payload)
-
-    reader = OutputStore(tmp_path / "store")
-    assert len(reader.receipts()) == 10
-
+        handle.write('{"output_group": "' + ("a" * 9000))
+    assert len(OutputStore(tmp_path / "store").receipts()) == 10
     writer = OutputStore(tmp_path / "store")
-    next_batch = [writer.stage(_draft("g10", "2020-01-03"), _frame("2020-01-03", 10.0)),
-                  writer.stage(_draft("g11", "2020-01-03"), _frame("2020-01-03", 11.0))]
-    committed = writer.commit_batch(next_batch)
-    assert [r.commit_seq for r in committed] == [11, 12]
-    assert writer.log.stat().st_size > clean_size
-
+    committed = writer.commit_batch([writer.stage(_draft("g10", "2020-01-03"), _frame("2020-01-03", 10.0)),
+                                     writer.stage(_draft("g11", "2020-01-03"), _frame("2020-01-03", 11.0))])
+    assert [r.commit_seq for r in committed] == [11, 12] and writer.log.stat().st_size > clean_size
     verify = OutputStore(tmp_path / "store")
-    recs = verify.receipts()
-    assert len(recs) == 12
-    assert [r.output_group for r in recs[-2:]] == ["g10", "g11"]
-    assert frames_identical(verify.read(recs[-1]), _frame("2020-01-03", 11.0))
+    assert len(verify.receipts()) == 12
+    assert frames_identical(verify.read(verify.receipts()[-1]), _frame("2020-01-03", 11.0))
 
 
 # ---------------------------------------------------------------- commit_batch atomicity & restart

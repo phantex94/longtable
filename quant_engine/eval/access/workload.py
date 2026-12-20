@@ -349,6 +349,20 @@ def _window_rev(rec, dataset: str, day: str) -> str | None:
     return rev["overrides"].get(day, rev["default"]) if isinstance(rev, dict) else rev
 
 
+def _marks_present(frame: pl.DataFrame | None, cols: Sequence[str] = BASE_OUTPUTS) -> bool:
+    return frame is not None and all(f"{c}__filled" in frame.columns and f"{c}__absent" in frame.columns for c in cols)
+
+
+def _compare_col(va: np.ndarray, vb: np.ndarray, ics: list[float]) -> tuple[bool, float]:
+    nan_ok = bool(np.array_equal(np.isnan(va), np.isnan(vb)))
+    fin = np.isfinite(va) & np.isfinite(vb)
+    diff = float(np.max(np.abs(va[fin] - vb[fin]))) if fin.any() else 0.0
+    ic = _pearson_ic(va, vb)
+    if ic is not None:
+        ics.append(ic)
+    return nan_ok, diff
+
+
 def compare_stores_numeric(
     store_a_root: Path, groups_a: Sequence[str],
     store_b_root: Path, groups_b: Sequence[str],
@@ -357,80 +371,48 @@ def compare_stores_numeric(
     atol: float = 1e-10,
 ) -> dict:
     """Compare committed outputs across two stores (same or 10x1 vs 1x10 layout): statuses, max_abs_diff, Pearson IC."""
+    if col_pairs is None:
+        assert len(groups_a) == len(groups_b)
+        specs = [(ga, gb, None) for ga, gb in zip(groups_a, groups_b)]
+    else:
+        specs = [(ga, gb, (ca, cb)) for ga, ca, gb, cb in col_pairs]
     sa, sb = OutputStore(store_a_root), OutputStore(store_b_root)
-    status_exact = True
-    keys_exact = True
-    nan_exact = True
+    status_exact = keys_exact = nan_exact = True
     max_abs = 0.0
     ics: list[float] = []
     fresh_compared = 0
     status_mismatches: list[dict] = []
 
-    if col_pairs is None:
-        assert len(groups_a) == len(groups_b)
-        for d in days:
-            di = d.isoformat()
-            for ga, gb in zip(groups_a, groups_b):
-                ra, rb = sa.receipt(ga, di, snapshot), sb.receipt(gb, di, snapshot)
-                if ra is None or rb is None or ra.status != rb.status:
-                    status_exact = False
+    for d in days:
+        di = d.isoformat()
+        cache_a: dict[str, pl.DataFrame] = {}
+        cache_b: dict[str, pl.DataFrame] = {}
+        for ga, gb, col_pair in specs:
+            ra, rb = sa.receipt(ga, di, snapshot), sb.receipt(gb, di, snapshot)
+            if ra is None or rb is None or ra.status != rb.status:
+                status_exact = False
+                if col_pairs is None:
                     status_mismatches.append({"day": di, "a": ra.status.value if ra else None,
                                               "b": rb.status.value if rb else None})
-                    continue
-                if ra.status != Status.FRESH:
-                    continue
-                fa, fb = sa.read(ra), sb.read(rb)
-                if not fa["instrument_id"].equals(fb["instrument_id"]):
-                    keys_exact = False
-                    continue
-                out_cols = [c for c in fa.columns if c not in ("use_day", "instrument_id")
-                            and not c.endswith(("__filled", "__absent"))]
-                for c in out_cols:
-                    va, vb = fa[c].to_numpy(), fb[c].to_numpy()
-                    if not np.array_equal(np.isnan(va), np.isnan(vb)):
-                        nan_exact = False
-                    fin = np.isfinite(va) & np.isfinite(vb)
-                    if fin.any():
-                        diff = float(np.max(np.abs(va[fin] - vb[fin])))
-                        if diff > max_abs:
-                            max_abs = diff
-                    ic = _pearson_ic(va, vb)
-                    if ic is not None:
-                        ics.append(ic)
-                fresh_compared += 1
-    else:
-        # Cross-layout compare: e.g. 10 single-output groups vs 1 multi-output group
-        for d in days:
-            di = d.isoformat()
-            frames_a: dict[str, pl.DataFrame] = {}
-            frames_b: dict[str, pl.DataFrame] = {}
-            for ga, ca, gb, cb in col_pairs:
-                ra, rb = sa.receipt(ga, di, snapshot), sb.receipt(gb, di, snapshot)
-                if ra is None or rb is None or ra.status != rb.status:
-                    status_exact = False
-                    continue
-                if ra.status != Status.FRESH:
-                    continue
-                if ga not in frames_a:
-                    frames_a[ga] = sa.read(ra)
-                if gb not in frames_b:
-                    frames_b[gb] = sb.read(rb)
-                fa, fb = frames_a[ga], frames_b[gb]
-                if not fa["instrument_id"].equals(fb["instrument_id"]):
-                    keys_exact = False
-                    continue
-                va, vb = fa[ca].to_numpy(), fb[cb].to_numpy()
-                if not np.array_equal(np.isnan(va), np.isnan(vb)):
-                    nan_exact = False
-                fin = np.isfinite(va) & np.isfinite(vb)
-                if fin.any():
-                    diff = float(np.max(np.abs(va[fin] - vb[fin])))
-                    if diff > max_abs:
-                        max_abs = diff
-                ic = _pearson_ic(va, vb)
-                if ic is not None:
-                    ics.append(ic)
-                fresh_compared += 1
+                continue
+            if ra.status != Status.FRESH:
+                continue
+            if ga not in cache_a:
+                cache_a[ga] = sa.read(ra)
+            if gb not in cache_b:
+                cache_b[gb] = sb.read(rb)
+            fa, fb = cache_a[ga], cache_b[gb]
+            if not fa["instrument_id"].equals(fb["instrument_id"]):
+                keys_exact = False
+                continue
+            pairs = ([(c, c) for c in fa.columns if c not in ("use_day", "instrument_id")
+                      and not c.endswith(("__filled", "__absent"))] if col_pair is None else [col_pair])
+            for ca, cb in pairs:
+                ok, diff = _compare_col(fa[ca].to_numpy(), fb[cb].to_numpy(), ics)
+                nan_exact = nan_exact and ok
+                if diff > max_abs:
+                    max_abs = diff
+            fresh_compared += 1
 
     min_ic = min(ics) if ics else None
     mean_ic = float(np.mean(ics)) if ics else None
@@ -608,10 +590,7 @@ def _verify_b4_pit_checks(fixture_root: Path, store_root: Path, group_name: str,
         sanitized_nan_exact = False
         if rec is not None and rec.status == Status.FRESH:
             frame = store.read(rec)
-            marks_present = all(
-                f"{c}__filled" in frame.columns and f"{c}__absent" in frame.columns
-                for c in BASE_OUTPUTS
-            )
+            marks_present = _marks_present(frame)
             no_inf_emitted = all(not np.isinf(frame[c].to_numpy()).any() for c in BASE_OUTPUTS)
             sub = frame.filter(pl.col("instrument_id").is_in(item["instrument_ids"]))
             siblings_healthy = (
@@ -704,22 +683,249 @@ def _run_dask_topology(
     return merged, len(slices)
 
 
-def run_workload(cfg: WorkloadConfig) -> dict:
-    """Execute configured TC-B1..B5 benchmark cases and write CSV + JSON outputs under work_dir."""
-    t_suite = time.perf_counter()
-    for k, v in blas_env(cfg.threads).items():
-        os.environ[k] = v
+def _run_span_cfg(fixture_root: Path, store_root: Path, alphas, days: Sequence[date], cfg: WorkloadConfig, *,
+                  raw_budget_mb: float | None = None, block_days: int | None = None,
+                  preload_blocks: bool = True) -> dict:
+    return _run_span(
+        fixture_root, store_root, alphas, days,
+        raw_budget_mb=cfg.raw_budget_mb if raw_budget_mb is None else raw_budget_mb,
+        map_budget_mb=cfg.map_budget_mb, block_budget_mb=cfg.block_budget_mb,
+        block_days=cfg.block_days if block_days is None else block_days, preload_blocks=preload_blocks,
+    )
 
+
+def _run_b2(cfg: WorkloadConfig, fixture_root: Path, use_days: list[date], ideal_opens: int,
+            clean_store, rows: list[dict], details: dict) -> tuple[bool, Path | None, list[str]]:
+    ok = True
+    details["TC-B2"] = {}
+    b2_10_store: Path | None = None
+    b2_10_names: list[str] = []
+    for count in cfg.b2_alpha_counts:
+        _log(f"[workload] running TC-B2 ({count} independent alphas x 1 output)...")
+        alphas_b2 = make_single_alphas(count, cfg.fixture.backdays, prefix=f"b2_{count}")
+        s_b2 = clean_store(f"tc_b2_{count}")
+        r_b2 = _run_span_cfg(fixture_root, s_b2, alphas_b2, use_days, cfg)
+        row = _row_from_run(case_id="TC-B2", variant=f"{count}x1", topology="single_process",
+                            alphas_n=count, outputs_per_alpha=1, cfg=cfg, workers=1, shards=1,
+                            run=r_b2, ideal_opens=ideal_opens, store_root=s_b2)
+        rows.append(row)
+        details["TC-B2"][f"{count}x1"] = row
+        if count == 10:
+            b2_10_store, b2_10_names = s_b2, [a.meta.name for a in alphas_b2]
+        ok = ok and row["fresh_group_days"] == count * cfg.fixture.days
+        _log(f"[workload] TC-B2 {count}x1 done: {row['total_wall_ms']:.0f} ms total, "
+             f"{row['median_day_ms']:.1f} ms/day, files={row['output_files']}")
+    return ok, b2_10_store, b2_10_names
+
+
+def _run_b3(cfg: WorkloadConfig, fixture_root: Path, use_days: list[date], ideal_opens: int, snap: str,
+            clean_store, single_runs: dict, b2_10_store: Path | None, b2_10_names: list[str],
+            rows: list[dict], details: dict) -> bool:
+    ok = True
+    details["TC-B3"] = {}
+    variants = ("loop", "vec") if "TC-B3" in cfg.cases else ("vec",)
+    b3_stores: dict[str, Path] = {}
+    for variant in variants:
+        _log(f"[workload] running TC-B3 (1 alpha x 10 outputs, {variant})...")
+        alpha_b3 = make_multi_alpha(cfg.fixture.backdays, name=f"b3_{variant}", variant=variant, allow_inf=False)
+        s_b3 = clean_store(f"tc_b3_{variant}")
+        r_b3 = _run_span_cfg(fixture_root, s_b3, [alpha_b3], use_days, cfg)
+        b3_stores[variant] = s_b3
+        if variant == "vec":
+            single_runs["b3"] = r_b3
+        if "TC-B3" not in cfg.cases:
+            continue
+        parity, notes = None, ""
+        if b2_10_store is not None and len(b2_10_names) == 10:
+            pairs = [(b2_10_names[j], f"sig_{j:02d}", f"b3_{variant}", BASE_OUTPUTS[j]) for j in range(10)]
+            parity = compare_stores_numeric(b2_10_store, b2_10_names, s_b3, [f"b3_{variant}"],
+                                            use_days, snap, col_pairs=pairs)
+            notes = "vs_TC-B2_10x1"
+        elif variant == "vec" and "loop" in b3_stores:
+            parity = compare_stores_numeric(b3_stores["loop"], ["b3_loop"], s_b3, ["b3_vec"], use_days, snap)
+            notes = "vs_TC-B3_loop"
+        if parity is not None and not parity["parity_ok"]:
+            ok = False
+        row = _row_from_run(case_id="TC-B3", variant=f"1x10_{variant}", topology="single_process",
+                            alphas_n=1, outputs_per_alpha=10, cfg=cfg, workers=1, shards=1,
+                            run=r_b3, ideal_opens=ideal_opens, store_root=s_b3, parity=parity, notes=notes)
+        b3_store = OutputStore(s_b3)
+        b3_rec = b3_store.receipt(f"b3_{variant}", use_days[0].isoformat(), snap)
+        b3_marks_ok = _marks_present(b3_store.read(b3_rec) if b3_rec is not None else None)
+        rows.append(row)
+        details["TC-B3"][f"1x10_{variant}"] = {**row, "parity_detail": parity, "marks_present": b3_marks_ok}
+        ok = ok and row["fresh_group_days"] == cfg.fixture.days and b3_marks_ok
+        _log(f"[workload] TC-B3 {variant} done: {row['total_wall_ms']:.0f} ms total, "
+             f"{row['median_day_ms']:.1f} ms/day, files={row['output_files']}, parity_ok={row['parity_ok']}")
+    if "TC-B3" in cfg.cases and "loop" in b3_stores and "vec" in b3_stores:
+        loop_vs_vec = compare_stores_numeric(b3_stores["loop"], ["b3_loop"], b3_stores["vec"], ["b3_vec"],
+                                             use_days, snap)
+        details["TC-B3"]["loop_vs_vec_parity"] = loop_vs_vec
+        ok = ok and loop_vs_vec["parity_ok"]
+    return ok
+
+
+def _run_b4(cfg: WorkloadConfig, fixture_root: Path, use_days: list[date], ideal_opens: int, snap: str,
+            manifest: dict, clean_store, rows: list[dict], details: dict) -> bool:
+    _log(f"[workload] running TC-B4 (edge-case stress: D4 rev, late known_at, +/-inf, "
+         f"raw_budget={cfg.b4_raw_budget_mb} MB)...")
+    alpha_b4 = make_multi_alpha(cfg.fixture.backdays, name="b4_stress", variant="vec", allow_inf=True)
+    s_b4_full = clean_store("tc_b4_full")
+    r_b4_full = _run_span_cfg(fixture_root, s_b4_full, [alpha_b4], use_days, cfg, raw_budget_mb=cfg.b4_raw_budget_mb)
+    pit_checks = _verify_b4_pit_checks(fixture_root, s_b4_full, "b4_stress", manifest)
+    parity_days = _select_b4_parity_days(use_days, manifest, cfg.b4_parity_days)
+    s_b4_inc = clean_store("tc_b4_incremental")
+    t_inc = time.perf_counter()
+    inc_walls = [w for d in parity_days for w in _run_span_cfg(
+        fixture_root, s_b4_inc, [alpha_b4], [d], cfg,
+        raw_budget_mb=cfg.b4_raw_budget_mb, block_days=1, preload_blocks=False,
+    )["day_walls_ms"]]
+    b4_parity = compare_stores_numeric(s_b4_full, ["b4_stress"], s_b4_inc, ["b4_stress"], parity_days, snap)
+    b4_note = (f"raw_budget_mb={cfg.b4_raw_budget_mb}; inf_sanitized_total={pit_checks['inf_sanitized_total']}; "
+               f"marks_ok={pit_checks['marks_present_ok']}; parity_days={len(parity_days)}")
+    row_b4 = _row_from_run(case_id="TC-B4", variant="1x10_stress", topology="single_process",
+                           alphas_n=1, outputs_per_alpha=10, cfg=cfg, workers=1, shards=1,
+                           run=r_b4_full, ideal_opens=ideal_opens, store_root=s_b4_full,
+                           parity=b4_parity, notes=b4_note)
+    rows.append(row_b4)
+    details["TC-B4"] = {
+        **row_b4, "pit_checks": pit_checks, "incremental_parity": b4_parity,
+        "incremental_days": [d.isoformat() for d in parity_days],
+        "incremental_wall_ms": round((time.perf_counter() - t_inc) * 1e3, 2),
+        "incremental_median_day_ms": round(float(np.median(inc_walls)), 3) if inc_walls else 0.0,
+    }
+    _log(f"[workload] TC-B4 done: {row_b4['total_wall_ms']:.0f} ms, fresh={row_b4['fresh_group_days']}/{cfg.fixture.days}, "
+         f"quarantined={row_b4['quarantined_group_days']}, inf_sanitized={pit_checks['inf_sanitized_total']}, "
+         f"raw_evictions={row_b4['raw_evictions']}, rev_pit={pit_checks['d4_revision_pit_ok']}, "
+         f"late_pit={pit_checks['d4_late_known_at_pit_ok']}, parity_ok={b4_parity['parity_ok']}")
+    return (pit_checks["d4_revision_pit_ok"] and pit_checks["d4_late_known_at_pit_ok"]
+            and pit_checks["inf_sanitized_ok"] and pit_checks["marks_present_ok"]
+            and row_b4["quarantined_group_days"] == 0 and row_b4["fresh_group_days"] == cfg.fixture.days
+            and b4_parity["parity_ok"] and b4_parity["max_abs_diff"] == 0.0
+            and (b4_parity["min_pearson_ic"] is None or b4_parity["min_pearson_ic"] >= 0.999999))
+
+
+def _run_b5(cfg: WorkloadConfig, fixture_root: Path, use_days: list[date], ideal_opens: int, snap: str,
+            clean_store, stores: dict, single_runs: dict, rows: list[dict], details: dict) -> bool:
+    ok = True
+    details["TC-B5"] = {}
+    _log("[workload] running TC-B5 B5_heavy_1x1 / single_process...")
+    s_b5h = clean_store("tc_b5_heavy_single")
+    single_runs["b5_heavy"] = _run_span_cfg(
+        fixture_root, s_b5h, make_heavy_single_alphas(1, cfg.fixture.backdays, prefix="b5_heavy"), use_days, cfg,
+    )
+    _log(f"[workload] starting LocalCluster(workers={cfg.dask_workers}, processes=True) for TC-B5...")
+    with local_client(cfg.dask_workers, cfg.threads) as client:
+        client.run(lambda: __import__("quant_engine.eval.access.workload"))
+        for kind, label, out_n, ref_tag, group_name, atol in (
+            ("b1", "B1_1x1", 1, "tc_b1", "b1_000", 1e-10),
+            ("b3", "B3_1x10_vec", 10, "tc_b3_vec", "b3_vec", 1e-10),
+            ("b5_heavy", "B5_heavy_1x1", 1, "tc_b5_heavy_single", "b5_heavy_000", 1e-12),
+        ):
+            ref_run = single_runs[kind]
+            ref_row = _row_from_run(case_id="TC-B5", variant=label, topology="single_process",
+                                    alphas_n=1, outputs_per_alpha=out_n, cfg=cfg, workers=1, shards=1,
+                                    run=ref_run, ideal_opens=ideal_opens, store_root=stores[ref_tag],
+                                    speedup_vs_single=1.0, scheduling_ms=0.0, notes="baseline_single_process")
+            rows.append(ref_row)
+            details["TC-B5"][f"{label}:single_process"] = ref_row
+            ok = ok and ref_row["fresh_group_days"] == cfg.fixture.days
+            for topo in ("dask_cold_shards", "dask_contiguous_ranges"):
+                _log(f"[workload] running TC-B5 {label} / {topo}...")
+                s_topo = clean_store(f"tc_b5_{kind}_{topo}")
+                merged, n_shards = _run_dask_topology(
+                    fixture_root=fixture_root, store_root=s_topo, kind=kind, cfg=cfg,
+                    use_days=use_days, topology=topo, client=client,
+                )
+                parity = compare_stores_numeric(stores[ref_tag], [group_name], s_topo, [group_name],
+                                                use_days, snap, atol=atol)
+                speedup = ref_run["total_wall_ms"] / max(merged["total_wall_ms"], 1e-6)
+                row_t = _row_from_run(case_id="TC-B5", variant=label, topology=topo,
+                                      alphas_n=1, outputs_per_alpha=out_n, cfg=cfg,
+                                      workers=cfg.dask_workers, shards=n_shards, run=merged,
+                                      ideal_opens=ideal_opens, store_root=s_topo, parity=parity,
+                                      speedup_vs_single=speedup, notes=f"vs_single_process; shards={n_shards}")
+                rows.append(row_t)
+                details["TC-B5"][f"{label}:{topo}"] = {**row_t, "parity_detail": parity}
+                ok = ok and parity["parity_ok"] and row_t["fresh_group_days"] == cfg.fixture.days
+                _log(f"[workload] TC-B5 {label}/{topo} done: {row_t['total_wall_ms']:.0f} ms "
+                     f"(speedup={row_t['speedup_vs_single']}x), opens={row_t['opens']} (halo={row_t['halo_ratio']}x), "
+                     f"agg_rss={row_t['aggregate_rss_mb']} MB, parity_ok={parity['parity_ok']}")
+    return ok
+
+
+def _run_b6(cfg: WorkloadConfig, fixture_root: Path, use_days: list[date], snap: str,
+            clean_store, rows: list[dict], details: dict) -> bool:
+    ok = True
+    details["TC-B6"] = {}
+    b6_alphas = make_heavy_single_alphas(cfg.b6_alphas, cfg.fixture.backdays, prefix="b6_heavy")
+    b6_groups = tuple(a.meta.name for a in b6_alphas)
+    _log(f"[workload] starting LocalCluster(workers={cfg.dask_workers}, processes=True) for TC-B6 "
+         f"({cfg.b6_alphas} heavy alphas, windows={list(cfg.b6_short_days)}d)...")
+    with local_client(cfg.dask_workers, cfg.threads) as client:
+        client.run(lambda: __import__("quant_engine.eval.access.workload"))
+        for w_days in cfg.b6_short_days:
+            span_days = use_days[-w_days:]
+            ideal_w = _ideal_opens(fixture_root, b6_alphas[:1], span_days)
+            variant = f"heavy_{cfg.b6_alphas}x1_{w_days}d"
+            _log(f"[workload] running TC-B6 {variant} / single_process_shared_day...")
+            s_single = clean_store(f"tc_b6_{w_days}d_single")
+            r_single = _run_span_cfg(fixture_root, s_single, b6_alphas, span_days, cfg)
+            row_single = _row_from_run(
+                case_id="TC-B6", variant=variant, topology="single_process_shared_day",
+                alphas_n=cfg.b6_alphas, outputs_per_alpha=1, cfg=cfg, workers=1, shards=1,
+                run=r_single, ideal_opens=ideal_w, store_root=s_single, use_days=w_days,
+                speedup_vs_single=1.0, scheduling_ms=0.0, notes="baseline_single_process",
+            )
+            rows.append(row_single)
+            details["TC-B6"][f"{variant}:single_process_shared_day"] = row_single
+            ok = ok and row_single["fresh_group_days"] == cfg.b6_alphas * w_days
+            _log(f"[workload] TC-B6 {variant}/single_process_shared_day: {row_single['total_wall_ms']:.0f} ms "
+                 f"({row_single['wall_ms_per_day']:.1f} ms/day), opens={row_single['opens']} "
+                 f"(halo={row_single['halo_ratio']}x)")
+            for topo, chunks in (("dask_1_alpha_per_task", len(b6_groups)), ("dask_chunked_shared_day", None)):
+                _log(f"[workload] running TC-B6 {variant} / {topo}...")
+                s_arm = clean_store(f"tc_b6_{w_days}d_{topo}")
+                factory = _HeavyAlphaEngineFactory(
+                    fixture_root=str(fixture_root), store_root=str(s_arm),
+                    backdays=cfg.fixture.backdays, prefix="b6_heavy", total_alphas=cfg.b6_alphas,
+                    raw_budget_mb=cfg.raw_budget_mb, map_budget_mb=cfg.map_budget_mb,
+                    block_budget_mb=cfg.block_budget_mb,
+                )
+                res_arm = run_groups_dask(client, factory, b6_groups, span_days,
+                                          chunks=chunks, read_mode="shared_day", block_days=cfg.block_days)
+                parity = compare_stores_numeric(s_single, b6_groups, s_arm, b6_groups, span_days, snap, atol=1e-12)
+                speedup = r_single["total_wall_ms"] / max(res_arm["wall_ms"], 1e-6)
+                row_arm = _row_from_run(
+                    case_id="TC-B6", variant=variant, topology=topo,
+                    alphas_n=cfg.b6_alphas, outputs_per_alpha=1, cfg=cfg,
+                    workers=cfg.dask_workers, shards=res_arm["tasks"],
+                    run=_run_dict_from_dask_groups(res_arm), ideal_opens=ideal_w, store_root=s_arm,
+                    parity=parity, use_days=w_days, speedup_vs_single=speedup,
+                    notes=f"vs_single_process; tasks={res_arm['tasks']}",
+                )
+                rows.append(row_arm)
+                details["TC-B6"][f"{variant}:{topo}"] = {**row_arm, "parity_detail": parity}
+                ok = ok and parity["parity_ok"] and row_arm["fresh_group_days"] == cfg.b6_alphas * w_days
+                _log(f"[workload] TC-B6 {variant}/{topo}: {row_arm['total_wall_ms']:.0f} ms "
+                     f"({row_arm['wall_ms_per_day']:.1f} ms/day, speedup={row_arm['speedup_vs_single']}x, "
+                     f"sched={row_arm['scheduling_ms']} ms), opens={row_arm['opens']} "
+                     f"(halo={row_arm['halo_ratio']}x), agg_rss={row_arm['aggregate_rss_mb']} MB, "
+                     f"parity_ok={parity['parity_ok']}")
+    return ok
+
+
+def run_workload(cfg: WorkloadConfig) -> dict:
+    """Execute configured TC-B1..B6 benchmark cases and write CSV + JSON outputs under work_dir."""
+    t_suite = time.perf_counter()
+    os.environ.update(blas_env(cfg.threads))
     cfg.work_dir.mkdir(parents=True, exist_ok=True)
     fx = cfg.fixture
     fixture_root = cfg.work_dir / f"fixture_n{fx.tickers}_d{fx.days}_w{fx.backdays}"
     _log(f"[workload] building/reusing fixture at {fixture_root} ...")
     manifest = build_workload_fixture(fixture_root, fx)
-    cal = Calendar.from_json(fixture_root / "calendar.json")
-    use_days = _use_days(cal, fx)
+    use_days = _use_days(Calendar.from_json(fixture_root / "calendar.json"), fx)
     snap = fixture_root.name
-
-    # Compute ideal single-pass opens once (all 5 datasets share the same physical partition set)
     b1_alphas = make_single_alphas(1, fx.backdays, prefix="b1")
     ideal_opens = _ideal_opens(fixture_root, b1_alphas, use_days)
     _log(f"[workload] fixture ready ({manifest['parquet_files']} files, "
@@ -737,13 +943,10 @@ def run_workload(cfg: WorkloadConfig) -> dict:
         stores[tag] = p
         return p
 
-    # ------------------------------------------------------------------ TC-B1
     if "TC-B1" in cfg.cases or "TC-B5" in cfg.cases:
         _log("[workload] running TC-B1 (1 alpha x 1 output, single_process)...")
         s_b1 = clean_store("tc_b1")
-        r_b1 = _run_span(fixture_root, s_b1, b1_alphas, use_days, raw_budget_mb=cfg.raw_budget_mb,
-                         map_budget_mb=cfg.map_budget_mb, block_budget_mb=cfg.block_budget_mb,
-                         block_days=cfg.block_days)
+        r_b1 = _run_span_cfg(fixture_root, s_b1, b1_alphas, use_days, cfg)
         single_runs["b1"] = r_b1
         if "TC-B1" in cfg.cases:
             row = _row_from_run(case_id="TC-B1", variant="1x1", topology="single_process",
@@ -751,280 +954,25 @@ def run_workload(cfg: WorkloadConfig) -> dict:
                                 run=r_b1, ideal_opens=ideal_opens, store_root=s_b1)
             rows.append(row)
             details["TC-B1"] = row
-            if row["fresh_group_days"] != fx.days:
-                all_checks_ok = False
+            all_checks_ok = all_checks_ok and row["fresh_group_days"] == fx.days
             _log(f"[workload] TC-B1 done: {row['total_wall_ms']:.0f} ms total, "
                  f"{row['median_day_ms']:.1f} ms/day, opens={row['opens']} (halo={row['halo_ratio']}x)")
 
-    # ------------------------------------------------------------------ TC-B2
-    b2_10_store: Path | None = None
-    b2_10_names: list[str] = []
+    b2_10_store, b2_10_names = None, []
     if "TC-B2" in cfg.cases:
-        details["TC-B2"] = {}
-        for count in cfg.b2_alpha_counts:
-            _log(f"[workload] running TC-B2 ({count} independent alphas x 1 output)...")
-            alphas_b2 = make_single_alphas(count, fx.backdays, prefix=f"b2_{count}")
-            s_b2 = clean_store(f"tc_b2_{count}")
-            r_b2 = _run_span(fixture_root, s_b2, alphas_b2, use_days, raw_budget_mb=cfg.raw_budget_mb,
-                             map_budget_mb=cfg.map_budget_mb, block_budget_mb=cfg.block_budget_mb,
-                             block_days=cfg.block_days)
-            row = _row_from_run(case_id="TC-B2", variant=f"{count}x1", topology="single_process",
-                                alphas_n=count, outputs_per_alpha=1, cfg=cfg, workers=1, shards=1,
-                                run=r_b2, ideal_opens=ideal_opens, store_root=s_b2)
-            rows.append(row)
-            details["TC-B2"][f"{count}x1"] = row
-            if count == 10:
-                b2_10_store = s_b2
-                b2_10_names = [a.meta.name for a in alphas_b2]
-            if row["fresh_group_days"] != count * fx.days:
-                all_checks_ok = False
-            _log(f"[workload] TC-B2 {count}x1 done: {row['total_wall_ms']:.0f} ms total, "
-                 f"{row['median_day_ms']:.1f} ms/day, files={row['output_files']}")
-
-    # ------------------------------------------------------------------ TC-B3
+        b2_ok, b2_10_store, b2_10_names = _run_b2(cfg, fixture_root, use_days, ideal_opens, clean_store, rows, details)
+        all_checks_ok = all_checks_ok and b2_ok
     if "TC-B3" in cfg.cases or "TC-B5" in cfg.cases:
-        details["TC-B3"] = {}
-        variants = ("loop", "vec") if "TC-B3" in cfg.cases else ("vec",)
-        b3_stores: dict[str, Path] = {}
-        for variant in variants:
-            _log(f"[workload] running TC-B3 (1 alpha x 10 outputs, {variant})...")
-            alpha_b3 = make_multi_alpha(fx.backdays, name=f"b3_{variant}", variant=variant, allow_inf=False)
-            s_b3 = clean_store(f"tc_b3_{variant}")
-            r_b3 = _run_span(fixture_root, s_b3, [alpha_b3], use_days, raw_budget_mb=cfg.raw_budget_mb,
-                             map_budget_mb=cfg.map_budget_mb, block_budget_mb=cfg.block_budget_mb,
-                             block_days=cfg.block_days)
-            b3_stores[variant] = s_b3
-            if variant == "vec":
-                single_runs["b3"] = r_b3
-            if "TC-B3" in cfg.cases:
-                parity = None
-                notes = ""
-                if b2_10_store is not None and len(b2_10_names) == 10:
-                    pairs = [(b2_10_names[j], f"sig_{j:02d}", f"b3_{variant}", BASE_OUTPUTS[j]) for j in range(10)]
-                    parity = compare_stores_numeric(b2_10_store, b2_10_names, s_b3, [f"b3_{variant}"],
-                                                    use_days, snap, col_pairs=pairs)
-                    notes = f"vs_TC-B2_10x1"
-                    if not parity["parity_ok"]:
-                        all_checks_ok = False
-                elif variant == "vec" and "loop" in b3_stores:
-                    parity = compare_stores_numeric(b3_stores["loop"], ["b3_loop"], s_b3, ["b3_vec"],
-                                                    use_days, snap)
-                    notes = "vs_TC-B3_loop"
-                    if not parity["parity_ok"]:
-                        all_checks_ok = False
-                row = _row_from_run(case_id="TC-B3", variant=f"1x10_{variant}", topology="single_process",
-                                    alphas_n=1, outputs_per_alpha=10, cfg=cfg, workers=1, shards=1,
-                                    run=r_b3, ideal_opens=ideal_opens, store_root=s_b3, parity=parity, notes=notes)
-                b3_store = OutputStore(s_b3)
-                b3_rec = b3_store.receipt(f"b3_{variant}", use_days[0].isoformat(), snap)
-                b3_frame = b3_store.read(b3_rec) if b3_rec is not None else None
-                b3_marks_ok = (
-                    b3_frame is not None
-                    and all(f"{c}__filled" in b3_frame.columns and f"{c}__absent" in b3_frame.columns
-                            for c in BASE_OUTPUTS)
-                )
-                rows.append(row)
-                details["TC-B3"][f"1x10_{variant}"] = {**row, "parity_detail": parity, "marks_present": b3_marks_ok}
-                if row["fresh_group_days"] != fx.days or not b3_marks_ok:
-                    all_checks_ok = False
-                _log(f"[workload] TC-B3 {variant} done: {row['total_wall_ms']:.0f} ms total, "
-                     f"{row['median_day_ms']:.1f} ms/day, files={row['output_files']}, parity_ok={row['parity_ok']}")
-        if "TC-B3" in cfg.cases and "loop" in b3_stores and "vec" in b3_stores:
-            loop_vs_vec = compare_stores_numeric(b3_stores["loop"], ["b3_loop"], b3_stores["vec"], ["b3_vec"],
-                                                 use_days, snap)
-            details["TC-B3"]["loop_vs_vec_parity"] = loop_vs_vec
-            if not loop_vs_vec["parity_ok"]:
-                all_checks_ok = False
-
-    # ------------------------------------------------------------------ TC-B4
+        all_checks_ok = _run_b3(cfg, fixture_root, use_days, ideal_opens, snap, clean_store,
+                                single_runs, b2_10_store, b2_10_names, rows, details) and all_checks_ok
     if "TC-B4" in cfg.cases:
-        _log(f"[workload] running TC-B4 (edge-case stress: D4 rev, late known_at, +/-inf, "
-             f"raw_budget={cfg.b4_raw_budget_mb} MB)...")
-        alpha_b4 = make_multi_alpha(fx.backdays, name="b4_stress", variant="vec", allow_inf=True)
-        s_b4_full = clean_store("tc_b4_full")
-        r_b4_full = _run_span(fixture_root, s_b4_full, [alpha_b4], use_days, raw_budget_mb=cfg.b4_raw_budget_mb,
-                              map_budget_mb=cfg.map_budget_mb, block_budget_mb=cfg.block_budget_mb,
-                              block_days=cfg.block_days)
-        pit_checks = _verify_b4_pit_checks(fixture_root, s_b4_full, "b4_stress", manifest)
-
-        # Daily-incremental parity arm: fresh Engine per day on selected stress slice
-        parity_days = _select_b4_parity_days(use_days, manifest, cfg.b4_parity_days)
-        s_b4_inc = clean_store("tc_b4_incremental")
-        t_inc = time.perf_counter()
-        inc_walls = []
-        for d in parity_days:
-            r_day = _run_span(fixture_root, s_b4_inc, [alpha_b4], [d], raw_budget_mb=cfg.b4_raw_budget_mb,
-                              map_budget_mb=cfg.map_budget_mb, block_budget_mb=cfg.block_budget_mb,
-                              block_days=1, preload_blocks=False)
-            inc_walls.extend(r_day["day_walls_ms"])
-        b4_parity = compare_stores_numeric(s_b4_full, ["b4_stress"], s_b4_inc, ["b4_stress"], parity_days, snap)
-        b4_note = (f"raw_budget_mb={cfg.b4_raw_budget_mb}; inf_sanitized_total={pit_checks['inf_sanitized_total']}; "
-                   f"marks_ok={pit_checks['marks_present_ok']}; parity_days={len(parity_days)}")
-        row_b4 = _row_from_run(case_id="TC-B4", variant="1x10_stress", topology="single_process",
-                               alphas_n=1, outputs_per_alpha=10, cfg=cfg, workers=1, shards=1,
-                               run=r_b4_full, ideal_opens=ideal_opens, store_root=s_b4_full,
-                               parity=b4_parity, notes=b4_note)
-        b4_ok = (
-            pit_checks["d4_revision_pit_ok"]
-            and pit_checks["d4_late_known_at_pit_ok"]
-            and pit_checks["inf_sanitized_ok"]
-            and pit_checks["marks_present_ok"]
-            and row_b4["quarantined_group_days"] == 0
-            and row_b4["fresh_group_days"] == fx.days
-            and b4_parity["parity_ok"]
-            and b4_parity["max_abs_diff"] == 0.0
-            and (b4_parity["min_pearson_ic"] is None or b4_parity["min_pearson_ic"] >= 0.999999)
-        )
-        if not b4_ok:
-            all_checks_ok = False
-        rows.append(row_b4)
-        details["TC-B4"] = {
-            **row_b4,
-            "pit_checks": pit_checks,
-            "incremental_parity": b4_parity,
-            "incremental_days": [d.isoformat() for d in parity_days],
-            "incremental_wall_ms": round((time.perf_counter() - t_inc) * 1e3, 2),
-            "incremental_median_day_ms": round(float(np.median(inc_walls)), 3) if inc_walls else 0.0,
-        }
-        _log(f"[workload] TC-B4 done: {row_b4['total_wall_ms']:.0f} ms, fresh={row_b4['fresh_group_days']}/{fx.days}, "
-             f"quarantined={row_b4['quarantined_group_days']}, inf_sanitized={pit_checks['inf_sanitized_total']}, "
-             f"raw_evictions={row_b4['raw_evictions']}, rev_pit={pit_checks['d4_revision_pit_ok']}, "
-             f"late_pit={pit_checks['d4_late_known_at_pit_ok']}, parity_ok={b4_parity['parity_ok']}")
-
-    # ------------------------------------------------------------------ TC-B5
+        all_checks_ok = _run_b4(cfg, fixture_root, use_days, ideal_opens, snap, manifest,
+                                clean_store, rows, details) and all_checks_ok
     if "TC-B5" in cfg.cases:
-        details["TC-B5"] = {}
-        _log("[workload] running TC-B5 B5_heavy_1x1 / single_process...")
-        b5_heavy_alphas = make_heavy_single_alphas(1, fx.backdays, prefix="b5_heavy")
-        s_b5h = clean_store("tc_b5_heavy_single")
-        single_runs["b5_heavy"] = _run_span(
-            fixture_root, s_b5h, b5_heavy_alphas, use_days,
-            raw_budget_mb=cfg.raw_budget_mb, map_budget_mb=cfg.map_budget_mb,
-            block_budget_mb=cfg.block_budget_mb, block_days=cfg.block_days,
-        )
-
-        _log(f"[workload] starting LocalCluster(workers={cfg.dask_workers}, processes=True) for TC-B5...")
-        with local_client(cfg.dask_workers, cfg.threads) as client:
-            client.run(lambda: __import__("quant_engine.eval.access.workload"))
-            for kind, label, out_n, ref_tag, group_name, atol in (
-                ("b1", "B1_1x1", 1, "tc_b1", "b1_000", 1e-10),
-                ("b3", "B3_1x10_vec", 10, "tc_b3_vec", "b3_vec", 1e-10),
-                ("b5_heavy", "B5_heavy_1x1", 1, "tc_b5_heavy_single", "b5_heavy_000", 1e-12),
-            ):
-                # Record single-process reference row for TC-B5 table
-                ref_run = single_runs[kind]
-                ref_row = _row_from_run(case_id="TC-B5", variant=label, topology="single_process",
-                                        alphas_n=1, outputs_per_alpha=out_n, cfg=cfg, workers=1, shards=1,
-                                        run=ref_run, ideal_opens=ideal_opens, store_root=stores[ref_tag],
-                                        speedup_vs_single=1.0, scheduling_ms=0.0,
-                                        notes="baseline_single_process")
-                rows.append(ref_row)
-                details["TC-B5"][f"{label}:single_process"] = ref_row
-                if ref_row["fresh_group_days"] != fx.days:
-                    all_checks_ok = False
-
-                for topo in ("dask_cold_shards", "dask_contiguous_ranges"):
-                    _log(f"[workload] running TC-B5 {label} / {topo}...")
-                    s_topo = clean_store(f"tc_b5_{kind}_{topo}")
-                    merged, n_shards = _run_dask_topology(
-                        fixture_root=fixture_root, store_root=s_topo, kind=kind, cfg=cfg,
-                        use_days=use_days, topology=topo, client=client,
-                    )
-                    parity = compare_stores_numeric(stores[ref_tag], [group_name], s_topo, [group_name],
-                                                    use_days, snap, atol=atol)
-                    if not parity["parity_ok"]:
-                        all_checks_ok = False
-                    speedup = ref_run["total_wall_ms"] / max(merged["total_wall_ms"], 1e-6)
-                    row_t = _row_from_run(case_id="TC-B5", variant=label, topology=topo,
-                                          alphas_n=1, outputs_per_alpha=out_n, cfg=cfg,
-                                          workers=cfg.dask_workers, shards=n_shards,
-                                          run=merged, ideal_opens=ideal_opens, store_root=s_topo,
-                                          parity=parity, speedup_vs_single=speedup,
-                                          notes=f"vs_single_process; shards={n_shards}")
-                    rows.append(row_t)
-                    details["TC-B5"][f"{label}:{topo}"] = {**row_t, "parity_detail": parity}
-                    if row_t["fresh_group_days"] != fx.days:
-                        all_checks_ok = False
-                    _log(f"[workload] TC-B5 {label}/{topo} done: {row_t['total_wall_ms']:.0f} ms "
-                         f"(speedup={row_t['speedup_vs_single']}x), "
-                         f"opens={row_t['opens']} (halo={row_t['halo_ratio']}x), "
-                         f"agg_rss={row_t['aggregate_rss_mb']} MB, parity_ok={parity['parity_ok']}")
-
-    # ------------------------------------------------------------------ TC-B6
+        all_checks_ok = _run_b5(cfg, fixture_root, use_days, ideal_opens, snap, clean_store,
+                                stores, single_runs, rows, details) and all_checks_ok
     if "TC-B6" in cfg.cases:
-        details["TC-B6"] = {}
-        b6_alphas = make_heavy_single_alphas(cfg.b6_alphas, fx.backdays, prefix="b6_heavy")
-        b6_groups = tuple(a.meta.name for a in b6_alphas)
-
-        _log(f"[workload] starting LocalCluster(workers={cfg.dask_workers}, processes=True) for TC-B6 "
-             f"({cfg.b6_alphas} heavy alphas, windows={list(cfg.b6_short_days)}d)...")
-        with local_client(cfg.dask_workers, cfg.threads) as client:
-            client.run(lambda: __import__("quant_engine.eval.access.workload"))
-            for w_days in cfg.b6_short_days:
-                span_days = use_days[-w_days:]
-                ideal_w = _ideal_opens(fixture_root, b6_alphas[:1], span_days)
-                variant = f"heavy_{cfg.b6_alphas}x1_{w_days}d"
-
-                _log(f"[workload] running TC-B6 {variant} / single_process_shared_day...")
-                s_single = clean_store(f"tc_b6_{w_days}d_single")
-                r_single = _run_span(
-                    fixture_root, s_single, b6_alphas, span_days,
-                    raw_budget_mb=cfg.raw_budget_mb, map_budget_mb=cfg.map_budget_mb,
-                    block_budget_mb=cfg.block_budget_mb, block_days=cfg.block_days,
-                )
-                row_single = _row_from_run(
-                    case_id="TC-B6", variant=variant, topology="single_process_shared_day",
-                    alphas_n=cfg.b6_alphas, outputs_per_alpha=1, cfg=cfg, workers=1, shards=1,
-                    run=r_single, ideal_opens=ideal_w, store_root=s_single, use_days=w_days,
-                    speedup_vs_single=1.0, scheduling_ms=0.0, notes="baseline_single_process",
-                )
-                rows.append(row_single)
-                details["TC-B6"][f"{variant}:single_process_shared_day"] = row_single
-                if row_single["fresh_group_days"] != cfg.b6_alphas * w_days:
-                    all_checks_ok = False
-                _log(f"[workload] TC-B6 {variant}/single_process_shared_day: {row_single['total_wall_ms']:.0f} ms "
-                     f"({row_single['wall_ms_per_day']:.1f} ms/day), opens={row_single['opens']} "
-                     f"(halo={row_single['halo_ratio']}x)")
-
-                for topo, chunks in (
-                    ("dask_1_alpha_per_task", len(b6_groups)),
-                    ("dask_chunked_shared_day", None),
-                ):
-                    _log(f"[workload] running TC-B6 {variant} / {topo}...")
-                    s_arm = clean_store(f"tc_b6_{w_days}d_{topo}")
-                    factory = _HeavyAlphaEngineFactory(
-                        fixture_root=str(fixture_root), store_root=str(s_arm),
-                        backdays=fx.backdays, prefix="b6_heavy", total_alphas=cfg.b6_alphas,
-                        raw_budget_mb=cfg.raw_budget_mb, map_budget_mb=cfg.map_budget_mb,
-                        block_budget_mb=cfg.block_budget_mb,
-                    )
-                    res_arm = run_groups_dask(
-                        client, factory, b6_groups, span_days,
-                        chunks=chunks, read_mode="shared_day", block_days=cfg.block_days,
-                    )
-                    run_arm = _run_dict_from_dask_groups(res_arm)
-                    parity = compare_stores_numeric(s_single, b6_groups, s_arm, b6_groups,
-                                                    span_days, snap, atol=1e-12)
-                    if not parity["parity_ok"]:
-                        all_checks_ok = False
-                    speedup = r_single["total_wall_ms"] / max(res_arm["wall_ms"], 1e-6)
-                    row_arm = _row_from_run(
-                        case_id="TC-B6", variant=variant, topology=topo,
-                        alphas_n=cfg.b6_alphas, outputs_per_alpha=1, cfg=cfg,
-                        workers=cfg.dask_workers, shards=res_arm["tasks"],
-                        run=run_arm, ideal_opens=ideal_w, store_root=s_arm,
-                        parity=parity, use_days=w_days, speedup_vs_single=speedup,
-                        notes=f"vs_single_process; tasks={res_arm['tasks']}",
-                    )
-                    rows.append(row_arm)
-                    details["TC-B6"][f"{variant}:{topo}"] = {**row_arm, "parity_detail": parity}
-                    if row_arm["fresh_group_days"] != cfg.b6_alphas * w_days:
-                        all_checks_ok = False
-                    _log(f"[workload] TC-B6 {variant}/{topo}: {row_arm['total_wall_ms']:.0f} ms "
-                         f"({row_arm['wall_ms_per_day']:.1f} ms/day, speedup={row_arm['speedup_vs_single']}x, "
-                         f"sched={row_arm['scheduling_ms']} ms), opens={row_arm['opens']} "
-                         f"(halo={row_arm['halo_ratio']}x), agg_rss={row_arm['aggregate_rss_mb']} MB, "
-                         f"parity_ok={parity['parity_ok']}")
+        all_checks_ok = _run_b6(cfg, fixture_root, use_days, snap, clean_store, rows, details) and all_checks_ok
 
     csv_path = cfg.work_dir / "workload_metrics.csv"
     with csv_path.open("w", newline="") as handle:
