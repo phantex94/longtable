@@ -1,7 +1,7 @@
 """Receipt drafts and frames shared by storage and fallback tests."""
 import polars as pl
 
-from quant_engine.api import Receipt, Status
+from longtable.api import Receipt, Status
 
 
 def _draft(group: str, day: str, snapshot: str = "snap", kind: str = "alpha", diag: dict | None = None) -> Receipt:

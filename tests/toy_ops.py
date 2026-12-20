@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from quant_engine.api import AlphaSpec, Calendar, Catalog, Dag, DatasetRegistry, Engine, Operator, OutputStore
+from longtable.api import AlphaSpec, Calendar, Catalog, Dag, DatasetRegistry, Engine, Operator, OutputStore
 
 from .fixtures import DATASETS
 

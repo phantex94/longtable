@@ -13,12 +13,12 @@ from unittest.mock import patch
 
 import pytest
 
-from quant_engine import acceptance, benchmark, cli, config, owned, report, scale
-from quant_engine.eval import runner
-from quant_engine.eval.access import acceptance as access_acc
-from quant_engine.eval.access.bench import load_config as load_grid
-from quant_engine.eval.ridge import acceptance as ridge_acc
-from quant_engine.eval.ridge import sweep as ridge_sweep
+from longtable import acceptance, benchmark, cli, config, owned, report, scale
+from longtable.eval import runner
+from longtable.eval.access import acceptance as access_acc
+from longtable.eval.access.bench import load_config as load_grid
+from longtable.eval.ridge import acceptance as ridge_acc
+from longtable.eval.ridge import sweep as ridge_sweep
 
 ROOT = Path(__file__).resolve().parents[2]
 IGNORED = ("__pycache__", ".venv", ".git")
@@ -170,8 +170,8 @@ def test_access_failed_parity_overwrites_stale_and_checks_revisions(tmp_path):
     side_effects = [SimpleNamespace(stdout="", stderr="", returncode=rc) for rc in (0, 1, 0)]
     with patch("subprocess.run", side_effect=side_effects) as cmd, \
          patch("builtins.print"), \
-         patch("quant_engine.utils.environment._git_revision", return_value="newrev123456"), \
-         patch("quant_engine.utils.environment._environment", return_value={}):
+         patch("longtable.utils.environment._git_revision", return_value="newrev123456"), \
+         patch("longtable.utils.environment._environment", return_value={}):
         rc = access_acc.main("tiny", tmp_path, grid=ROOT / "configs/access/grid_smoke.yaml", base_rev="newbase12345")
     assert rc == 1
     a12 = next(r for r in access_acc.evidence_rows(tmp_path, None) if r["test_id"] == "A12")

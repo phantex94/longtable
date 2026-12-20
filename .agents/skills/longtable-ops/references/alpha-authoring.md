@@ -12,7 +12,7 @@ Use when writing or refactoring L1/L2/L3 `Alpha` classes, declaring Data Family 
 
 ```python
 import numpy as np
-from quant_engine.access import Alpha, xs_demean, xs_zscore
+from longtable.access import Alpha, xs_demean, xs_zscore
 
 class MultiOutputExample(Alpha):
     def compute(self, ctx) -> None:
@@ -34,11 +34,11 @@ class MultiOutputExample(Alpha):
         ctx.emit(total.with_values(out, fields=self.meta.outputs))
 ```
 
-## Live M4 Helpers (`quant_engine.access`)
+## Live M4 Helpers (`longtable.access`)
 
 | API | Role |
 |---|---|
-| `ReadDecl` | Typed read declaration (`family` / `alpha`, `fields`, `lookback`) exported from `quant_engine.access` |
+| `ReadDecl` | Typed read declaration (`family` / `alpha`, `fields`, `lookback`) exported from `longtable.access` |
 | `series.with_values(arr, fields=...)` | Build derived `AlignedSeries` from `[N]`, `[N, C]` (latest row `t = -1`), or `[W, N, C]`, inheriting `axis`, `dates`, `domain`, `key_coverage`, `observed_valid` (refined by `np.isfinite`), `filled`, `structural_absent`, `lineage`, and `file_days` |
 | `ctx.emit(series)` | Native single- or multi-field emit over `series.domain[-1]`, preserving per-column `<output>__filled` and `<output>__absent` masks |
 | `series.last()` | Read-only view of the latest decision row `values[-1]` (`[N, C]`) |
@@ -61,7 +61,7 @@ Use `ctx.read_multi("family", fields=None, view="asof"|"history", staleness_days
 ## Pitfalls to Avoid
 
 - **Avoid `ctx.emit_rows(...)`** when `ctx.emit(series.with_values(...))` fits — bypassing `AlignedSeries` loses `domain`, `__filled`, and `__absent` provenance masks.
-- **Avoid wasteful `np.concatenate` 3D panel copies** inside `compute(ctx)` — use `series.tail(L)` / `series.last()` read-only views and channel slices directly (see `quant_engine/eval/access/workload_alphas.py`).
+- **Avoid wasteful `np.concatenate` 3D panel copies** inside `compute(ctx)` — use `series.tail(L)` / `series.last()` read-only views and channel slices directly (see `longtable/eval/access/workload_alphas.py`).
 - **Avoid mutating cached arrays**: arrays backing shared `AlignedSeries` are marked read-only (`write=False`).
 
 ## Structured `outputs`, Controlled Tags & `alpha_dictionary.json`
@@ -97,9 +97,9 @@ examples/mock_backend_JP/
 Validate and submit an alpha into a regional backend (optionally syncing `registry_index.json` in the same step):
 
 ```bash
-python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml --dry-run
-python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml
-python -m quant_engine alpha submit --alpha <path/to/alpha.json> --backend <backend_dir> --owner <owner> --status submitted --index <registry_index.json>
+ltb alpha check -c configs/alpha/check_tiny.yaml --dry-run
+ltb alpha check -c configs/alpha/check_tiny.yaml
+ltb alpha submit --alpha <path/to/alpha.json> --backend <backend_dir> --owner <owner> --status submitted --index <registry_index.json>
 ```
 
 Inspect `work_dir/alpha_check.json` for PIT late-row ledger, mode parity (`full`, `incremental`, `independent`), unified numeric + cross-sectional **Pearson** correlation (`O2` closed), coverage/outlier/lag-1 quality, and `raw_budget_mb` recommendation.

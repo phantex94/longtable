@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from quant_engine.book import Book, backfill, daily_update
-from quant_engine.config import load
-from quant_engine.eval.barra.pipeline import compare_stores
-from quant_engine.evidence import chain_evidence
-from quant_engine.profiling import Stopwatch
-from quant_engine.scale import ScaleFixture, build
+from longtable.book import Book, backfill, daily_update
+from longtable.config import load
+from longtable.eval.barra.pipeline import compare_stores
+from longtable.evidence import chain_evidence
+from longtable.profiling import Stopwatch
+from longtable.scale import ScaleFixture, build
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -76,14 +76,14 @@ def test_combined_chain_honours_read_mode(tmp_path, mode, instances, monkeypatch
     """Combined L1 lanes follow read_mode: one access layer per engine, or a fresh one per group."""
     from dataclasses import replace
 
-    from quant_engine import chain
-    from quant_engine.access import context
+    from longtable import chain
+    from longtable.access import context
     made = []
     original = context.DataAccess.__init__
     monkeypatch.setattr(context.DataAccess, "__init__", lambda self, *a, **k: (made.append(1), original(self, *a, **k))[1])
     cfg = replace(load(ROOT / "configs" / "pipeline" / "tiny.yaml", "pipeline"), work_dir=tmp_path / "w", read_mode=mode)
     chain.build_fixture(cfg)
-    from quant_engine.models.ridge.lab import run_l1
+    from longtable.models.ridge.lab import run_l1
     made.clear()
     run_l1(chain.lab_of(cfg), chain.use_days(cfg)[1:2])
     assert len(made) == instances                     # 2 Barra + 2 Ridge L1 groups
@@ -94,8 +94,8 @@ def test_combined_daily_prepares_the_day_only_as_its_read_mode_says(tmp_path, mo
     """No second day scan after the L1 lane: L2 / L3 read committed L1 outputs."""
     from dataclasses import replace
 
-    from quant_engine import chain
-    from quant_engine.runtime import Engine
+    from longtable import chain
+    from longtable.runtime import Engine
     calls = []
     original = Engine.prepare_day
     monkeypatch.setattr(Engine, "prepare_day", lambda self, di: (calls.append(di), original(self, di))[1])
@@ -111,8 +111,8 @@ def test_column_errors_match_the_oracle_input_normalised_norms(scale, tmp_path):
     import numpy as np
     import polars as pl
 
-    from quant_engine.api import OutputStore
-    from quant_engine.benchmark import column_errors, day_inputs
+    from longtable.api import OutputStore
+    from longtable.benchmark import column_errors, day_inputs
     from reference.oracles import mask_error
     days = Book(scale).use_days()
     a = tmp_path / "a"

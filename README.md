@@ -1,6 +1,6 @@
 # LongTable Quant Engine
 
-基于纯 Python 的日频长表量化研究引擎（`quant_engine/`）：`Daily Parquet → PIT / Alignment → Fast Kernel → Dask → Parquet`。
+基于纯 Python 的日频长表量化研究引擎（`longtable/`）：`Daily Parquet → PIT / Alignment → Fast Kernel → Dask → Parquet`。
 
 技术栈：Python 3.11+、NumPy、SciPy、Polars、Dask、pyarrow、PyYAML 与 Loguru（详见 [requirements-dev.txt](requirements-dev.txt)）。
 
@@ -31,17 +31,17 @@
 
 ## 已实现能力与四层架构
 
-引擎已实现于 [quant_engine/](quant_engine/README.md)，按 [docs/ARCHITECTURE_LAYERS.md](docs/ARCHITECTURE_LAYERS.md) 分为四层（包层依赖由 `tests/test_architecture_layers.py` AST 守卫强制检查；日内 Alpha 数据流 `L1 → L2 → L3` 与包层相互独立）：
+引擎已实现于 [longtable/](longtable/README.md)，按 [docs/ARCHITECTURE_LAYERS.md](docs/ARCHITECTURE_LAYERS.md) 分为四层（包层依赖由 `tests/test_architecture_layers.py` AST 守卫强制检查；日内 Alpha 数据流 `L1 → L2 → L3` 与包层相互独立）：
 
 | Layer | 模块 | 核心能力 |
 |---|---|---|
 | **0 · Backbone** | `api`、`access`、`alignment`、`catalog`、`owned`、`planner`、`profiling`、`projection`、`records`、`runtime`、`segmented`、`storage`、`temporal`、`utils` | LT-002 PIT 三重门禁与整体 `FALLBACK`、LT-003 Data Family / 共享读取与 `ctx`、`open_context`、`project_panel`、M4 multi-output / `xs_*` / 计算侧 `±inf → NaN` 诊断、Loguru `FALLBACK` 告警与 `fallback.jsonl` 审计日志 |
 | **1 · Lifecycle** | `lifecycle` | 训练样本选择、成熟边界检查、季度/定期 refit、候选模型、`pin` 发布与推理隔离 |
-| **2 · Operators** | [operators/barra](quant_engine/operators/barra/README.md)、[operators/multivalue](quant_engine/operators/multivalue/README.md) | LT-TC01 Barra Residualization（`B0..B4`、Weighted SVD、补集 Gram、多精度兜底）、TC04 多值分析师 EPS（`SegmentedBlock` 与聚合算子）；严禁跨 sibling 或反向导入 `lifecycle` |
-| **2 · Models** | [models/ridge](quant_engine/models/ridge/README.md) | LT-TC02 Rolling/Expanding WLS Ridge（无截距 sum-loss、日级 `J_t`、FIFO 增量与规范归约、季度 fit/infer） |
+| **2 · Operators** | [operators/barra](longtable/operators/barra/README.md)、[operators/multivalue](longtable/operators/multivalue/README.md) | LT-TC01 Barra Residualization（`B0..B4`、Weighted SVD、补集 Gram、多精度兜底）、TC04 多值分析师 EPS（`SegmentedBlock` 与聚合算子）；严禁跨 sibling 或反向导入 `lifecycle` |
+| **2 · Models** | [models/ridge](longtable/models/ridge/README.md) | LT-TC02 Rolling/Expanding WLS Ridge（无截距 sum-loss、日级 `J_t`、FIFO 增量与规范归约、季度 fit/infer） |
 | **3 · Assembly & Eval** | `__main__`、`acceptance`、`ams`、`benchmark`、`book`、`chain`、`cli`、`config`、`eval`、`evidence`、`registry`、`report`、`scale` | 统一 14 命令 CLI、YAML 严格校验、最小 AMS（`dataset.json` / 区域后端 / `prod`）、组合链、Alpha Book、`alpha check`、基准/扫描与验收报告汇总 |
 
-对外稳定 Python 入口见 [quant_engine/api.py](quant_engine/api.py) 与 [alphas/README.md](alphas/README.md)。
+对外稳定 Python 入口见 [longtable/api.py](longtable/api.py) 与 [alphas/README.md](alphas/README.md)。
 
 ## Agent 与开发者快速入口
 
@@ -53,14 +53,14 @@
 - 只读 `guide` 子命令（无需 `-c` 配置文件，输出 JSON）：
 
 ```bash
-python -m quant_engine guide commands
-python -m quant_engine guide configs
-python -m quant_engine guide regions
-python -m quant_engine guide layers
-python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
+ltb guide commands
+ltb guide configs
+ltb guide regions
+ltb guide layers
+ltb guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
 ```
 
-[`configs/regions/`](configs/regions/) 提供 JP（63 个因子）、TW（61 个）和 CN（47 个）的示例。每个市场绑定一个交易时钟和一个 Barra 模型，因子名用于演示。可在 `alpha check` 的 YAML 顶层设置 `region: JP`，让同一份 Alpha 模板在指定市场运行。每个 Engine 只运行一个市场，输出隔离在 `store/<region>/alpha/`。合成示例默认使用 `DEFAULT` 和原有的 `store/alpha/`。参见 [区域绑定与检查](quant_engine/README.md#regional-binding)。
+[`configs/regions/`](configs/regions/) 提供 JP（63 个因子）、TW（61 个）和 CN（47 个）的示例。每个市场绑定一个交易时钟和一个 Barra 模型，因子名用于演示。可在 `alpha check` 的 YAML 顶层设置 `region: JP`，让同一份 Alpha 模板在指定市场运行。每个 Engine 只运行一个市场，输出隔离在 `store/<region>/alpha/`。合成示例默认使用 `DEFAULT` 和原有的 `store/alpha/`。参见 [区域绑定与检查](longtable/README.md#regional-binding)。
 
 ## 安装与最小起步
 
@@ -70,29 +70,30 @@ python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --a
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
+python -m pip install --no-deps -e .   # 安装 `ltb` CLI（也可用 `python -m longtable`）
 ```
 
 > **隔离运行与目录保护提示**
 > - `mock`、`pipeline`、`daily`、`backfill`、`alpha check` 等命令默认写入 `data/`（已被 gitignore，可重建）。
 > - `acceptance`、`benchmark`、`sweep`、`barra evaluate`、`multivalue latency` 等命令会写入 `results/`（其中 `acceptance` 会更新已跟踪的 `results/REPORT.md`）。建议在仓库隔离副本或单独指定的输出目录中试跑，避免覆盖原有报告。
-> - 引擎仅允许重建包含 `.quant_engine_owned` 标记的自建目录，拒绝清空或覆盖非空的外部目录。
+> - 引擎仅允许重建包含 `.longtable_owned` 标记的自建目录，拒绝清空或覆盖非空的外部目录。
 
 ### 1. 只读索引与零副作用 YAML 校验
 
 ```bash
-python -m quant_engine guide commands
-python -m quant_engine pipeline -c configs/pipeline/tiny.yaml --dry-run
-python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml --dry-run
+ltb guide commands
+ltb pipeline -c configs/pipeline/tiny.yaml --dry-run
+ltb alpha check -c configs/alpha/check_tiny.yaml --dry-run
 ```
 
 ### 2. 运行 tiny 合成示例
 
 ```bash
-python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml
-python -m quant_engine mock -c configs/mock/tiny.yaml
-python -m quant_engine pipeline -c configs/pipeline/tiny.yaml
-python -m quant_engine daily -c configs/pipeline/tiny.yaml --date 2020-01-10
-python -m quant_engine backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09
+ltb alpha check -c configs/alpha/check_tiny.yaml
+ltb mock -c configs/mock/tiny.yaml
+ltb pipeline -c configs/pipeline/tiny.yaml
+ltb daily -c configs/pipeline/tiny.yaml --date 2020-01-10
+ltb backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09
 ```
 
 - `--dry-run` 仅校验 YAML 配置与参数，不写入数据。
@@ -121,36 +122,36 @@ python mock/generate.py --case barra --profile tiny --scenario invalid --out dat
 
 ## 统一 CLI（14 个命令）
 
-全部参数由 `configs/<case>/<profile>.yaml` 提供（加载时严格校验）；完整注册表见 [quant_engine/registry.py](quant_engine/registry.py)，详细行为见 [quant_engine/README.md](quant_engine/README.md)。
+全部参数由 `configs/<case>/<profile>.yaml` 提供（加载时严格校验）；完整注册表见 [longtable/registry.py](longtable/registry.py)，详细行为见 [longtable/README.md](longtable/README.md)。
 
 | 命令 | 示例 | 作用 |
 |---|---|---|
-| `guide` | `python -m quant_engine guide commands` | 只读 JSON 索引（`commands` / `configs` / `regions` / `layers` / `sizing`） |
-| `alpha` | `python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml` | 检查 Alpha（`check`）或提交至区域后端（`submit`） |
-| `mock` | `python -m quant_engine mock -c configs/mock/tiny.yaml` | 生成合成夹具，或 `mock dataset --region JP --out <dir>` 生成 `dataset.json` + DI-2 `barra/basis` |
-| `prod` | `python -m quant_engine prod plan -c configs/prod/jp_tiny.yaml` | AMS 生产编排：`plan` / `daily --date D` / `backfill`（校验清单、写 `prod_state.json` 并运行 `L1 → L2 → L3`） |
-| `barra` | `python -m quant_engine barra residualize -c configs/barra/tiny.yaml` | Barra 残差化；同配置也支持 `barra dump` 与 `barra evaluate`（写 `out_dir`） |
-| `ridge` | `python -m quant_engine ridge fit -c configs/ridge/tiny.yaml` | Ridge 拟合；同配置也支持 `ridge infer` 与 `ridge run` |
-| `pipeline` | `python -m quant_engine pipeline -c configs/pipeline/tiny.yaml` | Barra + Ridge `L1 → L2 → L3` 组合链（全量/增量/分片） |
-| `daily` | `python -m quant_engine daily -c configs/pipeline/tiny.yaml --date 2020-01-10` | 单日增量更新（单进程 `shared_day`） |
-| `backfill` | `python -m quant_engine backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09` | 日期范围回填，默认 `topology=contiguous`（`P` 个连续日期区间） |
-| `benchmark` | `python -m quant_engine benchmark -c configs/benchmark/tiny.yaml` | 单日更新延迟、Dask 扩展与回填基准（写 `results/s4/`） |
-| `sweep` | `python -m quant_engine sweep -c configs/sweep/tiny.yaml` | Ridge `K` 扫描：单进程与 Dask threads/processes 对比（写 `results/ridge_sweep/`） |
-| `acceptance` | `python -m quant_engine acceptance -c configs/acceptance/tiny.yaml` | 运行 `acceptance/test_matrix.csv` 全部必选项并生成 `results/` 交付物 |
-| `access` | `python -m quant_engine access workload -c configs/access/workload_tiny.yaml` | 滚动窗口/多输出/Alpha 并行基准（TC-B1..B6）；另有 `access grid`（A13 网格） |
-| `multivalue` | `python -m quant_engine multivalue run -c configs/multivalue/tiny.yaml` | TC04 多值分析师 EPS；支持 `prepare`、`run`、`daily` 与 `latency` |
+| `guide` | `ltb guide commands` | 只读 JSON 索引（`commands` / `configs` / `regions` / `layers` / `sizing`） |
+| `alpha` | `ltb alpha check -c configs/alpha/check_tiny.yaml` | 检查 Alpha（`check`）或提交至区域后端（`submit`） |
+| `mock` | `ltb mock -c configs/mock/tiny.yaml` | 生成合成夹具，或 `mock dataset --region JP --out <dir>` 生成 `dataset.json` + DI-2 `barra/basis` |
+| `prod` | `ltb prod plan -c configs/prod/jp_tiny.yaml` | AMS 生产编排：`plan` / `daily --date D` / `backfill`（校验清单、写 `prod_state.json` 并运行 `L1 → L2 → L3`） |
+| `barra` | `ltb barra residualize -c configs/barra/tiny.yaml` | Barra 残差化；同配置也支持 `barra dump` 与 `barra evaluate`（写 `out_dir`） |
+| `ridge` | `ltb ridge fit -c configs/ridge/tiny.yaml` | Ridge 拟合；同配置也支持 `ridge infer` 与 `ridge run` |
+| `pipeline` | `ltb pipeline -c configs/pipeline/tiny.yaml` | Barra + Ridge `L1 → L2 → L3` 组合链（全量/增量/分片） |
+| `daily` | `ltb daily -c configs/pipeline/tiny.yaml --date 2020-01-10` | 单日增量更新（单进程 `shared_day`） |
+| `backfill` | `ltb backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09` | 日期范围回填，默认 `topology=contiguous`（`P` 个连续日期区间） |
+| `benchmark` | `ltb benchmark -c configs/benchmark/tiny.yaml` | 单日更新延迟、Dask 扩展与回填基准（写 `results/s4/`） |
+| `sweep` | `ltb sweep -c configs/sweep/tiny.yaml` | Ridge `K` 扫描：单进程与 Dask threads/processes 对比（写 `results/ridge_sweep/`） |
+| `acceptance` | `ltb acceptance -c configs/acceptance/tiny.yaml` | 运行 `acceptance/test_matrix.csv` 全部必选项并生成 `results/` 交付物 |
+| `access` | `ltb access workload -c configs/access/workload_tiny.yaml` | 滚动窗口/多输出/Alpha 并行基准（TC-B1..B6）；另有 `access grid`（A13 网格） |
+| `multivalue` | `ltb multivalue run -c configs/multivalue/tiny.yaml` | TC04 多值分析师 EPS；支持 `prepare`、`run`、`daily` 与 `latency` |
 
 常用子命令完整字面量：
 
 ```bash
-python -m quant_engine barra dump -c configs/barra/tiny.yaml
-python -m quant_engine barra evaluate -c configs/barra/tiny.yaml
-python -m quant_engine ridge infer -c configs/ridge/tiny.yaml
-python -m quant_engine ridge run -c configs/ridge/tiny.yaml
-python -m quant_engine access grid -c configs/access/grid_smoke.yaml
-python -m quant_engine multivalue prepare -c configs/multivalue/tiny.yaml
-python -m quant_engine multivalue daily -c configs/multivalue/tiny.yaml --date 2021-01-04
-python -m quant_engine multivalue latency -c configs/multivalue/tiny.yaml
+ltb barra dump -c configs/barra/tiny.yaml
+ltb barra evaluate -c configs/barra/tiny.yaml
+ltb ridge infer -c configs/ridge/tiny.yaml
+ltb ridge run -c configs/ridge/tiny.yaml
+ltb access grid -c configs/access/grid_smoke.yaml
+ltb multivalue prepare -c configs/multivalue/tiny.yaml
+ltb multivalue daily -c configs/multivalue/tiny.yaml --date 2021-01-04
+ltb multivalue latency -c configs/multivalue/tiny.yaml
 ```
 
 ## 可观测性、状态词表与 FALLBACK 审计
@@ -170,7 +171,7 @@ python -m quant_engine multivalue latency -c configs/multivalue/tiny.yaml
 - 每次**新提交**的整组 `FALLBACK` 会在提交进程 `stderr` 通过 Loguru 输出一条 `WARNING`，并在对应输出存储的 `receipts.jsonl` 同级追加一条 UTF-8 记录到 `fallback.jsonl`（包含 `output_group`、`requested_di`、`snapshot`、`commit_seq`、`trigger`、`resolved_di`、`origin_data_day`、`source_file_days`、`model_ref` 等字段）。
 - 重跑复用已提交的 `FALLBACK` 输出时，只汇总输出一次 `FALLBACK reuse count=N`，**不重复追加** `fallback.jsonl`。
 - 规划阶段与普通 `sparse_event` 稀疏结转保持静默；CLI `stdout` 仍保持纯净 JSON。
-- 仅 `receipts.jsonl` 决定数据可见性；审计日志写入失败只向 `stderr` 报错，复用不会补写缺失事件。详细查询命令见 [quant_engine/README.md](quant_engine/README.md)。
+- 仅 `receipts.jsonl` 决定数据可见性；审计日志写入失败只向 `stderr` 报错，复用不会补写缺失事件。详细查询命令见 [longtable/README.md](longtable/README.md)。
 
 ## 两级验收门禁与性能边界
 
@@ -194,14 +195,14 @@ python -m pytest -q tests/test_docs_cli.py tests/test_cli.py tests/test_agent_op
 | [docs/LT-002_Temporal_Contract.md](docs/LT-002_Temporal_Contract.md) | 强制时间契约、PIT 三重门禁、整体 `FALLBACK` 与 `L1 → L2 → L3` |
 | [docs/ARCHITECTURE_LAYERS.md](docs/ARCHITECTURE_LAYERS.md) | 四层包边界、模型扩展契约与 AST 守卫 |
 | [docs/LT-001_Architecture.md](docs/LT-001_Architecture.md)、[docs/LT-TC01_Barra_Residualization.md](docs/LT-TC01_Barra_Residualization.md)、[docs/LT-TC02_Rolling_WLS_Ridge.md](docs/LT-TC02_Rolling_WLS_Ridge.md) | 总体架构与 Barra / Ridge 案例规格 |
-| [quant_engine/access/README.md](quant_engine/access/README.md)、[quant_engine/operators/barra/README.md](quant_engine/operators/barra/README.md)、[quant_engine/operators/multivalue/README.md](quant_engine/operators/multivalue/README.md)、[quant_engine/models/ridge/README.md](quant_engine/models/ridge/README.md) | 各子系统说明 |
+| [longtable/access/README.md](longtable/access/README.md)、[longtable/operators/barra/README.md](longtable/operators/barra/README.md)、[longtable/operators/multivalue/README.md](longtable/operators/multivalue/README.md)、[longtable/models/ridge/README.md](longtable/models/ridge/README.md) | 各子系统说明 |
 | [alphas/README.md](alphas/README.md)、[configs/](configs/)、[configs/families/](configs/families/)、[configs/lab.json](configs/lab.json) | Alpha 示例、YAML 配置、Data Family 定义与实验参数 |
 | [mock/](mock/README.md)、[reference/oracles.py](reference/oracles.py)、[tests/](tests/) | 合成数据生成器、独立数值参考、种子检查与测试套件 |
 | [acceptance/ACCEPTANCE.md](acceptance/ACCEPTANCE.md)、[acceptance/test_matrix.csv](acceptance/test_matrix.csv)、[results/REPORT.md](results/REPORT.md)、[results/DECISIONS.md](results/DECISIONS.md) | 验收规范、必选矩阵与已跟踪的 Markdown 报告 |
 
 **文档冲突优先级**：`LT-003` > `LT-002` > `ARCHITECTURE_LAYERS` / `acceptance/ACCEPTANCE` / `configs/lab.json` > `LT-001` / `LT-TC01` / `LT-TC02` > `docs/archive/references/`。
 
-> **历史追溯材料**：[docs/archive/references/](docs/archive/references/) 仅保留作为早期数学合同的离线追溯记录；当前可执行接口与行为一律以 `quant_engine/` 代码、本 `README.md` 与 `guide` 输出为准。
+> **历史追溯材料**：[docs/archive/references/](docs/archive/references/) 仅保留作为早期数学合同的离线追溯记录；当前可执行接口与行为一律以 `longtable/` 代码、本 `README.md` 与 `guide` 输出为准。
 
 ## 不包括的范围
 

@@ -6,12 +6,12 @@ import pytest
 
 from mock.generate import trading_calendar
 from mock.tc03 import Writer, stamp
-from quant_engine.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, ReadDecl
-from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, resolve_day
-from quant_engine.eval.access.workload import compare_stores_numeric
-from quant_engine.eval.access.workload_alphas import make_multi_alpha
-from quant_engine.eval.access.workload_fixture import D4_EVENTS, FixtureSpec, build_workload_fixture
-from quant_engine.utils.execution import run_groups
+from longtable.access import Alpha, AlphaMeta, DataAccess, FamilyRegistry, ReadDecl
+from longtable.api import Calendar, Catalog, Dag, Engine, OutputStore, resolve_day
+from longtable.eval.access.workload import compare_stores_numeric
+from longtable.eval.access.workload_alphas import make_multi_alpha
+from longtable.eval.access.workload_fixture import D4_EVENTS, FixtureSpec, build_workload_fixture
+from longtable.utils.execution import run_groups
 
 SOURCE = "daily/prices"
 FIELDS = ("price", "qty")

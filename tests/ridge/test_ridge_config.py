@@ -7,7 +7,7 @@ import yaml
 
 import json
 
-from quant_engine.models.ridge import ConfigError, load_config, parse_config
+from longtable.models.ridge import ConfigError, load_config, parse_config
 
 from .conftest import ROOT
 

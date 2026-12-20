@@ -9,9 +9,9 @@ from pathlib import Path
 import polars as pl
 import yaml
 
-from quant_engine import cli
-from quant_engine.ams import open_dataset, sync_registry_index
-from quant_engine.api import OutputStore, Status
+from longtable import cli
+from longtable.ams import open_dataset, sync_registry_index
+from longtable.api import OutputStore, Status
 
 ROOT = Path(__file__).resolve().parents[1]
 MOCK_JP = ROOT / "examples" / "mock_backend_JP"
@@ -56,7 +56,7 @@ def test_ams_dataset_submit_index_and_prod_e2e(tmp_path, capsys, monkeypatch):
     src_dir.mkdir()
     src_json = src_dir / "jp_extra.json"
     src_py = src_dir / "jp_extra.py"
-    src_py.write_text("from quant_engine.access import Alpha\nclass Extra(Alpha):\n    def compute(self, ctx):\n        ctx.emit(ctx.read('mkt/pv.ret1d'))\n")
+    src_py.write_text("from longtable.access import Alpha\nclass Extra(Alpha):\n    def compute(self, ctx):\n        ctx.emit(ctx.read('mkt/pv.ret1d'))\n")
     src_json.write_text(json.dumps({
         "name": "jp_extra", "version": "v1", "level": "L1",
         "outputs": [{"name": "r", "tags": {"horizon": ["daily"]}}],

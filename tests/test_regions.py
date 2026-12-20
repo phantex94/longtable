@@ -7,15 +7,15 @@ import numpy as np
 import pytest
 import yaml
 
-from quant_engine import cli
-from quant_engine.access import (Alpha, AlphaMeta, DataAccess, FamilyRegistry, FamilySpec, ReadDecl,
+from longtable import cli
+from longtable.access import (Alpha, AlphaMeta, DataAccess, FamilyRegistry, FamilySpec, ReadDecl,
                                  load_alpha, parse_family, parse_meta)
-from quant_engine.api import (Calendar, Catalog, Dag, DatasetRegistry, Engine, OutputStore, Refusal, Status,
+from longtable.api import (Calendar, Catalog, Dag, DatasetRegistry, Engine, OutputStore, Refusal, Status,
                               load_region, load_regions, open_context, region_store_root)
-from quant_engine.eval.alpha_check import load_config
-from quant_engine.operators.barra import BarraRunner, barra_neutralize_spec, barra_spec
-from quant_engine.utils.config import ROOT, ConfigError, parse_region
-from quant_engine.utils.execution import release_engine
+from longtable.eval.alpha_check import load_config
+from longtable.operators.barra import BarraRunner, barra_neutralize_spec, barra_spec
+from longtable.utils.config import ROOT, ConfigError, parse_region
+from longtable.utils.execution import release_engine
 from tests.access.helpers import EXAMPLE, S5_DAYS, s5_fixture
 from tests.fixtures import edit_line
 

@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 from mock.tc03 import Writer, stamp
-from quant_engine.access import (
+from longtable.access import (
     Alpha,
     AlphaContext,
     AlphaMeta,
@@ -20,7 +20,7 @@ from quant_engine.access import (
     load_alpha,
     parse_meta,
 )
-from quant_engine.api import (
+from longtable.api import (
     Calendar,
     Catalog,
     Dag,
@@ -32,7 +32,7 @@ from quant_engine.api import (
     read_partition,
     run_use_day,
 )
-from quant_engine.segmented import SegmentedBlock
+from longtable.segmented import SegmentedBlock
 
 from . import oracle
 from .helpers import EXAMPLE, S5_DAYS, S5_IDS, _fill_fixture, engine_for, plan_ctx, probe_meta, s5_fixture, tc03

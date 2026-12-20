@@ -7,7 +7,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.api import AlphaSpec, Dag, Reason, Refusal, Status, load_aligned_day, resolve_training_day, run_use_day
+from longtable.api import AlphaSpec, Dag, Reason, Refusal, Status, load_aligned_day, resolve_training_day, run_use_day
 
 from .. import fixtures as fx
 from ..toy_ops import LINCOMB, barra_l1, engine, registry, ridge_dag

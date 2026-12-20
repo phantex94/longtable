@@ -1,5 +1,5 @@
 # TC04 multi-value case, dev: analyst EPS forecasts carried raw as a segmented block.
-# python -m quant_engine multivalue run -c configs/multivalue/dev.yaml
+# ltb multivalue run -c configs/multivalue/dev.yaml
 case: multivalue
 profile: dev
 fixture: data/multivalue/dev/fixture   # written by mock/tc04.py on first use (gitignored)
@@ -20,7 +20,7 @@ alpha:
     median: {how: median, field: eps}
     dispersion: {how: dispersion, field: eps}
     latest: {how: latest, field: eps}
-    trimmed_fy1: {how: "custom:quant_engine.operators.multivalue.alphas:trimmed_mean", field: eps, fiscal: fy1}
+    trimmed_fy1: {how: "custom:longtable.operators.multivalue.alphas:trimmed_mean", field: eps, fiscal: fy1}
     target_mean: {how: mean, field: price_target}
 run:
   mode: full                           # full | incremental | sharded (Dask date blocks)

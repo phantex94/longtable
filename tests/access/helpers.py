@@ -8,8 +8,8 @@ import numpy as np
 import polars as pl
 
 from mock.tc03 import S5_DAYS, S5_IDS, Writer, s5_example, stamp
-from quant_engine.access import DataAccess, FamilyRegistry, load_alpha
-from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore
+from longtable.access import DataAccess, FamilyRegistry, load_alpha
+from longtable.api import Calendar, Catalog, Dag, Engine, OutputStore
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "alphas" / "example_union_sum.json"
@@ -33,8 +33,8 @@ def example_spec(fixture: Path, **params):
 
 
 # ---------------------------------------------------------------------- TC03 contexts
-from quant_engine.access import Alpha, AlphaMeta, ReadDecl  # noqa: E402
-from quant_engine.api import resolve_day  # noqa: E402
+from longtable.access import Alpha, AlphaMeta, ReadDecl  # noqa: E402
+from longtable.api import resolve_day  # noqa: E402
 
 
 class Probe(Alpha):

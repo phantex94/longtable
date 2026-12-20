@@ -1,7 +1,7 @@
 """JP L2 tagged alpha: projects only jp_pv_multi.mom and aligns with DI-2 barra/JP/basis."""
 import numpy as np
 
-from quant_engine.access import Alpha, xs_zscore
+from longtable.access import Alpha, xs_zscore
 
 
 class JpMomNeut(Alpha):

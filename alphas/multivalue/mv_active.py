@@ -1,5 +1,5 @@
 """TC04 L1 alpha: as-of active set of analyst/eps committed raw as a segmented block."""
-from quant_engine.access import Alpha
+from longtable.access import Alpha
 
 
 class ActiveSet(Alpha):

@@ -6,8 +6,8 @@ import math
 import numpy as np
 import pytest
 
-from quant_engine.access import DataAccess, FamilyRegistry, load_alpha
-from quant_engine.api import Calendar, Catalog, Status, resolve_day
+from longtable.access import DataAccess, FamilyRegistry, load_alpha
+from longtable.api import Calendar, Catalog, Status, resolve_day
 
 from .helpers import EXAMPLE, S5_DAYS, S5_IDS, engine_for, example_spec, s5_fixture
 

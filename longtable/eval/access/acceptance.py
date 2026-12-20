@@ -1,0 +1,220 @@
+"""Access acceptance case (TC03 A01..A13 + LT-003 §5): A-test suite, evidence and optional scale grid.
+
+python -m longtable.acceptance --case access --profile tiny [--out results/access] [--no-timings] [--base-rev <rev>]
+Writes correctness.csv, run_manifest.json, test_log.txt and the a*.json evidence; with timings the
+scale grid (configs/access/grid.yaml) writes scale_grid.csv. Exit 0 all rows PASS, 1 a failure, 2 refused.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import yaml
+
+from .. import runner
+from ...utils.config import read_yaml
+from ...utils.environment import blas_env
+
+ROOT = Path(__file__).resolve().parents[3]
+PROFILES = ("tiny",)
+CASE = "Access"
+GRID_CONFIG = ROOT / "configs" / "access" / "grid.yaml"
+EVIDENCE = {"A01": "a01_key_mapping.json", "A02": "a02_exact_map.json", "A03": "a03_asof.json",
+            "A04": "a04_coverage.json", "A06": "a06_map_reuse.json", "A07": "a07_scan.json",
+            "A08": "a08_shared_scan.json", "A09": "a09_ring.json", "A10": "a10_run_modes.json",
+            "A11": "a11_fallback.json", "A12": "case_parity.json", "A13": "a13_stage_timings.json"}
+SCOPE_NOTE = ("TC03 on synthetic mock Data Families (mock/tc03.py, seed 261218) and the seed Barra/Ridge fixtures. "
+              "Bitwise equality is diagnostic-only (O2 closed; release remains gated on D1). "
+              "Grid timings are single-machine measurements, not production guarantees.")
+
+
+def _rev_match(actual: str | None, expected: str | None) -> bool:
+    if expected is None:
+        return True
+    if not actual:
+        return False
+    return actual.startswith(expected) or expected.startswith(actual)
+
+
+def evidence_rows(out: Path, grid_exit: int | None, grid_dir: Path | None = None, *,
+                  parity_exit: int | None = None, expected_base_rev: str | None = None,
+                  expected_after_rev: str | None = None) -> list[dict]:
+    """Rows judged from evidence files, not from pytest status: A10 modes, A12 before/after, A13 grid."""
+    rows = []
+    a10 = runner.read_json(out / "a10_run_modes.json")
+    if a10 is None:
+        rows.append({"test_id": "A10", "variant": "run_mode_parity", "status": "NOT_RUN", "notes": "no a10_run_modes.json"})
+    else:
+        modes = list(a10["modes"].values())
+        sem_ok = bool(modes) and all(m["semantic_exact"] and m["mask_exact"] for m in modes)
+        num_ok = sem_ok and all(m["max_abs_diff"] == 0.0 for m in modes)
+        rows.append({"test_id": "A10", "variant": "run_mode_parity", "status": "PASS" if num_ok else "FAIL",
+                     "numeric": num_ok,
+                     "bitwise": num_ok and all(m["bitwise_equal"] for m in modes),
+                     "notes": f"{len(a10['modes'])} modes vs full_warm"})
+    par = runner.read_json(out / "case_parity.json")
+    if par is None:
+        status = "FAIL" if parity_exit not in (None, 0) else "NOT_RUN"
+        rows.append({"test_id": "A12", "variant": "before_after_parity", "status": status,
+                     "notes": f"parity exit {parity_exit}; no case_parity.json" if parity_exit not in (None, 0)
+                              else "no case_parity.json (python -m longtable.eval.access.parity --base-rev <rev>)"})
+    else:
+        exit_ok = parity_exit in (None, 0) and par.get("exit_code", 0) == 0
+        base_ok = _rev_match(par.get("base_rev"), expected_base_rev)
+        after_ok = _rev_match(par.get("after_rev"), expected_after_rev)
+        numeric = par.get("max_abs_diff") is not None and par["max_abs_diff"] <= par.get("atol", 0.0)
+        ok = (bool(par.get("passed")) and not par.get("after_code_uncommitted")
+              and numeric and exit_ok and base_ok and after_ok)
+        notes = f"{par.get('stores', 0)} stores, base {str(par.get('base_rev', ''))[:12]} -> {str(par.get('after_rev', ''))[:12]}"
+        if par.get("barra_contract"):
+            notes += f"; fixed Barra contract={par['barra_contract']}"
+        if par.get("after_code_uncommitted"):
+            notes += f"; uncommitted code {par['after_code_uncommitted']}"
+        if not exit_ok:
+            notes += f"; parity exit {parity_exit if parity_exit not in (None, 0) else par.get('exit_code')}"
+        if not base_ok:
+            notes += f"; base_rev mismatch (expected {str(expected_base_rev)[:12]})"
+        if not after_ok:
+            notes += f"; after_rev mismatch (expected {str(expected_after_rev)[:12]})"
+        rows.append({"test_id": "A12", "variant": "before_after_parity", "status": "PASS" if ok else "FAIL",
+                     "numeric": numeric, "bitwise": bool(par.get("all_bitwise_equal")) and ok, "notes": notes})
+    grid = runner.read_json((grid_dir or out) / "scale_grid_summary.json")     # the grid config's out_dir
+    if grid is None:
+        status = "FAIL" if grid_exit not in (None, 0) else "NOT_RUN"
+        rows.append({"test_id": "A13", "variant": "scale_grid", "status": status,
+                     "notes": f"grid exit {grid_exit}; no scale_grid_summary.json" if grid_exit not in (None, 0)
+                              else "no scale_grid_summary.json"})
+    else:
+        counts = grid["rows_by_status"]
+        ok = (grid["cells_measured"] > 0 and not counts.get("FAILED") and not counts.get("TIMEOUT")
+              and grid["outputs_equal_all_measured"] and grid_exit in (None, 0))
+        rows.append({"test_id": "A13", "variant": "scale_grid", "status": "PASS" if ok else "FAIL",
+                     "notes": f"cells measured {grid['cells_measured']}/{grid['cells_total']}, rows {counts}, "
+                              f"outputs equal {grid['outputs_equal_all_measured']}, grid exit {grid_exit}"})
+    return rows
+
+
+def correctness_rows(outcomes: list[dict], out: Path, grid_exit: int | None = None,
+                     grid_dir: Path | None = None, *, parity_exit: int | None = None,
+                     expected_base_rev: str | None = None, expected_after_rev: str | None = None) -> list[dict]:
+    fields = runner.template_fields()
+    judged = evidence_rows(out, grid_exit, grid_dir, parity_exit=parity_exit,
+                           expected_base_rev=expected_base_rev, expected_after_rev=expected_after_rev)
+    rows = []
+    for item in runner.load_matrix(CASE):
+        found = [o for o in outcomes if o["test_id"] == item["id"]] + \
+            [{**e, "nodeid": ""} for e in judged if e["test_id"] == item["id"]]
+        found = found or [{"test_id": item["id"], "variant": "core", "status": "NOT_RUN", "nodeid": "",
+                           "notes": "no test"}]
+        for o in sorted(found, key=lambda o: o["variant"]):
+            row = dict.fromkeys(fields, "")
+            passed = o["status"] == "PASS"
+            evidence = [o["nodeid"]] + [f"results/access/{EVIDENCE[item['id']]}"
+                                        for _ in [0] if item["id"] in EVIDENCE and (out / EVIDENCE[item["id"]]).exists()]
+            if item["id"] == "A13" and (out / "scale_grid.csv").exists():
+                evidence.append("results/access/scale_grid.csv")
+            row.update(test_id=o["test_id"], variant=o["variant"], actual_status=o["status"],
+                       semantic_pass=str(passed).lower() if o["status"] != "NOT_RUN" else "",
+                       input_snapshot="mock/tc03.py seed 261218 (40 tickers, 30 sessions) + seed fixtures",
+                       evidence=" ; ".join(e for e in evidence if e), notes=o["notes"] or item["assertion"])
+            if "bitwise" in o:
+                row["bitwise_pass"] = str(bool(o["bitwise"])).lower()
+                row["numeric_pass"] = str(bool(o["numeric"])).lower()
+            rows.append(row)
+    return rows
+
+
+def _rebased_grid_yaml(grid_src: Path, out: Path, scratch: Path, run_dir: Path) -> tuple[Path, Path]:
+    """Validate `grid_src` and write a copy whose data_dir, out_dir and scratch_dir are rebased under `out`."""
+    from .bench import parse_config
+    raw, _ = read_yaml(grid_src)
+    parse_config(raw, str(grid_src))
+    grid_out = out
+    raw["out_dir"] = str(grid_out)
+    raw["data_dir"] = str(scratch / "grid_data")
+    raw["scratch_dir"] = str(scratch / "grid_scratch")
+    rebased = run_dir / "grid.yaml"
+    rebased.write_text(yaml.safe_dump(raw, sort_keys=False))
+    return rebased, grid_out
+
+
+def main(profile: str, out: Path | None = None, *, timings: bool = True, grid: Path | None = None,
+         base_rev: str | None = None) -> int:
+    if profile not in PROFILES:
+        print(json.dumps({"refusal": "profile_not_implemented", "profile": profile, "supported": PROFILES}),
+              file=sys.stderr)
+        return 2
+    from ...utils import environment as env_mod
+    git_rev = env_mod._git_revision()
+    out, scratch, run_dir, outcomes_path = runner.prepare_run(out or ROOT / "results" / "access")
+    threads = blas_env(1)
+    env = {**os.environ, **threads, "QE_ACCESS_EVIDENCE_DIR": str(run_dir)}
+    started = datetime.now(timezone.utc)
+    done, outcomes = runner.run_pytest(
+        "tests/access", outcomes_path, {**threads, "QE_ACCESS_EVIDENCE_DIR": str(run_dir)},
+        log_path=out / "test_log.txt",
+    )
+    runner.sync_evidence(run_dir, out, [f for t, f in EVIDENCE.items() if t != "A12"])
+    grid_cmd, stop_reason, grid_exit, parity_exit, grid_dir = None, None, None, None, None
+    if base_rev:      # before/after parity of Barra + Ridge against the code of base_rev
+        parity_tmp = run_dir / "case_parity.json"
+        ran_par = subprocess.run([sys.executable, "-m", "longtable.eval.access.parity", "--base-rev", base_rev,
+                                  "--work", str(run_dir / "parity"), "--out", str(parity_tmp)],
+                                 cwd=ROOT, env={**env, "QE_ACCEPTANCE_OUT": str(outcomes_path)},
+                                 capture_output=True, text=True)
+        parity_exit = ran_par.returncode
+        if parity_exit == 0 and parity_tmp.is_file():
+            shutil.copy2(parity_tmp, out / "case_parity.json")
+        else:
+            (out / "case_parity.json").write_text(json.dumps({
+                "passed": False, "stores": 0, "max_abs_diff": None, "atol": 0.0,
+                "all_bitwise_equal": False, "base_rev": base_rev, "after_rev": git_rev or "",
+                "exit_code": parity_exit, "error": f"parity subprocess exited {parity_exit}"
+            }, indent=2))
+            stop_reason = f"parity subprocess exited {parity_exit}"
+    grid_src = Path(grid) if grid is not None else GRID_CONFIG
+    if timings:
+        rebased_grid, grid_dir = _rebased_grid_yaml(grid_src, out, scratch, run_dir)
+        for stale in ("scale_grid_summary.json", "scale_grid.csv"):
+            (grid_dir / stale).unlink(missing_ok=True)
+        grid_cmd = [sys.executable, "-m", "longtable.eval.access.bench", "--config", str(rebased_grid)]
+        ran = subprocess.run(grid_cmd, cwd=ROOT, env={**env, "QE_ACCEPTANCE_OUT": str(outcomes_path)},
+                             capture_output=True, text=True)
+        (out / "scale_grid_log.txt").write_text(runner.redact_log(ran.stdout + ran.stderr))
+        grid_exit = ran.returncode
+        if ran.returncode != 0:
+            stop_reason = f"scale grid exit code {ran.returncode}; see scale_grid_log.txt"
+    else:
+        stop_reason = stop_reason or "timings not requested (--no-timings): scale grid not rerun"
+    rows = correctness_rows(outcomes, out, grid_exit, grid_dir, parity_exit=parity_exit,
+                            expected_base_rev=base_rev, expected_after_rev=git_rev if base_rev else None)
+    runner.write_csv(out / "correctness.csv", rows)
+    all_pass = (runner.rows_pass(rows) and done.returncode == 0
+                and parity_exit in (None, 0) and grid_exit in (None, 0))
+    parity = runner.read_json(out / "case_parity.json") or {}
+    rel = runner.rel_path(out)
+    command = runner.pytest_cmd("tests/access")
+    runner.write_manifest(
+        out, "access", profile, started, worker_threads=threads, git_rev=git_rev,
+        seed={"tc03": 261218, "barra": 261217, "ridge": 261218}, scenario=["tc03", "s5_hand_example"],
+        config_ref=["configs/families", "alphas/", runner.rel_path(grid_src)],
+        input_snapshot_ref="mock/tc03.py --seed 261218 (generated per test session)",
+        commands=[f"python -m longtable.acceptance --case access --profile {profile}"
+                  + (f" --base-rev {base_rev}" if base_rev else "") + ("" if timings else " --no-timings"),
+                  " ".join(command[1:])]
+        + ([" ".join(["python"] + grid_cmd[1:]).replace(str(ROOT) + "/", "")] if grid_cmd else []),
+        correctness_csv=f"{rel}/correctness.csv",
+        timings_csv=f"{rel}/scale_grid.csv" if (out / "scale_grid.csv").exists() else None,
+        semantic_exact="PASS" if all_pass else "FAIL",
+        numeric_tolerance="PASS" if all_pass and parity.get("max_abs_diff") == 0.0 else "FAIL",
+        bitwise_strict="DIAGNOSTIC_ONLY (O2 closed; A10/A12 measured bitwise_equal="
+                       f"{parity.get('all_bitwise_equal')})",
+        all_failures_and_quarantines=[r for r in rows if r["actual_status"] != "PASS"],
+        stop_reason=stop_reason if all_pass else "access rows failed or not run; see test_log.txt",
+        notes=SCOPE_NOTE + f" pytest exit code {done.returncode}.")
+    return runner.emit_summary("all_access_pass", all_pass, rows)

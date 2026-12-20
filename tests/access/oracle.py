@@ -1,6 +1,6 @@
 """Independent TC03 oracles: plain JSON manifest + full Parquet reads + Python dict joins.
 
-Shares no code with quant_engine.access (no maps, no rings, no layouts).
+Shares no code with longtable.access (no maps, no rings, no layouts).
 """
 from __future__ import annotations
 

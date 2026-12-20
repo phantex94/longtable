@@ -1,7 +1,7 @@
 """JP L1 multi-column price-volume alpha (mom, vol_z, rev)."""
 import numpy as np
 
-from quant_engine.access import Alpha, xs_zscore
+from longtable.access import Alpha, xs_zscore
 
 
 class JpPvMulti(Alpha):

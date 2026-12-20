@@ -15,9 +15,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from quant_engine import cli, registry
-from quant_engine.config import ConfigError, load
-from quant_engine.utils.environment import blas_env
+from longtable import cli, registry
+from longtable.config import ConfigError, load
+from longtable.utils.environment import blas_env
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND_OF = {"alpha_check": ["alpha", "check"], "sweep": ["sweep"], "prod": ["prod", "plan"],
@@ -33,13 +33,13 @@ def shipped_configs() -> list[Path]:
 @pytest.mark.parametrize("path", shipped_configs(), ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_every_shipped_config_validates(path, capsys):
     if path.parent.name == "regions":
-        from quant_engine.utils.config import load_regions
+        from longtable.utils.config import load_regions
         assert load_regions(path.parent)[path.stem].region == path.stem
         assert cli.main(["guide", "regions", "--dry-run"]) == 0
         assert json.loads(capsys.readouterr().out) == {"command": "guide", "action": "regions", "valid": True}
         return
     if path.parent.name == "taxonomy":
-        from quant_engine.utils.dictionary import load_taxonomy
+        from longtable.utils.dictionary import load_taxonomy
         assert {"data_source_type", "economic_driver", "horizon", "signal_style"} <= set(load_taxonomy(path))
         return
     case = yaml.safe_load(path.read_text()).get("case", f"{path.parent.name}_grid")
@@ -117,6 +117,7 @@ def test_pipeline_daily_backfill_tiny(tiny_pipeline, tmp_path, capsys):
     assert daily["status_counts"] == {"FRESH": 5, "UNAVAILABLE": 2}   # L2/L3 before the first anchor
     assert {"plan", "read", "align", "kernel", "verify", "commit"} <= set(daily["stages_ms"])
     record = json.loads(Path(daily["run_record"]).read_text())
+    assert record["argv"][0] == "ltb"
     assert record["config_text"] == tiny_pipeline.read_text()
     assert cli.main(["backfill", "-c", str(tiny_pipeline), "--start", "2020-01-02", "--end", "2020-01-09"]) == 0
     assert json.loads(capsys.readouterr().out)["use_days"] == 6
@@ -168,7 +169,7 @@ def test_timing_fallback_audit_and_replay(tiny_pipeline, tmp_path, command):
     store = Path(raw["work_dir"]) / "store" / "alpha"
 
     def run():
-        result = subprocess.run([sys.executable, "-m", "quant_engine", command, "-c", str(config)],
+        result = subprocess.run([sys.executable, "-m", "longtable", command, "-c", str(config)],
                                 cwd=ROOT, capture_output=True, text=True, env={**os.environ, **blas_env(1)})
         assert result.returncode == 0, result.stderr
         summary = json.loads(result.stdout)

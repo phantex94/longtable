@@ -4,8 +4,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from quant_engine.access import DataAccess
-from quant_engine.api import Refusal
+from longtable.access import DataAccess
+from longtable.api import Refusal
 
 from . import oracle
 from .helpers import _fill_fixture, plan_ctx, probe_meta, tc03

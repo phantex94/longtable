@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import yaml
 
-from quant_engine import cli
-from quant_engine.api import project_panel
+from longtable import cli
+from longtable.api import project_panel
 from tests.access.helpers import EXAMPLE, S5_DAYS, s5_fixture
 
 CHECK = Path(__file__).resolve().parents[1] / "configs" / "alpha" / "check_tiny.yaml"
@@ -51,7 +51,7 @@ def test_alpha_check_lints_actual_reads_and_marks(tmp_path, capsys):
     target = tmp_path / "signal.json"
     target.write_text(EXAMPLE.read_text())
     target.with_suffix(".py").write_text("""
-from quant_engine.access import Alpha
+from longtable.access import Alpha
 
 class Rows(Alpha):
     def compute(self, ctx):
@@ -88,7 +88,7 @@ def test_alpha_check_with_same_day_parent(tmp_path):
     child.write_text(json.dumps({"name": "child", "level": "L2", "version": "1", "outputs": ["value"],
                                  "reads": [{"alpha": "example_union_sum", "fields": ["alpha_001"]}]}))
     child.with_suffix(".py").write_text("""
-from quant_engine.access import Alpha
+from longtable.access import Alpha
 
 class Child(Alpha):
     def compute(self, ctx):
@@ -108,7 +108,7 @@ def test_alpha_check_explains_attempted_shared_mutation(tmp_path, capsys):
     target = tmp_path / "mutating.json"
     target.write_text(EXAMPLE.read_text())
     target.with_suffix(".py").write_text("""
-from quant_engine.access import Alpha
+from longtable.access import Alpha
 
 class Mutating(Alpha):
     def compute(self, ctx):

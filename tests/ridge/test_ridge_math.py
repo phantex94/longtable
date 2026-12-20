@@ -4,8 +4,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from quant_engine.api import Reason, Refusal, Status
-from quant_engine.models.ridge import (
+from longtable.api import Reason, Refusal, Status
+from longtable.models.ridge import (
     Contribution,
     SeriesSpec,
     WindowState,

@@ -249,7 +249,7 @@ weight_sum = J[K,K]
 label_square = J[K+1,K+1]
 ```
 
-本地实现（`quant_engine/models/ridge/` 与共享训练生命周期 `quant_engine/lifecycle/`）：上述资产均为 `OutputStore` 的不可变 artifact（receipts.jsonl 为唯一可见性），kind 分别为 `ridge_daily_stats`（键 `<sample_data_day>:label=<rev>:weight=<rev>`，`j_flat` 完整 C order）、`ridge_month_pack`（month_blocks）、`ridge_checkpoint`、`ridge_model`（coef）、`ridge_pin` 与 `ridge_fit_attempt`（每次拟合尝试的 FIT/BLOCKED 记录，最后提交，作为提交标记）。L2/L3 为普通 LongTable 输出，receipt 的 `model_ref` 记录实际使用的 model_id。
+本地实现（`longtable/models/ridge/` 与共享训练生命周期 `longtable/lifecycle/`）：上述资产均为 `OutputStore` 的不可变 artifact（receipts.jsonl 为唯一可见性），kind 分别为 `ridge_daily_stats`（键 `<sample_data_day>:label=<rev>:weight=<rev>`，`j_flat` 完整 C order）、`ridge_month_pack`（month_blocks）、`ridge_checkpoint`、`ridge_model`（coef）、`ridge_pin` 与 `ridge_fit_attempt`（每次拟合尝试的 FIT/BLOCKED 记录，最后提交，作为提交标记）。L2/L3 为普通 LongTable 输出，receipt 的 `model_ref` 记录实际使用的 model_id。
 
 版本契约需包括实际来源、样本轴、mask、标准化、固定特征顺序、weight/label specification 与成熟策略、float64/数值版本。不要根据只有日期的同名路径盲目复用已修订的数据。身份由不可变 manifests / revision IDs 管理，可选可验证摘要；不要求把昂贵的历史全部内容重新 hash 才能运行每日增量。
 
@@ -479,7 +479,7 @@ lab/
     test_window_fifo.py
     test_fit_infer.py
     test_full_incremental.py
-  bench.py              # 实际: quant_engine/eval/ridge/bench.py
+  bench.py              # 实际: longtable/eval/ridge/bench.py
   results/
     correctness.csv
     timings.csv
@@ -501,14 +501,14 @@ MVP 顺序：
 示例命令（同一 CLI，参数全部来自 `configs/ridge/<profile>.yaml`）：
 
 ```bash
-python -m quant_engine ridge fit -c configs/ridge/tiny.yaml      # L1 + daily J_t + fits/pins (fixture generated if absent)
-python -m quant_engine ridge infer -c configs/ridge/tiny.yaml    # L2 + L3 only: no label / weight / Gram reads
-python -m quant_engine ridge run -c configs/ridge/tiny.yaml      # run.mode: full | incremental | sharded
-python -m quant_engine pipeline -c configs/pipeline/tiny.yaml    # Barra + Ridge L1 -> L2 -> L3 on one Engine
-python -m quant_engine acceptance -c configs/acceptance/tiny.yaml   # 全部必选项，含 R01..R14
-python -m quant_engine.acceptance --case ridge --profile tiny    # 仅 Ridge 案例 R01..R14 + timings -> results/ridge/tiny/
+ltb ridge fit -c configs/ridge/tiny.yaml      # L1 + daily J_t + fits/pins (fixture generated if absent)
+ltb ridge infer -c configs/ridge/tiny.yaml    # L2 + L3 only: no label / weight / Gram reads
+ltb ridge run -c configs/ridge/tiny.yaml      # run.mode: full | incremental | sharded
+ltb pipeline -c configs/pipeline/tiny.yaml    # Barra + Ridge L1 -> L2 -> L3 on one Engine
+ltb acceptance -c configs/acceptance/tiny.yaml   # 全部必选项，含 R01..R14
+python -m longtable.acceptance --case ridge --profile tiny    # 仅 Ridge 案例 R01..R14 + timings -> results/ridge/tiny/
 ```
 
-上面的 lab/ 目录树是规划草案；实际模块为 `quant_engine/models/ridge/{kernel,series,lab,config}.py`、共享的 refit 时钟 / 样本资格 / pin 与执行顺序 `quant_engine/lifecycle/{schedule,training,serving,execution}.py`，以及评估 `quant_engine/eval/ridge/{bench,sweep,acceptance}.py`；测试为 `tests/ridge/`（独立 oracle `tests/ridge/oracle.py` 只用 `reference/oracles.py` 与手算日期索引）。realistic 规模的实测与停留原因见 results/REPORT.md（S4）。
+上面的 lab/ 目录树是规划草案；实际模块为 `longtable/models/ridge/{kernel,series,lab,config}.py`、共享的 refit 时钟 / 样本资格 / pin 与执行顺序 `longtable/lifecycle/{schedule,training,serving,execution}.py`，以及评估 `longtable/eval/ridge/{bench,sweep,acceptance}.py`；测试为 `tests/ridge/`（独立 oracle `tests/ridge/oracle.py` 只用 `reference/oracles.py` 与手算日期索引）。realistic 规模的实测与停留原因见 results/REPORT.md（S4）。
 
 参考旧笔记中已存在的 200 维、32 只股票、638 合成日 FIFO 演示通过（512 初始、每季度推进 63 日），并不构成本新 LongTable 系统的实测证明。该示例可复用做离线数学参考；本案必须实际接入 PIT 源版本、DI shift、fallback、L1→L2→L3 依赖、正规化状态、pin 与端到端 Parquet I/O。用户设备上的开发验收结果应另写回本数据库，严禁直接标记为已验收。

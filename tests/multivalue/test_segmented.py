@@ -8,11 +8,11 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.access import FamilyError, parse_family
-from quant_engine.access.multivalue import DAY_NS, asof_view
-from quant_engine.api import Refusal
-from quant_engine.operators.multivalue.alphas import trimmed_mean
-from quant_engine.segmented import SegmentedBlock, aggregate
+from longtable.access import FamilyError, parse_family
+from longtable.access.multivalue import DAY_NS, asof_view
+from longtable.api import Refusal
+from longtable.operators.multivalue.alphas import trimmed_mean
+from longtable.segmented import SegmentedBlock, aggregate
 
 from . import oracle
 from .helpers import frame_of, run_all

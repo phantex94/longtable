@@ -134,7 +134,7 @@ Raw Barra Exposure：
 
 独立绑定 basis_id、Barra 版本、权重版本与缓存 G₀。
 
-[当前实现及可运行示例](../quant_engine/operators/barra/README.md) 使用 `precompute_bases` 将每日完整截面写入单个 Parquet 文件。文件包含 Q、√w、加权设计及行范数，页脚记录实际 G₀、奇异值比例、秩和来源版本。L1 可按原始输入复用一致的基底，L2 的 `barra_neutralize_spec` 将当日 L1 矩阵与前两个交易日的基底组合。
+[当前实现及可运行示例](../longtable/operators/barra/README.md) 使用 `precompute_bases` 将每日完整截面写入单个 Parquet 文件。文件包含 Q、√w、加权设计及行范数，页脚记录实际 G₀、奇异值比例、秩和来源版本。L1 可按原始输入复用一致的基底，L2 的 `barra_neutralize_spec` 将当日 L1 矩阵与前两个交易日的基底组合。
 
 默认 `finite` 纳入零值，`nonzero` 排除零值，`padding` 将缺失项补零后在完整风险截面投影。可按列分组或使用整组交集。求解前按各列有效样本的最大绝对值缩放，求解后恢复单位。非空样本数不超过基底秩时返回 `UNDERDETERMINED` 和全列 NaN。近共线的已认证残差以 `COLLINEAR_ZERO` 记录并精确置零。
 
@@ -754,9 +754,9 @@ $$
 本地实现：
 
 ```txt
-quant_engine/operators/barra/{basis,kernel,operator,config}.py   # Barra L1 算子：基、路线、B0..B3
-quant_engine/eval/barra/{pipeline,evaluate,acceptance}.py        # B4 Dask 日期块、误差/路线表、计时与验收
-quant_engine/{book,chain,benchmark}.py                           # 多组 Alpha、组合链、日更延迟基准
+longtable/operators/barra/{basis,kernel,operator,config}.py   # Barra L1 算子：基、路线、B0..B3
+longtable/eval/barra/{pipeline,evaluate,acceptance}.py        # B4 Dask 日期块、误差/路线表、计时与验收
+longtable/{book,chain,benchmark}.py                           # 多组 Alpha、组合链、日更延迟基准
 configs/barra/{tiny,dev,realistic}.yaml                          # 全部运行参数（YAML，加载时校验）
 tests/barra/
 results/barra/<profile>/ 与 results/{timings.csv, correctness.csv, run_manifest.json, REPORT.md}
@@ -765,13 +765,13 @@ results/barra/<profile>/ 与 results/{timings.csv, correctness.csv, run_manifest
 执行入口（同一 CLI，参数全部来自 YAML）：
 
 ```bash
-python -m quant_engine mock -c configs/mock/tiny.yaml
-python -m quant_engine barra residualize -c configs/barra/tiny.yaml
-python -m quant_engine barra dump -c configs/barra/tiny.yaml
-python -m quant_engine barra evaluate -c configs/barra/dev.yaml       # 误差表、路线表、B0..B4 计时
-python -m quant_engine acceptance -c configs/acceptance/dev.yaml     # 全部必选项，含 B01..B12
-python -m quant_engine.acceptance --case barra --profile dev           # 仅 Barra 案例 B01..B12
-python -m quant_engine benchmark -c configs/benchmark/dev.yaml         # 单日增量更新延迟与 Dask 扩展
+ltb mock -c configs/mock/tiny.yaml
+ltb barra residualize -c configs/barra/tiny.yaml
+ltb barra dump -c configs/barra/tiny.yaml
+ltb barra evaluate -c configs/barra/dev.yaml       # 误差表、路线表、B0..B4 计时
+ltb acceptance -c configs/acceptance/dev.yaml     # 全部必选项，含 B01..B12
+python -m longtable.acceptance --case barra --profile dev           # 仅 Barra 案例 B01..B12
+ltb benchmark -c configs/benchmark/dev.yaml         # 单日增量更新延迟与 Dask 扩展
 ```
 
 全部小样本 correctness 与异常测试通过后才扩大规模，再开启 Dask。禁止本案例使用真实数据或访问生产仓库。

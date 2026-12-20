@@ -1,8 +1,8 @@
 # LT-003｜Data Access Engine — Data Family、共享 Alignment、Coverage/Fill Policy 与 Ring Buffer
 
-> 版本 v0.2 · 2026-12-17 · 状态：已实施（`quant_engine/access/`） · 类别：Architecture。本文件是数据访问与 `ctx` 的最高优先级契约，与仓库内其他规格冲突时以本文件为准；实现与用法见 [quant_engine/access/README.md](../quant_engine/access/README.md)。
+> 版本 v0.2 · 2026-12-17 · 状态：已实施（`longtable/access/`） · 类别：Architecture。本文件是数据访问与 `ctx` 的最高优先级契约，与仓库内其他规格冲突时以本文件为准；实现与用法见 [longtable/access/README.md](../longtable/access/README.md)。
 
-> 本页记录 2026-12-17 对 LongTable Quant Engine 的新增约束与设计修订。它是四篇既有文档的独立补充，不替换原始架构、PIT 合同及两个 Test Case。用户约束为强制要求；算法、接口和物理执行建议已在 `quant_engine/access/` 实施。TC03 验收项（A01..A13、LT003-S5）列于 [acceptance/test_matrix.csv](../acceptance/test_matrix.csv)，当前仅在合成数据上通过研究级门禁。
+> 本页记录 2026-12-17 对 LongTable Quant Engine 的新增约束与设计修订。它是四篇既有文档的独立补充，不替换原始架构、PIT 合同及两个 Test Case。用户约束为强制要求；算法、接口和物理执行建议已在 `longtable/access/` 实施。TC03 验收项（A01..A13、LT003-S5）列于 [acceptance/test_matrix.csv](../acceptance/test_matrix.csv)，当前仅在合成数据上通过研究级门禁。
 
 ## 1. 修订背景与用户确认的约束
 
@@ -64,7 +64,7 @@ $$
 
 同一 frozen input、config、code 与确定性 kernel 的 Cold Start、Warm Start、Full History、Incremental 与任意日期重算应遵守原有语义精确、数值容差和严格 bitwise 验收三层合同。L1 不依赖前日中间计算结果；稀疏状态的数据前驱可由源侧可重建 PIT 索引或历史读取提供。Rolling Ridge 的训练统计量/模型 pin 另属 L2/L3 计算状态，不混入 Raw Data 缓存。
 
-L2 的上游 Alpha 按同一 DI 读取，且可通过 `ReadDecl(..., kind="family", purpose="reference_risk")` 额外声明风险参考源。该源独立执行原始数据的三重 PIT 门控。训练专用数据不能作为参考源。参见 [Barra 的完整示例](../quant_engine/operators/barra/README.md)。
+L2 的上游 Alpha 按同一 DI 读取，且可通过 `ReadDecl(..., kind="family", purpose="reference_risk")` 额外声明风险参考源。该源独立执行原始数据的三重 PIT 门控。训练专用数据不能作为参考源。参见 [Barra 的完整示例](../longtable/operators/barra/README.md)。
 
 重要例外：若 required daily partition 应到未到、未提交或 cutoff 时不可用，则整个 Alpha 及多输出组 fallback，使用上一交易日合法产物及其原始 coverage/lineage；找不到合法前值则 UNAVAILABLE。它不是普通 ticker 缺失。L2/L3 默认同 use_day 严格传播父级降级，不二次应用 raw offset。非法重复键、权重等错误按原合同隔离失败；预定稀疏事件今日未更新不等同于分区缺失。
 
@@ -258,7 +258,7 @@ Mock Data：合成 Data Family Registry（差异列名、日历、lag、dtype）
 - 推荐而未强制具体实现：Data Access Engine 模块划分、压缩 bitset、直接地址 Map、按 DI/依赖组批处理、缓存粒度及 warm worker、TC03 实验规模。
 - 在外部接口上，所有 Alpha 通过受控 ctx.read/ctx.align 声明输入，而非直接拼文件路径、Pandas merge 或自由改变时间语义；允许用户自行表达 Coverage、Fill 和 Sample Policy。
 - 不额外要求永久数据副本或所有历史 Dense 化；正确性只依赖合法输入快照和可复现 kernel。严格遵守既有输出声明、多字段一次 I/O 与 L1/L2/L3 依赖。
-- 本契约已由 `quant_engine/access/` 实施。TC03 的夹具生成器（`mock/tc03.py`，同时写出夹具自带的 Data Family JSON）、种子 Data Family（`configs/families/`）与验收条目（`acceptance/test_matrix.csv`）均在仓库内，不依赖外部 Notion 页面。
+- 本契约已由 `longtable/access/` 实施。TC03 的夹具生成器（`mock/tc03.py`，同时写出夹具自带的 Data Family JSON）、种子 Data Family（`configs/families/`）与验收条目（`acceptance/test_matrix.csv`）均在仓库内，不依赖外部 Notion 页面。
 
 ## 关联文档
 

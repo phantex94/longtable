@@ -8,10 +8,10 @@ import dask
 import pytest
 
 from mock.tc04 import apply_fault
-from quant_engine.eval.access.parity import compare_store
-from quant_engine.api import run_use_day
-from quant_engine.operators.multivalue.case import GROUPS, case_engine, run_days
-from quant_engine.segmented import SegmentedBlock
+from longtable.eval.access.parity import compare_store
+from longtable.api import run_use_day
+from longtable.operators.multivalue.case import GROUPS, case_engine, run_days
+from longtable.segmented import SegmentedBlock
 
 from . import oracle
 from .helpers import frame_of, run_all, universe

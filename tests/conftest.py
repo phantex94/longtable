@@ -1,4 +1,4 @@
-"""Shared fixtures and the acceptance-row collector used by quant_engine.acceptance."""
+"""Shared fixtures and the acceptance-row collector used by longtable.acceptance."""
 from __future__ import annotations
 
 import json
@@ -55,7 +55,7 @@ def pytest_sessionfinish(session, exitstatus):
 @pytest.fixture(scope="session")
 def dask_client():
     """Two process workers for explicit-client tests, isolated from the default scheduler."""
-    from quant_engine.utils.execution import local_client
+    from longtable.utils.execution import local_client
 
     with local_client(2, set_as_default=False, dashboard_address=":0") as client:
         yield client

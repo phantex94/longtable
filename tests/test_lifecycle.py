@@ -5,8 +5,8 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.api import OutputStore, Refusal, Status
-from quant_engine.lifecycle import (Candidate, FeatureGroup, Lifecycle, Series, TrainingConfig, TrainingInputs,
+from longtable.api import OutputStore, Refusal, Status
+from longtable.lifecycle import (Candidate, FeatureGroup, Lifecycle, Series, TrainingConfig, TrainingInputs,
                                     run_full, run_incremental, run_sharded)
 from tests import fixtures
 

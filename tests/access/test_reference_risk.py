@@ -5,9 +5,9 @@ import polars as pl
 import pytest
 
 from mock.tc03 import Writer, stamp
-from quant_engine.access import Alpha, AlphaMeta, AlphaMetaError, FamilyRegistry, ReadDecl, parse_meta
-from quant_engine.api import Dag, Reason, Refusal, Status, open_context, run_use_day
-from quant_engine.records import TRAINING_ONLY
+from longtable.access import Alpha, AlphaMeta, AlphaMetaError, FamilyRegistry, ReadDecl, parse_meta
+from longtable.api import Dag, Reason, Refusal, Status, open_context, run_use_day
+from longtable.records import TRAINING_ONLY
 
 from .helpers import DAYS, engine_for
 

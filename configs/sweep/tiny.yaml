@@ -1,5 +1,5 @@
 # Ridge K sweep smoke (tiny clock): single process vs Dask threads / processes, every run one row.
-# python -m quant_engine sweep -c configs/sweep/tiny.yaml
+# ltb sweep -c configs/sweep/tiny.yaml
 case: sweep
 profile: tiny                         # configs/lab.json ridge profile: n, warmup, gap, refit rule, rolling L, lambda
 days: 16

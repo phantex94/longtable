@@ -5,7 +5,7 @@ import mpmath
 import numpy as np
 import pytest
 
-from quant_engine.operators.barra import FactorCache, NoCache, Policy, prepare_basis, residualize
+from longtable.operators.barra import FactorCache, NoCache, Policy, prepare_basis, residualize
 from reference.oracles import basis_wls_residual, raw_wls_residual
 
 from .helpers import BUDGET
@@ -142,7 +142,7 @@ def test_rotated_weak_direction_is_adjudicated(ratio, expect_rank):
         assert basis.route == "HIGH_PRECISION"
     tight = Policy(mp_max_size=10)
     if basis.route == "HIGH_PRECISION":
-        from quant_engine.api import Refusal
+        from longtable.api import Refusal
         with pytest.raises(Refusal) as err:
             prepare_basis(np.arange(12), a, np.ones(12), "hand", tight)
         assert err.value.evidence["numeric"] == "basis_rank_unsettled"

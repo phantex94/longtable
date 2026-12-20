@@ -1,5 +1,5 @@
 """Independent ridge reference: hand index arithmetic on the fixture calendar, plain Polars joins,
-reference/oracles.py numerics. Shares no code with quant_engine.ridge or the core planner.
+reference/oracles.py numerics. Shares no code with longtable.ridge or the core planner.
 """
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 # Acceptance, tiny: every test_matrix item + combined chain + daily-update benchmark, then results/ deliverables.
-# python -m quant_engine acceptance -c configs/acceptance/tiny.yaml
+# ltb acceptance -c configs/acceptance/tiny.yaml
 case: acceptance
 profile: tiny
 results: results                        # deliverables: correctness.csv, timings.csv, run_manifest.json, REPORT.md
@@ -10,7 +10,7 @@ ridge_timings: true
 chain: configs/pipeline/tiny.yaml       # combined chain parity / faults -> results/s4/tiny/chain.json
 benchmark: configs/benchmark/tiny.yaml  # daily-update latency + backfill scaling -> results/s4/tiny
 access: true                            # A01..A13 + LT003-S5 -> results/access (TC03 fixtures are tiny)
-access_timings: true                    # A13: runs the grid below; the full grid (about 40 min) is `python -m quant_engine access grid -c configs/access/grid.yaml`
+access_timings: true                    # A13: runs the grid below; the full grid (about 40 min) is `ltb access grid -c configs/access/grid.yaml`
 access_grid: configs/access/grid_smoke.yaml
 access_base_rev: 657c89b86c566d3862df2e9d3f6da7cb519e511a   # A12: Barra/Ridge outputs vs the code before the ctx migration
 sweep: configs/sweep/tiny.yaml            # Ridge K sweep smoke -> results/ridge_sweep/tiny

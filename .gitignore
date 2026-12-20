@@ -1,9 +1,10 @@
 # Code-only repository (public): generated evidence, fixtures, stores and caches stay local.
 # results/ keeps only its Markdown reports (REPORT.md, DECISIONS.md); everything else there is rebuilt by
-# python -m quant_engine acceptance -c configs/acceptance/<profile>.yaml
+# ltb acceptance -c configs/acceptance/<profile>.yaml
 .venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
 data/
 results/**

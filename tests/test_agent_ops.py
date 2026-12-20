@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from quant_engine import cli, registry
+from longtable import cli, registry
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = ROOT / ".agents" / "skills" / "longtable-ops"
@@ -127,6 +127,7 @@ def test_guide_sizing_rejects_invalid_args(capsys, bad_args):
 def test_guide_dry_run_and_help_epilogue(capsys):
     out = _run_json(capsys, ["guide", "sizing", "--dry-run"])
     assert out == {"command": "guide", "action": "sizing", "valid": True}
+    assert cli.parser().prog == "ltb"
     help_text = cli.parser().format_help()
     assert "guide" in help_text
     assert ".agents/skills/longtable-ops/SKILL.md" in help_text

@@ -1,4 +1,4 @@
-"""Independent TC04 reference: raw manifest + Parquet rows with plain Python loops (no quant_engine import).
+"""Independent TC04 reference: raw manifest + Parquet rows with plain Python loops (no longtable import).
 
 active_set(root, di, ...) -> ("FRESH", {instrument: [record, ...]}) or ("GAP", reason); a record is a dict
 with the record key, revision, times and field values (None for null).

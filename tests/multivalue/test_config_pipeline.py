@@ -12,14 +12,14 @@ from unittest.mock import patch
 import pytest
 import yaml
 
-from quant_engine.access import Alpha, AlphaMetaError, FamilyRegistry, load_alpha, load_alphas
-from quant_engine.eval.access.parity import compare_store
-from quant_engine.eval.multivalue import acceptance as mv_acc
-from quant_engine.eval.multivalue import latency as mv_lat
-from quant_engine.eval.multivalue import pipeline
-from quant_engine.operators.multivalue import alphas as mv_alphas
-from quant_engine.operators.multivalue.case import GROUPS, CaseParams, case_alphas, case_specs
-from quant_engine.operators.multivalue.config import ConfigError, load_config
+from longtable.access import Alpha, AlphaMetaError, FamilyRegistry, load_alpha, load_alphas
+from longtable.eval.access.parity import compare_store
+from longtable.eval.multivalue import acceptance as mv_acc
+from longtable.eval.multivalue import latency as mv_lat
+from longtable.eval.multivalue import pipeline
+from longtable.operators.multivalue import alphas as mv_alphas
+from longtable.operators.multivalue.case import GROUPS, CaseParams, case_alphas, case_specs
+from longtable.operators.multivalue.config import ConfigError, load_config
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -76,9 +76,9 @@ def test_pipeline_run_modes_agree_and_daily_is_idempotent(tmp_path):
 
 @pytest.mark.slow
 def test_latency_rows_carry_stage_breakdown_and_cli_daily_runs(tmp_path):
-    from quant_engine import cli
-    from quant_engine.book import STAGES
-    from quant_engine.eval.multivalue.latency import run_latency
+    from longtable import cli
+    from longtable.book import STAGES
+    from longtable.eval.multivalue.latency import run_latency
     path = _write(tmp_path, "lat", latency={"history_days": 2, "days": 1, "warmup_runs": 0, "repetitions": 2,
                                             "threads": 1, "fresh_process": True})
     cfg = load_config(path, base=tmp_path)
@@ -152,10 +152,10 @@ def test_failed_latency_never_passes_on_stale_summary(tmp_path):
     stale.write_text(json.dumps({"summary": {"single": {"all_fresh": True, "runs": 1, "p50_ms": 1, "p95_ms": 1}}}))
     mc = replace(mv_acc.load_config("configs/multivalue/tiny.yaml"), out_dir=out_dir)
     with patch.object(mv_acc, "load_config", return_value=mc), \
-            patch("quant_engine.eval.multivalue.latency.run_latency", side_effect=RuntimeError("failed")), \
+            patch("longtable.eval.multivalue.latency.run_latency", side_effect=RuntimeError("failed")), \
             patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
-            patch("quant_engine.utils.environment._git_revision", return_value="new"), \
-            patch("quant_engine.utils.environment._environment", return_value={}), \
+            patch("longtable.utils.environment._git_revision", return_value="new"), \
+            patch("longtable.utils.environment._environment", return_value={}), \
             patch("builtins.print"):
         rc = mv_acc.main("configs/multivalue/tiny.yaml")
     assert rc == 1
@@ -178,10 +178,10 @@ def test_noop_or_disabled_latency_cannot_reuse_stale_summary(tmp_path):
     )
     mc = replace(mv_acc.load_config("configs/multivalue/tiny.yaml"), out_dir=out_dir)
     with patch.object(mv_acc, "load_config", return_value=mc), \
-            patch("quant_engine.eval.multivalue.latency.run_latency", return_value={}), \
+            patch("longtable.eval.multivalue.latency.run_latency", return_value={}), \
             patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
-            patch("quant_engine.utils.environment._git_revision", return_value="new"), \
-            patch("quant_engine.utils.environment._environment", return_value={}), \
+            patch("longtable.utils.environment._git_revision", return_value="new"), \
+            patch("longtable.utils.environment._environment", return_value={}), \
             patch("builtins.print"):
         rc = mv_acc.main("configs/multivalue/tiny.yaml", timings=True)
     assert rc == 1
@@ -193,8 +193,8 @@ def test_noop_or_disabled_latency_cannot_reuse_stale_summary(tmp_path):
     )
     with patch.object(mv_acc, "load_config", return_value=mc), \
             patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
-            patch("quant_engine.utils.environment._git_revision", return_value="new"), \
-            patch("quant_engine.utils.environment._environment", return_value={}), \
+            patch("longtable.utils.environment._git_revision", return_value="new"), \
+            patch("longtable.utils.environment._environment", return_value={}), \
             patch("builtins.print"):
         mv_acc.main("configs/multivalue/tiny.yaml", timings=False)
     m07_off = [r for r in csv.DictReader((out_dir / "correctness.csv").open()) if r["test_id"] == "M-07"]
@@ -242,7 +242,7 @@ def test_multivalue_alphas_split_into_individual_py_and_json_files(tc04_root):
         assert json_path.is_file() and py_path.is_file()
         a = load_alpha(json_path)
         assert isinstance(a, Alpha) and a.meta.name == name
-    # quant_engine/operators/multivalue/alphas.py must not define Alpha subclasses inline
+    # longtable/operators/multivalue/alphas.py must not define Alpha subclasses inline
     inline_alphas = [c for _, c in inspect.getmembers(mv_alphas, inspect.isclass)
                      if issubclass(c, Alpha) and c is not Alpha and c.__module__ == mv_alphas.__name__]
     assert inline_alphas == []

@@ -1,5 +1,5 @@
 """TC04 L3 alpha: mean minus median spread on L2 mv_agg outputs."""
-from quant_engine.access import Alpha
+from longtable.access import Alpha
 
 
 class Spread(Alpha):

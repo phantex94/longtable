@@ -9,9 +9,9 @@ import pytest
 from scipy.stats import rankdata
 
 from mock.tc03 import Writer, stamp
-from quant_engine.access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl, load_alpha, xs_demean, xs_rank, xs_zscore
-from quant_engine.api import Calendar, Catalog, Dag, Engine, Operator, OutputStore, Reason, Refusal, Status, run_use_day
-from quant_engine.runtime import run_operator
+from longtable.access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl, load_alpha, xs_demean, xs_rank, xs_zscore
+from longtable.api import Calendar, Catalog, Dag, Engine, Operator, OutputStore, Reason, Refusal, Status, run_use_day
+from longtable.runtime import run_operator
 
 from .helpers import DAYS, S5_DAYS, _fill_fixture, _multi_day_fixture, plan_ctx, s5_fixture
 
@@ -403,8 +403,8 @@ def test_upstream_raw_inf_still_refuses_with_column_names(tmp_path):
     assert err.value.evidence["inf_by_column"] == {"broken_col": 2}
 
     # 3. Legacy load_aligned_day raw-input refusal includes offending column names
-    from quant_engine.api import AlphaSpec, resolve_day
-    from quant_engine.runtime import load_aligned_day
+    from longtable.api import AlphaSpec, resolve_day
+    from longtable.runtime import load_aligned_day
 
     root_id = tmp_path / "raw_legacy"
     w2 = Writer(root_id)

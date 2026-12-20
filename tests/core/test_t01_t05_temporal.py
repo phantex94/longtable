@@ -7,7 +7,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.api import AlphaSpec, Calendar, Catalog, Dag, Planner, Reason, Refusal, Status, load_aligned_day
+from longtable.api import AlphaSpec, Calendar, Catalog, Dag, Planner, Reason, Refusal, Status, load_aligned_day
 
 from .. import fixtures as fx
 from ..toy_ops import COPY, barra_l1, engine, registry
@@ -187,7 +187,7 @@ def test_known_ns_rejects_decimal_comma_timestamp():
     """Uniform ISO parser must reject decimal comma (matching Polars TIME_FORMAT) and keep 1 ns precision."""
     from datetime import datetime, timedelta, timezone
 
-    from quant_engine.temporal import known_ns, to_ns
+    from longtable.temporal import known_ns, to_ns
 
     cutoff = datetime(2020, 1, 7, 8, 30, 0, tzinfo=timezone(timedelta(hours=8)))
     # Decimal comma must be refused, never truncated to cutoff.

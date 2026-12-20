@@ -7,14 +7,14 @@ import polars as pl
 import pytest
 
 from mock.tc03 import Writer, stamp
-from quant_engine.access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl
-from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, Status, run_use_day
-from quant_engine.operators.barra import BarraRunner, Policy, barra_neutralize_spec, precompute_bases
-from quant_engine.operators.barra.basis_store import EXPOSURE, WEIGHT
-from quant_engine.operators.barra.config import ROOT
-from quant_engine.operators.barra.operator import ALPHA, BarraAlpha
-from quant_engine.owned import ensure_target
-from quant_engine.utils.execution import release_engine
+from longtable.access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl
+from longtable.api import Calendar, Catalog, Dag, Engine, OutputStore, Status, run_use_day
+from longtable.operators.barra import BarraRunner, Policy, barra_neutralize_spec, precompute_bases
+from longtable.operators.barra.basis_store import EXPOSURE, WEIGHT
+from longtable.operators.barra.config import ROOT
+from longtable.operators.barra.operator import ALPHA, BarraAlpha
+from longtable.owned import ensure_target
+from longtable.utils.execution import release_engine
 from reference.oracles import raw_wls_residual
 
 

@@ -1,0 +1,232 @@
+"""Acceptance: every test_matrix item at one profile, then the results/ deliverables.
+
+ltb acceptance -c configs/acceptance/<profile>.yaml     (= python -m longtable.acceptance --profile <profile>)
+One case only: python -m longtable.acceptance --case core|barra|ridge|access --profile tiny|dev [...]
+python -m longtable.acceptance --profile tiny --case access [--out results/access] [--no-timings] [--config grid.yaml]
+    [--base-rev <rev>]
+Exit codes: 0 all mandatory rows PASS, 1 a row failed, 2 refused request.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .eval import runner
+from .utils.config import lab as load_lab
+from .utils.environment import _git_revision
+
+ROOT = Path(__file__).resolve().parents[1]
+CASE = "Temporal"
+SUPPORTED_PROFILES = ("tiny",)
+DEFERRED: dict[str, str] = {}  # variants owned by another task and not yet built
+SCOPE_NOTE = ("Core variants use probe operators on tiny synthetic Parquet; bitwise_equal is diagnostic-only "
+              "(O2 closed; unified numeric + Pearson equivalence governs parity; release remains gated on D1).")
+
+
+def _correctness(outcomes: list[dict], parity: dict, snapshot: str) -> list[dict]:
+    fields = runner.template_fields()
+    rows = []
+    for item in runner.load_matrix(CASE):
+        found = [o for o in outcomes if o["test_id"] == item["id"]] or [
+            {"test_id": item["id"], "variant": "core", "status": "NOT_RUN", "nodeid": "", "notes": "no test"}]
+        for o in sorted(found, key=lambda o: o["variant"] != "core"):
+            row = dict.fromkeys(fields, "")
+            owner = DEFERRED.get(f"{o['test_id']}:{o['variant']}")
+            passed = o["status"] == "PASS"
+            row.update(test_id=o["test_id"], variant=o["variant"], actual_status=o["status"],
+                       semantic_pass=str(passed).lower() if o["status"] != "NOT_RUN" else "",
+                       input_snapshot=snapshot, evidence=o["nodeid"],
+                       notes=f"owner {owner}" if owner else (o["notes"] or item["assertion"]))
+            if o["test_id"] == "T-12" and parity:
+                modes = {k: v for k, v in parity.items() if isinstance(v, dict)}
+                num_ok = bool(modes) and all(v["numeric_tolerance_pass"] for v in modes.values())
+                row["numeric_pass"] = str(num_ok).lower()
+                row["bitwise_pass"] = str(bool(modes) and all(v["bitwise_equal"] for v in modes.values())).lower()
+                if not num_ok:
+                    row["actual_status"] = "FAIL"
+                row["evidence"] += " ; results/core/parity.json"
+                row["notes"] = "diagnostic bitwise_equal recorded (O2 closed; release gated on D1)"
+            if o["test_id"] == "T-01":
+                row["evidence"] += " ; results/core/source_plan_sample.json"
+            if o["test_id"] == "T-04":
+                row["evidence"] += " ; results/core/fallback_receipt_sample.json"
+            rows.append(row)
+    return rows
+
+
+def _barra(profile, out, config, **options):
+    from .eval.barra.acceptance import main_barra
+    return main_barra(profile, config, out)
+
+
+def _ridge(profile, out, config, *, timings=True, **options):
+    from .eval.ridge.acceptance import main
+    return main(profile, out, timings=timings, config_path=config)
+
+
+def _access(profile, out, config, *, timings=True, base_rev=None):
+    from .eval.access.acceptance import main
+    return main(profile, out, timings=timings, grid=config, base_rev=base_rev)
+
+
+def _multivalue(profile, out, config, *, timings=True, **options):
+    from .eval.multivalue.acceptance import main
+    return main(config, timings=timings)
+
+
+SINGLE_CASES = {"barra": _barra, "ridge": _ridge, "access": _access}
+CASES = {**SINGLE_CASES, "multivalue": _multivalue}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--profile", required=True)
+    parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--case", choices=("core", *SINGLE_CASES), default=None,
+                        help="one case only (default: every case of configs/acceptance/<profile>.yaml)")
+    parser.add_argument("--config", type=Path, help="barra: YAML config (default configs/barra/<profile>.yaml); "
+                                                     "access: scale grid YAML (default configs/access/grid.yaml)")
+    parser.add_argument("--no-timings", action="store_true", help="ridge / access: skip the timed benchmark runs")
+    parser.add_argument("--base-rev", help="access only: git revision for the Barra/Ridge before/after parity")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.case is None:
+        if os.environ.get("QE_ACCEPTANCE_OUT"):   # inside an acceptance pytest run: never recurse
+            print(json.dumps({"refusal": "nested_acceptance"}), file=sys.stderr)
+            return 2
+        from .config import ConfigError, load
+        try:
+            cfg = load(ROOT / "configs" / "acceptance" / f"{args.profile}.yaml", "acceptance")
+        except ConfigError as exc:
+            print(json.dumps({"refusal": "invalid_config", "error": str(exc)}), file=sys.stderr)
+            return 2
+        summary = run_acceptance(cfg)
+        print(json.dumps(summary, indent=2, default=str))
+        return 0 if summary["all_pass"] else 1
+    if args.case != "core":
+        return CASES[args.case](args.profile, args.out, args.config, timings=not args.no_timings, base_rev=args.base_rev)
+    args.out = args.out or ROOT / "results" / "core"
+    if args.profile not in SUPPORTED_PROFILES:
+        print(json.dumps({"refusal": "profile_not_implemented", "profile": args.profile,
+                          "supported": SUPPORTED_PROFILES}), file=sys.stderr)
+        return 2
+    out, _, run_dir, outcomes_path = runner.prepare_run(args.out or ROOT / "results" / "core", mark_out=True)
+    started = datetime.now(timezone.utc)
+    done, outcomes = runner.run_pytest(
+        "tests", outcomes_path, {"QE_EVIDENCE_DIR": str(run_dir)}, log_path=out / "test_log.txt"
+    )
+    runner.sync_evidence(run_dir, out, ("parity.json", "source_plan_sample.json", "fallback_receipt_sample.json"))
+    parity = runner.read_json(run_dir / "parity.json") or {}
+    snapshot = "mock/generate.py tiny base+timing+invalid, seeds barra 261217 ridge 261218"
+    rows = _correctness(outcomes, parity, snapshot)
+    runner.write_csv(out / "correctness.csv", rows)
+    core = [r for r in rows if f"{r['test_id']}:{r['variant']}" not in DEFERRED]
+    all_pass = runner.rows_pass(core)
+    lab = load_lab()
+    modes = {k: v for k, v in parity.items() if isinstance(v, dict)}
+    command = runner.pytest_cmd("tests")
+    runner.write_manifest(
+        out, "core", args.profile, started,
+        seed={"barra": lab["barra"]["seed"], "ridge": lab["ridge"]["seed"]}, scenario=["base", "timing", "invalid"],
+        config_ref=["configs/lab.json", "configs/datasets.json"], input_snapshot_ref=snapshot,
+        commands=[" ".join(["python", "-m", "longtable.acceptance", "--profile", args.profile]),
+                  " ".join(command[1:])],
+        correctness_csv="results/core/correctness.csv", timings_csv=None,
+        semantic_exact="PASS" if all_pass else "FAIL",
+        numeric_tolerance="PASS" if modes and all(v["numeric_tolerance_pass"] for v in modes.values()) else "NOT_RUN",
+        bitwise_strict="DIAGNOSTIC_ONLY (O2 closed; release gated on D1)",
+        all_failures_and_quarantines=[r for r in rows if r["actual_status"] == "FAIL"],
+        stop_reason=None if all_pass else "core T rows failed; see test_log.txt",
+        notes=SCOPE_NOTE + f" pytest exit code {done.returncode}.")
+    runner.emit_summary("all_core_pass", all_pass, rows)
+    return 0 if all_pass and done.returncode == 0 else 1
+
+
+def run_acceptance(cfg) -> dict:
+    """Every case of one acceptance config, then results/ (correctness, timings, run manifest, REPORT.md)."""
+    from .report import write_deliverables
+    started = datetime.now(timezone.utc)
+    git_rev = _git_revision()
+    results = Path(cfg.results).resolve()
+    custom_root = results != (ROOT / "results").resolve()
+    steps: list[dict] = []
+    active_sources: set[tuple[str, str]] = set()
+
+    def step(name, fn, *a, **options):
+        t0 = datetime.now(timezone.utc)
+        code = fn(*a, **options)
+        steps.append({"step": name, "exit_code": code, "started": t0.isoformat(),
+                      "finished": datetime.now(timezone.utc).isoformat()})
+    if cfg.core:
+        step("core T-01..T-14 (tiny fixtures)", main,
+             ["--case", "core", "--profile", "tiny", "--out", str(results / "core")])
+        active_sources.add(("core", "tiny"))
+    for case, runner in CASES.items():
+        config = getattr(cfg, case)
+        if not config:
+            continue
+        out = results / case / cfg.profile
+        options = {}
+        if case == "barra" and not custom_root:
+            out = None
+        if case == "access":
+            out, config = results / case, cfg.access_grid
+            options = {"timings": cfg.access_timings, "base_rev": cfg.access_base_rev}
+        if case == "ridge":
+            options = {"timings": cfg.ridge_timings}
+        step(f"{case} {cfg.profile}", runner, cfg.profile, out, config, **options)
+        active_sources.add((case, "tiny" if case == "access" else cfg.profile))
+    s4 = results / "s4" / cfg.profile
+    if cfg.chain is not None:
+        from .config import load
+        from .evidence import chain_evidence
+        chain_cfg = load(cfg.chain, "pipeline")
+        if custom_root:
+            chain_cfg = replace(chain_cfg, work_dir=s4 / "work" / "chain")
+        result = chain_evidence(chain_cfg, s4)
+        chain_ok = (result["parity_semantic_pass"] and result.get("parity_numeric_pass", True)
+                    and result["same_planner"]["pass"]
+                    and result.get("ridge_unchanged", {"pass": True})["pass"]
+                    and result["faults"]["pass"] is not False)
+        steps.append({"step": f"chain {cfg.profile}", "exit_code": 0 if chain_ok else 1})
+        active_sources.add(("s4", cfg.profile))
+    if cfg.sweep is not None:
+        from .config import load
+        from .eval.ridge.sweep import run_sweep
+        sweep_cfg = load(cfg.sweep, "sweep")
+        if custom_root:
+            sweep_out = results / "ridge_sweep" / cfg.profile
+            sweep_cfg = replace(sweep_cfg, out_dir=sweep_out, work_dir=sweep_out / "work")
+        result = run_sweep(sweep_cfg)
+        steps.append({"step": f"ridge K sweep {cfg.profile}", "exit_code": 0 if result["parity_all"] else 1})
+    if cfg.benchmark is not None:
+        from .benchmark import run_benchmark
+        from .config import load
+        bench_cfg = load(cfg.benchmark, "benchmark")
+        if custom_root:
+            bench_cfg = replace(bench_cfg, out_dir=s4, work_dir=s4 / "work" / "benchmark")
+        result = run_benchmark(bench_cfg)
+        steps.append({"step": f"benchmark {cfg.profile}", "exit_code": 0 if result["parity_ok"] else 1})
+        active_sources.add(("s4", cfg.profile))
+    run = {"profile": cfg.profile, "config": cfg.source, "config_text": cfg.text, "git_revision": git_rev,
+           "started": started.isoformat(), "finished": datetime.now(timezone.utc).isoformat(), "steps": steps,
+           "command": f"ltb acceptance -c {cfg.source}"}
+    s4.mkdir(parents=True, exist_ok=True)
+    (s4 / "acceptance_run.json").write_text(json.dumps(run, indent=2))
+    merged = write_deliverables(results, active_sources=active_sources, expected_revision=git_rev)
+    return {"profile": cfg.profile, "steps": steps,
+            "all_pass": bool(steps) and merged["all_mandatory_pass"] and all(s["exit_code"] == 0 for s in steps),
+            "deliverables": merged}
+
+
+if __name__ == "__main__":
+    sys.exit(main())

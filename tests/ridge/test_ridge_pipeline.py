@@ -11,10 +11,10 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_engine.api import OutputStore, Reason, Refusal, Status, frames_identical
-from quant_engine.models.ridge import RidgeConfig, RidgeLab, SeriesSpec, load_config, run_sharded
-from quant_engine.models.ridge.kernel import SOLVE_RESIDUAL_MAX
-from quant_engine.models.ridge.lab import (
+from longtable.api import OutputStore, Reason, Refusal, Status, frames_identical
+from longtable.models.ridge import RidgeConfig, RidgeLab, SeriesSpec, load_config, run_sharded
+from longtable.models.ridge.kernel import SOLVE_RESIDUAL_MAX
+from longtable.models.ridge.lab import (
     ATTEMPT,
     BLOCK,
     BLOCKED,
@@ -579,7 +579,7 @@ def test_r14_read_counts_and_diagnostics(full_run, ridge_cfg, tmp_path, ridge_ev
 
 def test_ridge_fit_day_cache_respects_requested_day(mock_root, tmp_path):
     """Cached _fit_done must not return a future FIT attempt when fit_day is queried for an earlier BLOCKED day."""
-    from quant_engine.models.ridge.lab import ATTEMPT, BLOCKED, FIT
+    from longtable.models.ridge.lab import ATTEMPT, BLOCKED, FIT
     cfg = load_config("configs/ridge/tiny.yaml")
     src = mock_root("ridge", "timing")
     lab = RidgeLab(src, tmp_path / "out", cfg.profile, cfg.series)
@@ -613,7 +613,7 @@ def test_ridge_fit_day_cache_respects_requested_day(mock_root, tmp_path):
 
 def test_day_frames_not_retained_across_standalone_run_or_ridge_fit(mock_root, tmp_path):
     """Standalone Engine.run and on-demand Ridge fitting must not retain finished frames in _day_frames."""
-    from quant_engine.models.ridge.lab import L1_PV, run_fits
+    from longtable.models.ridge.lab import L1_PV, run_fits
     cfg = load_config("configs/ridge/tiny.yaml")
     src = mock_root("ridge", "base")
 
@@ -752,7 +752,7 @@ def test_replay_refuses_changed_training_revision(lab):
 
 
 def test_retry_keeps_earliest_visible_cutoff_in_shards(lab, tmp_path):
-    from quant_engine.eval.access.parity import compare_store
+    from longtable.eval.access.parity import compare_store
 
     anchor = lab.schedule.anchors[0]
     retry = lab.calendar.next_td(anchor)

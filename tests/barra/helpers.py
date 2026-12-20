@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from quant_engine.eval.barra.pipeline import run_days, use_days
-from quant_engine.operators.barra import Policy
+from longtable.eval.barra.pipeline import run_days, use_days
+from longtable.operators.barra import Policy
 
 from ..fixtures import manifest
 
@@ -28,7 +28,7 @@ BUDGET = 1e-8
 
 def generate(out: Path, *, scenario="base", mask_case="shared", coverage=None) -> Path:
     if os.environ.get("QE_BARRA_DAYS"):
-        from quant_engine.scale import generate_profile
+        from longtable.scale import generate_profile
         return generate_profile("barra", SHAPE, out, scenario=scenario, mask_case=mask_case, coverage=coverage)
     cmd = [sys.executable, str(ROOT / "mock" / "generate.py"), "--case", "barra", "--profile", PROFILE,
            "--scenario", scenario, "--mask-case", mask_case, "--out", str(out)]
@@ -77,7 +77,7 @@ def by_id_reference(fx: Path, data_day: str) -> tuple[np.ndarray, np.ndarray]:
 
 
 def committed_values(res, day: str) -> tuple[np.ndarray, np.ndarray]:
-    from quant_engine.api import OutputStore
+    from longtable.api import OutputStore
     frame = OutputStore(res.store).read(res.receipts[day])
     return frame["instrument_id"].to_numpy(), frame.drop("use_day", "instrument_id").to_numpy()
 

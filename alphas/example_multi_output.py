@@ -1,7 +1,7 @@
 """LT-003 M4 multi-output example: emit demeaned and z-scored outputs via with_values()."""
 import numpy as np
 
-from quant_engine.access import Alpha, xs_demean, xs_zscore
+from longtable.access import Alpha, xs_demean, xs_zscore
 
 
 class MultiOutputExample(Alpha):
