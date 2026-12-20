@@ -13,6 +13,7 @@ import numpy as np
 
 from ..access import (Alpha, BaseDataset, FamilyRegistry, discover_alphas, load_alpha,
                       load_dataset, parse_family, parse_meta)
+from ..access.context import DEFAULT_RAW_BUDGET_MB
 from ..access.interactive import fixture_access
 from ..api import Dag, Engine, OutputStore, Refusal, Status, region_store_root
 from ..owned import ensure_target
@@ -83,7 +84,7 @@ def load_config(path, *, dataset=None, alpha_dir=None) -> CheckConfig:
             raise ConfigError(f"{src}: --dataset and --alpha-dir require case: alpha_workspace")
         take(raw, (*keys, "fixture"), "", src, optional=("raw_budget_mb", "snapshot", "store", "upstream", "region"))
         typed(raw["case"], str, "case", src, choices=("alpha_check",))
-    budget = typed(raw.get("raw_budget_mb", 512.0), float, "raw_budget_mb", src, low=0)
+    budget = typed(raw.get("raw_budget_mb", DEFAULT_RAW_BUDGET_MB), float, "raw_budget_mb", src, low=0)
     if not math.isfinite(budget):
         raise ConfigError(f"{src}: raw_budget_mb must be finite")
     try:

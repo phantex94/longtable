@@ -6,19 +6,36 @@ backbone from the [training lifecycle](lifecycle/), [Barra](operators/barra/READ
 and the CLI and evaluation code. Import core interfaces from `quant_engine.api`.
 The engine uses Python, NumPy, SciPy, Polars, Dask, pyarrow, PyYAML and Loguru.
 
-## CLI: one entry point, every parameter from YAML
+## CLI entry point
 
 ```bash
 python -m quant_engine <command> [<action>] -c <yaml> [--date D | --start D --end D] [--dry-run]
 ```
 
-The [root README](../README.md) lists the 13 commands with an example each; `python -m quant_engine guide commands`
+The [root README](../README.md) lists all 15 commands. `python -m quant_engine guide commands`
 prints the live index from [registry.py](registry.py) and `guide configs` lists the shipped YAMLs.
 YAML files are validated on load (unknown, missing or mistyped fields name the file and the dotted field; exit 2).
-Every run prints a JSON summary and writes a run record (argv, YAML text, summary) under the config's work
+Every YAML job prints a JSON summary and writes a run record (argv, YAML text, summary) under the config's work
 folder (`<work_dir>/runs/`, `data/runs/`). `--dry-run` validates only. Profiles: `configs/*/{tiny,dev}.yaml`
 (+ `realistic` where run). Exit 1 means a run or gate failed (also for `benchmark`, `sweep`, `barra evaluate`
 and `access grid`). `tests/test_docs_cli.py` checks every command shown in the docs and config comments.
+
+## Submissions and production
+
+Follow the [runnable regional example](../examples/README.md) for the on-disk layout,
+operator gates and shadow runs. `alpha submit`, `alpha promote` and `registry sync`
+take flags without `-c`. The registry uses `REGION/owner__name@version` for the
+source version. `prod plan` resolves it to the engine identity, including the
+effective Barra L2 mode. `guide dictionary` accepts either `--registry` for submissions
+or `--store` for committed outputs.
+
+Production jobs resolve paths relative to their manifest. The regional writer lives at
+`<store_root>/<production_id>/store/<REGION>/alpha/`. Each level reads the previous
+level's committed same-day partitions through the projected store API. Preserve the
+production state, dictionary, ledgers, Parquet and any fallback audit together.
+The runner passes `execution.raw_budget_mb` to `Engine` for every reader it creates,
+including fresh readers in independent mode. The plan and the engine build the same
+bindings, so each resolved `spec_ref` can be checked directly against `specs.jsonl`.
 
 ## Regional binding
 
@@ -224,7 +241,7 @@ to drop the last values dimension for one field. With `include_masks=True`, the 
 | `benchmark.py` | measured daily-update latency (history lengths, group layouts, global day request on/off, fresh process, Dask) and backfill scaling; parity of every mode |
 | `evidence.py` | combined-chain checks: same planner (T-08), full / incremental / sharded parity (T-12), fault statuses vs manifest (T-03), ridge outputs unchanged by Barra |
 | `report.py` | merges every profile's evidence into `results/{correctness.csv, timings.csv, run_manifest.json, REPORT.md}` |
-| `eval/` | case harnesses: `alpha_check.py`, `guide.py`, and per case `access/`, `barra/`, `multivalue/`, `ridge/` (pipelines, benchmarks, acceptance) |
+| `eval/` | `alpha_check.py`, `guide.py`, `ams/` for regional submissions and production, and per-case pipelines, benchmarks and acceptance in `access/`, `barra/`, `multivalue/`, `ridge/` |
 
 Shared helpers below every caller live in `utils/`: `environment.py` (`STAGES`, RSS, thread pins, run
 metadata), `execution.py` (`run_groups`, `run_groups_dask`), `config.py`, `comparison.py` and

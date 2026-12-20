@@ -64,19 +64,27 @@ def existing(value, name, src) -> Path:
     return path
 
 
-def read_yaml(path: str | Path) -> tuple[dict, str]:
+class _UniqueKeys(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep)
+        if len(mapping) != len(node.value):
+            raise yaml.YAMLError(f"duplicate key in mapping at {node.start_mark}")
+        return mapping
+
+
+def read_yaml(path: str | Path, *, unique_keys: bool = False) -> tuple[dict, str]:
     """(mapping, raw text) of one YAML file; the text is copied into run manifests."""
     path = Path(path)
     if not path.is_file():
         raise ConfigError(f"{path}: config file not found")
     text = path.read_text()
-    return parse_yaml(text, str(path)), text
+    return parse_yaml(text, str(path), unique_keys=unique_keys), text
 
 
-def parse_yaml(text: str, src: str) -> dict:
+def parse_yaml(text: str, src: str, *, unique_keys: bool = False) -> dict:
     """Validate YAML from a config file or a run manifest's embedded config text."""
     try:
-        raw = yaml.safe_load(text)
+        raw = yaml.load(text, Loader=_UniqueKeys if unique_keys else yaml.SafeLoader)
     except yaml.YAMLError as exc:
         raise ConfigError(f"{src}: not valid YAML ({exc})") from exc
     if not isinstance(raw, dict):

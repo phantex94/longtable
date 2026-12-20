@@ -94,6 +94,7 @@ class AlphaMeta:
     notes: str | None = None
     tags: Tags = field(default_factory=dict)
     columns: tuple[OutputColumn, ...] = ()
+    parent_aliases: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         source = self.source or self.name
@@ -237,6 +238,15 @@ class Alpha:
                          self.meta.outputs, self.operator(), tuple(params), region=self.region)
 
 
+def alpha_class(namespace: dict, code: Path) -> type[Alpha]:
+    """Select the single local implementation, ignoring imported base classes."""
+    classes = [c for c in namespace.values()
+               if inspect.isclass(c) and issubclass(c, Alpha) and c is not Alpha and c.__module__ == namespace["__name__"]]
+    if len(classes) != 1:
+        raise AlphaMetaError(f"{code}: must define exactly one Alpha subclass, found {[c.__name__ for c in classes]}")
+    return classes[0]
+
+
 def load_alpha(json_path: Path | str, *, region: str | RegionSpec | None = None) -> Alpha:
     """`<name>.json` + `<name>.py` holding exactly one subclass of Alpha."""
     json_path = Path(json_path)
@@ -259,11 +269,7 @@ def load_alpha(json_path: Path | str, *, region: str | RegionSpec | None = None)
     meta = parse_meta(raw, str(json_path), region=bound)
     module_name = f"qe_alpha_{json_path.stem}"
     namespace = runpy.run_path(str(code), run_name=module_name)
-    classes = [c for c in namespace.values()
-               if inspect.isclass(c) and issubclass(c, Alpha) and c is not Alpha and c.__module__ == module_name]
-    if len(classes) != 1:
-        raise AlphaMetaError(f"{code}: must define exactly one Alpha subclass, found {[c.__name__ for c in classes]}")
-    return classes[0].from_meta(meta, market)
+    return alpha_class(namespace, code).from_meta(meta, market)
 
 
 def load_alphas(folder: Path | str, *, region: str | RegionSpec | None = None) -> list[Alpha]:

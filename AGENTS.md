@@ -18,15 +18,17 @@ Imports point from higher to lower layers. Alpha flow (`L1 -> L2 -> L3`) is inde
 
 Guard: `python -m pytest -q tests/test_architecture_layers.py` (new top-level modules must be assigned a layer; `utils/fallback_logging.py` is Layer 0; `access.bench.__main__` and `access.parity.__main__` are Layer 3 entry points).
 
-## CLI Single Entry Point (13 Live Commands, 29 Call Paths)
+## CLI Single Entry Point (15 Live Commands, 35 Call Paths)
 
 Run `python -m quant_engine <command> [<action>] -c <yaml> [--dry-run]` (exit `0` ok, `1` failed/parity, `2` invalid config/refusal).
-`guide` is read-only and needs no `-c`. `guide configs` lists 27 runnable YAMLs plus 3 region declarations. Other commands validate job YAML strictly, print a JSON summary and write `<work_dir>/runs/*.json` (`data/runs/` for fixture `mock` / `access grid`).
+`guide` is read-only. It and `alpha submit`, `alpha promote` and `registry sync` take flags without `-c`. `guide configs` lists 28 runnable YAMLs plus 3 region declarations. YAML jobs validate strictly, print a JSON summary and write `<work_dir>/runs/*.json` (`data/runs/` for fixture `mock` / `access grid`).
 
 | Command | Actions / Flags | Config / Topic |
 |---|---|---|
-| `guide` | `commands` \| `configs` \| `regions` \| `specs` \| `dictionary` \| `layers` \| `sizing` | read-only JSON index, alpha specs and dictionary (`--store`, optional dictionary `--tag`), sizing |
-| `alpha` | `check` \| `run` | `configs/alpha/check_tiny.yaml` for fixture checks or `configs/alpha/workspace_tiny.yaml` with `--dataset` and `--alpha-dir` |
+| `guide` | `commands` \| `configs` \| `regions` \| `specs` \| `dictionary` \| `layers` \| `sizing` | read-only JSON index, specs, sizing and dictionary (`--store` or `--registry`, optional `--tag`) |
+| `alpha` | `check` \| `run` \| `submit` \| `promote` | `configs/alpha/check_tiny.yaml` for fixtures or `configs/alpha/workspace_tiny.yaml` with `--dataset` and `--alpha-dir`. See [submission gates](examples/README.md) for the flag-only actions |
+| `registry` | `sync` | `--backend` one or more region directories and `--registry` the unified JSON file |
+| `prod` | `plan [--allow-staged]` \| `daily --date D` \| `backfill [--start D --end D]` | `configs/prod/tiny_jp.yaml` after generating the JP mock dataset |
 | `mock` | optional `dataset` | `configs/mock/tiny.yaml` for fixtures or `configs/mock/dataset_tiny.yaml` for a regional base |
 | `barra` | `residualize` \| `dump` \| `evaluate` | `configs/barra/*.yaml` |
 | `ridge` | `fit` \| `infer` \| `run` | `configs/ridge/*.yaml` |
@@ -44,6 +46,7 @@ Quick compression commands:
 - `python -m quant_engine guide regions`
 - `python -m quant_engine guide specs --store data/pipeline/tiny/store/alpha`
 - `python -m quant_engine guide dictionary --store data/pipeline/tiny/store/alpha --tag data_source_type=price_volume`
+- `python -m quant_engine guide dictionary --registry examples/registry_index.json --tag economic_driver=short_interest`
 - `python -m quant_engine guide layers`
 - `python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32`
 - `python -m quant_engine pipeline -c configs/pipeline/tiny.yaml --dry-run`
@@ -63,6 +66,8 @@ Quick compression commands:
 ## Non-Negotiable Invariants
 
 - **Client workspace** — [Generate a base and run the JP pair](alphas/README.md). Open the read-only `--dataset` with `load_dataset(path)`. Its relative calendar, partition manifest and typed families bind the clock, ordered Barra model and source tags. Pass the parent `alphas` directory to `--alpha-dir`. Each `<REGION>/<name>.json` inherits the folder region or must match it. Keep the paired Python files trusted and the writable `work_dir` separate.
+- **Regional backends** — [Run the JP chain](examples/README.md). Keep one Git checkout per region and a shared `registry_index.json`. Submit trusted modules in dependency order. Keep `owner__name/version` immutable and record external evaluation separately. Use `alpha promote` for `staged → approved → deprecated`. After a metadata-only retag, sync and replay.
+- **Production** — Resolve input and output paths relative to the manifest. Pin exact registered versions and declared fields. Only `prod plan` accepts `--allow-staged`. Inspect `<store_root>/<production_id>/prod_state.json` for the resolved Barra modes, field graph and sleeves. Use a new production ID for a shadow run. Commit each level before projecting its fields for the next.
 - **Region binding** — `configs/regions/` pairs JP (63), TW (61) and CN (47) with one Barra model and decision clock each. Bind templates with `region` in `alpha check` or `AlphaMeta.bind_region`. Parents, children, named families, runner and Engine must agree. Check ordered factor columns before projection. Use `region_store_root(store, region)` for `store/<region>/alpha` and join fallback events to receipts within that store. Synthetic `DEFAULT` keeps `store/alpha` and positional factors.
 - **Alpha identity** — `alpha_id` combines region, group, semantic version and the effective Barra L2 mode. Select `decomp_mode` in `OutputStore.receipt` or `project_panel` when modes coexist. B2/B3 and execution settings do not change the contract. Preserve `specs.jsonl` with `receipts.jsonl`. Each `spec_ref` identifies one immutable contract. Use `OutputStore` to expand windows, follow `parent_refs` and read older inline bindings. Missing or changed contracts fail with `CONTENT_CONFLICT`.
 - **PIT triple gate**: Output by `use_day=DI`. `alpha_offset=1`; per raw source `file_day = prev_td(prev_td(DI, 1), di_shift_back_days)`. Calendar, `available_time <= cutoff(DI)`, and committed manifest are three independent gates — never infer PIT from file existence or filenames.
@@ -91,4 +96,5 @@ Quick compression commands:
 - Fast development suite: `python -m pytest -q -m "not slow"`. All tests live under `tests/`, including mock generator and Parquet checks in `tests/core/test_mock_generator.py`.
 - Full suite including slow end-to-end and multiprocess tests: `python -m pytest -q` (must pass `test_architecture_layers.py`, `test_cli.py`, `test_docs_cli.py`, `test_agent_ops.py`) and `python -m pytest -q tests/test_cli.py -k timing_fallback`
 - `python -m quant_engine acceptance -c configs/acceptance/tiny.yaml` (61/61 mandatory IDs; run in a disposable checkout or restore `results/REPORT.md` if only verifying)
+- `python -m pytest -q tests/test_alpha_registry.py tests/test_production.py` covers the submission gates, projected scans, status and shadow runs.
 - Every engine CLI literal in `.md` / `.yaml` files is executed with `--dry-run` by `tests/test_docs_cli.py`.

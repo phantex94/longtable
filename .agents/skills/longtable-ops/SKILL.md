@@ -1,6 +1,6 @@
 ---
 name: longtable-ops
-description: Unified Scenario Analyzer and Router for LongTable Quant Engine operations. Use when running backfills or daily production batches, authoring or refactoring M4 alphas, projecting panels or modeling (Barra/Ridge/Tree/MLP), modifying engine layers or running acceptance checks, or looking up CLI commands and YAML configs.
+description: Unified Scenario Analyzer and Router for LongTable Quant Engine operations. Use when submitting regional alphas, syncing registries, planning or running production manifests, running backfills or daily batches, authoring or refactoring M4 alphas, projecting panels or modeling (Barra/Ridge/Tree/MLP), modifying engine layers, running acceptance checks or looking up CLI commands and YAML configs.
 ---
 
 # LongTable Operations Hub (`longtable-ops`)
@@ -22,6 +22,8 @@ Capture these 5 signals from the user request (ask only if an omitted signal cha
 
 - **Region** — Check `python -m quant_engine guide regions` for JP (63), TW (61) or CN (47). Bind one template per market with `region` in `alpha check`. Keep the DAG, named families, Barra model and Engine in that market. Use `region_store_root(store, region)` for isolated receipts and warnings. Synthetic `DEFAULT` keeps `store/alpha`.
 - **External workspaces** — Follow the [JP example](../../../alphas/README.md). `mock dataset` publishes a regional `dataset.json`. Use `alpha check` or `alpha run` with `--dataset` pointing to that file and `--alpha-dir` pointing to the trusted `alphas/` root. The selected folder supplies the region. Keep outputs outside both inputs.
+- **Registry and production** — Follow the [three-level JP run](../../../examples/README.md). Submit parents first. Query `guide dictionary --registry` before planning. Only approved versions may execute. Check the resolved IDs, field graph and economic-driver sleeves in `prod_state.json`. Keep the store separate from the manifest, registry, backend and base dataset. Change `production_id` for shadow runs.
+
 Compute parameters explicitly — never guess:
 
 - **Worker cap `P`**:
@@ -51,7 +53,8 @@ python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alp
 | Write/refactor Alpha, `ReadDecl`, `with_values`, `xs_*`, `±inf` handling | [references/alpha-authoring.md](references/alpha-authoring.md) | Live M4 Pit-of-Success API (`ctx.read`, `ctx.align`, `ctx.emit(series.with_values(...))`, `inf_sanitized`) | Avoid `ctx.emit_rows` and wasteful `np.concatenate` 3D copies |
 | Export `[T, N, C]` / `memmap`, run `alpha check`, `open_context`, Barra, Ridge, Tree/MLP | [references/matrix-projection-and-modeling.md](references/matrix-projection-and-modeling.md) | Live M5 `project_panel(...)`, `alpha check`, `open_context`, Layer 2 Barra/Ridge & `Trainer`/`Predictor` | `project_panel` `110.7 ms` (`300x5000x10`); zero PIT leakage |
 | Modify `quant_engine/`, add module/operator/model, touch `fallback_logging.py`, run acceptance | [references/engine-maintenance.md](references/engine-maintenance.md) | 4-layer AST guard, sibling isolation, `fallback_logging.py`, `test_lifecycle.py`, `test_docs_cli.py`, `configs/acceptance/tiny.yaml` | 61/61 mandatory IDs; no upward/sibling imports |
-| Unknown command, YAML schema, `--dry-run`, JSON run record, stderr vs stdout, exit codes | [references/cli-context-map.md](references/cli-context-map.md) | 13 live CLI commands (29 paths), `guide`, 27 job YAMLs and 3 region declarations, `--help` epilogues | Use CLI `--dry-run` before reading large modules |
+| Regional submission, approval, index sync or production manifest | [references/cli-context-map.md](references/cli-context-map.md) | `alpha submit`, `alpha promote`, `registry sync`, `prod plan`, `prod daily`, `prod backfill` | Check trusted modules and exact versioned input fields before running |
+| Unknown command, YAML schema, `--dry-run`, JSON run record, stderr vs stdout, exit codes | [references/cli-context-map.md](references/cli-context-map.md) | 15 live CLI commands (35 paths), `guide`, 28 job YAMLs and 3 region declarations, `--help` epilogues | Use CLI `--dry-run` before reading large modules |
 
 ### Common Cross-Scenario Pairings (Max 2 Files)
 - "Write a 120d rolling alpha and backfill 3 years" -> `alpha-authoring.md` + `research-backfill.md`
@@ -68,7 +71,7 @@ See [engine maintenance](references/engine-maintenance.md) for replay and recove
 
 Before reading large source files (`config.py`, `benchmark.py`, `workload.py`), query the CLI:
 
-1. `python -m quant_engine guide commands` — live list of all 13 commands and example configs.
+1. `python -m quant_engine guide commands` — live list of all 15 commands and example configs.
 2. `python -m quant_engine guide configs` — shipped YAMLs under `configs/` grouped by command.
 3. `python -m quant_engine guide layers` — 4-layer dependency rules and sibling isolation.
 4. `python -m quant_engine pipeline -c configs/pipeline/tiny.yaml --dry-run` — zero-side-effect YAML check (`exit 2` names `<file>: <dotted.field>`).

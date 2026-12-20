@@ -1,4 +1,4 @@
-"""One CLI for every user operation; every parameter comes from the YAML given with -c.
+"""One CLI for YAML jobs, alpha submissions, registry maintenance and read-only guides.
 
 python -m quant_engine <command> [<action>] -c <yaml> [--date D | --start D --end D] [--dry-run]
 Exit codes: 0 ok, 1 run failed or acceptance rows failed, 2 invalid config.
@@ -44,12 +44,12 @@ def parser() -> argparse.ArgumentParser:
         if spec.actions:
             if name == "mock":
                 p.add_argument("action", nargs="?", choices=spec.actions)
-            elif spec.needs_config:
-                p.add_argument("action", choices=spec.actions)
-            else:
+            elif name == "guide":
                 p.add_argument("action", nargs="?", default=spec.actions[0], choices=spec.actions)
+            else:
+                p.add_argument("action", choices=spec.actions)
         if spec.needs_config:
-            p.add_argument("-c", "--config", required=True, type=Path, help="YAML config")
+            p.add_argument("-c", "--config", required=not spec.config_actions, type=Path, help="YAML config")
         p.add_argument("--dry-run", action="store_true", help="validate the config/args and run nothing")
         if spec.add_args is not None:
             spec.add_args(p)
@@ -64,8 +64,11 @@ def parser() -> argparse.ArgumentParser:
 
 
 def configure(args) -> tuple[object, Path | None]:
-    """Validated config object and the folder its run records go to (None for read-only commands)."""
-    return REGISTRY[args.command].configure(args)
+    """Return the validated request and an optional YAML run-record directory."""
+    spec = REGISTRY[args.command]
+    if spec.config_actions and (args.action in spec.config_actions) != (args.config is not None):
+        raise ConfigError(f"{args.command}: -c is required only for {', '.join(spec.config_actions)}")
+    return spec.configure(args)
 
 
 @fallback_logging.operation()

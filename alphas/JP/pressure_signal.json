@@ -1,0 +1,7 @@
+{
+  "name": "pressure_signal",
+  "version": "1",
+  "level": "L3",
+  "reads": [{"alpha": "neutral_pressure", "fields": ["pressure"]}],
+  "outputs": [{"name": "signal", "semantic": "zscore", "tags": {"signal_style": "cross_sectional"}}]
+}

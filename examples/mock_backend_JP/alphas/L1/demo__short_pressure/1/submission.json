@@ -1,0 +1,20 @@
+{
+  "alpha_id": "JP/demo__short_pressure@1",
+  "owner": "demo",
+  "operator": "demo__short_pressure",
+  "status": "approved",
+  "parents": {},
+  "eval_ref": null,
+  "eval_status": null,
+  "data_source_type": [
+    "price_volume",
+    "short_interest"
+  ],
+  "check": {
+    "dataset_id": "mock-JP-2023-02-09-5d-96i-seed261217",
+    "start": "2023-02-10",
+    "end": "2023-02-17",
+    "parity_ok": true,
+    "bitwise_ok": true
+  }
+}

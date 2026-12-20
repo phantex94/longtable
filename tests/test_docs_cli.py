@@ -21,7 +21,8 @@ REMOVED = ("generate_mock.py", "benchmark_barra.py", "benchmark_ridge.py", "mock
 COMMAND = re.compile(r"python3? (?:-m quant_engine(?:\.[\w.]+)?|[\w./-]+\.py)(?:[^`|#\n(]*)")
 PLACEHOLDERS = {"<profile>": "tiny", "tiny|dev": "tiny", "core|barra|ridge": "ridge", "residualize|dump": "residualize",
                 "fit|infer|run": "fit", "full|incremental|sharded": "full"}
-EXECUTE_ORDER = ("mock", "mock dataset", "alpha check", "alpha run", "barra residualize", "barra dump",
+EXECUTE_ORDER = ("mock", "mock dataset", "alpha check", "alpha run", "alpha submit", "alpha promote", "registry sync",
+                 "prod plan", "prod backfill", "prod daily", "barra residualize", "barra dump",
                  "ridge fit", "ridge infer", "ridge run", "pipeline", "backfill", "daily")
 
 
@@ -52,6 +53,12 @@ def _kind(argv: list[str]) -> str:
     return " ".join(argv[:2]) if len(argv) > 1 and argv[1] in cli.ACTIONS.get(argv[0], ()) else argv[0]
 
 
+def _review_backend(root: Path):
+    folder = root / "data/review/JP"
+    folder.mkdir(parents=True)
+    shutil.copyfile(root / "examples/mock_backend_JP/region.yaml", folder / "region.yaml")
+
+
 def test_docs_name_no_removed_commands():
     hits = [f"{p.relative_to(ROOT)}: {name}" for p in doc_files() for name in REMOVED if name in p.read_text()]
     assert not hits, hits
@@ -68,7 +75,12 @@ def test_documented_command_is_valid(where, text, capsys, request, monkeypatch):
     argv = shlex.split(text)[1:]
     if argv[:2] == ["-m", "quant_engine"]:
         args = argv[2:]
-        if "--dataset" in args:
+        if _kind(args) in ("alpha submit", "alpha promote"):
+            _review_backend(request.getfixturevalue("production_project"))
+            if _kind(args) == "alpha promote":
+                assert cli.main(["alpha", "submit", "--alpha", "alphas/JP/short_pressure.json", "--owner", "research",
+                                 "--backend", "data/review/JP", "--registry", "data/review/registry_index.json"]) == 0
+        elif "--dataset" in args or "--registry" in args or args[0] == "prod":
             monkeypatch.chdir(request.getfixturevalue("regional_project"))
         assert cli.main([*args, "--dry-run"]) == 0, f"{where}: {text}: {capsys.readouterr().err}"
     elif argv[:2] == ["-m", "quant_engine.acceptance"]:
@@ -86,15 +98,18 @@ def test_documented_command_is_valid(where, text, capsys, request, monkeypatch):
 @pytest.mark.slow
 def test_documented_tiny_commands_run(tmp_path):
     """Execute the cheap tiny engine commands the docs show, in dependency order."""
-    shown = {text for _, text in commands() if text.startswith("python -m quant_engine ") and "tiny" in text}
+    shown = {text for _, text in commands() if text.startswith("python -m quant_engine ")
+             and ("tiny" in text or "registry sync" in text or "data/review/" in text)}
     runs = sorted((shlex.split(t)[3:] for t in shown), key=lambda a: EXECUTE_ORDER.index(_kind(a))
                   if _kind(a) in EXECUTE_ORDER else 99)
     # Config paths and run records are relative to the installed engine root.
-    for folder in ("quant_engine", "mock", "configs", "alphas", "reference"):
+    for folder in ("quant_engine", "mock", "configs", "alphas", "examples", "reference"):
         shutil.copytree(ROOT / folder, tmp_path / folder, ignore=shutil.ignore_patterns("__pycache__"))
+    _review_backend(tmp_path)
     executed = []
     for argv in runs:
         if _kind(argv) in EXECUTE_ORDER:
             subprocess.run([sys.executable, "-m", "quant_engine", *argv], cwd=tmp_path, check=True)
             executed.append(_kind(argv))
     assert {"mock", "mock dataset", "alpha check", "alpha run", "pipeline", "daily", "barra residualize"} <= set(executed)
+    assert {"alpha submit", "alpha promote", "registry sync", "prod plan", "prod backfill", "prod daily"} <= set(executed)

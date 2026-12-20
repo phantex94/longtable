@@ -28,6 +28,7 @@ from .series import AlignedSeries, Axis, align
 from .symbols import SymbolMaster
 
 MB = 2**20
+DEFAULT_RAW_BUDGET_MB = 512.0
 SYMBOL_MASTER_FILE = "symbol_master.json"
 
 
@@ -107,7 +108,7 @@ class DataAccess:
     """Shared read path of one process: scan stats, Raw / Layout / Map rings, axis versions."""
 
     def __init__(self, catalog, calendar, *, registry: FamilyRegistry | None = None,
-                 symbols: SymbolMaster | None = None, raw_budget_mb: float = 512.0,
+                 symbols: SymbolMaster | None = None, raw_budget_mb: float = DEFAULT_RAW_BUDGET_MB,
                  layout_budget_mb: float = 128.0, map_budget_mb: float = 256.0,
                  block_budget_mb: float = 256.0, cache: bool = True, universe: np.ndarray | None = None,
                  region_spec: RegionSpec | None = None):
@@ -771,12 +772,13 @@ class AlphaContext:
         self._rows = (ids, np.zeros((ids.size, 0)), {"segments": series.block})
 
     def _split(self, name: str, fields) -> tuple[str, tuple[str, ...]]:
+        aliases = getattr(self.meta, "parent_aliases", {})
         if fields is not None:
-            return name, tuple(fields)
-        known = list(self._inputs) + list(self._frames)
+            return aliases.get(name, name), tuple(fields)
+        known = [*self._inputs, *self._frames, *aliases]
         for fam in sorted(known, key=len, reverse=True):
             if name.startswith(fam + "."):
-                return fam, (name[len(fam) + 1:],)
+                return aliases.get(fam, fam), (name[len(fam) + 1:],)
         raise Refusal(Reason.INVALID_INPUT, {"read": name, "rule": "use 'family.field' or fields=[...]",
                                              "declared": sorted(known)})
 

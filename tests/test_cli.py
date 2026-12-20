@@ -21,7 +21,7 @@ from quant_engine.utils.environment import blas_env
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND_OF = {"alpha_check": ["alpha", "check"], "sweep": ["sweep"],
-              "alpha_workspace": ["alpha", "check"], "mock_dataset": ["mock", "dataset"],
+              "alpha_workspace": ["alpha", "check"], "mock_dataset": ["mock", "dataset"], "prod": ["prod", "plan"],
               "access_grid": ["access", "grid"], "access_workload": ["access", "workload"],
               "pipeline": ["pipeline"], "benchmark": ["benchmark"], "acceptance": ["acceptance"], "mock": ["mock"],
               "barra": ["barra", "evaluate"], "ridge": ["ridge", "run"], "multivalue": ["multivalue", "run"]}
@@ -49,6 +49,8 @@ def test_every_shipped_config_validates(path, capsys, request, monkeypatch):
     if case == "alpha_workspace":
         monkeypatch.chdir(request.getfixturevalue("regional_project"))
         extra = ["--dataset", "data/mock/dataset_tiny/base/dataset.json", "--alpha-dir", "alphas"]
+    if case == "prod":
+        path = request.getfixturevalue("regional_project") / path.relative_to(ROOT)
     assert cli.main([*COMMAND_OF[case], "-c", str(path), *extra, "--dry-run"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["valid"] is True

@@ -1,0 +1,21 @@
+case: prod
+production_id: tiny_jp
+region: JP
+dataset: ../../data/mock/dataset_tiny/base/dataset.json
+backend: ../../examples/mock_backend_JP
+registry: ../../examples/registry_index.json
+store_root: ../../data/prod
+L1:
+  - alpha_id: JP/demo__short_pressure@1
+    barra_decomp: {mode: finite}
+L2:
+  - alpha_id: JP/demo__neutral_pressure@1
+    inputs: [JP/demo__short_pressure@1.pressure]
+L3:
+  - alpha_id: JP/demo__pressure_signal@1
+    inputs: [JP/demo__neutral_pressure@1.pressure]
+execution:
+  read_mode: shared_day
+  raw_budget_mb: 256
+  block_days: 20
+  max_fallback_depth: 5

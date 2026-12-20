@@ -42,9 +42,16 @@ def test_guide_commands_and_default(capsys):
     assert len(by_name["access"]["configs"]) == 4
     assert "configs/mock/dataset_tiny.yaml" in by_name["mock"]["configs"]
     assert "configs/alpha/workspace_tiny.yaml" in by_name["alpha"]["configs"]
+    assert by_name["alpha"]["config_actions"] == ["check", "run"]
+    assert by_name["alpha"]["actions"] == ["check", "run", "submit", "promote"]
+    assert by_name["registry"]["actions"] == ["sync"]
+    assert by_name["prod"]["configs"] == ["configs/prod/tiny_jp.yaml"]
+    assert by_name["prod"]["actions"] == ["plan", "daily", "backfill"]
     for name, row in by_name.items():
-        if name != "guide":
+        if name not in ("guide", "registry"):
             assert row["configs"], f"missing configs for {name}"
+        else:
+            assert row["configs"] == [] and not row["needs_config"]
 
 
 def test_guide_configs_lists_shipped_yamls(capsys):
@@ -53,7 +60,7 @@ def test_guide_configs_lists_shipped_yamls(capsys):
                      if p.parent.name != "taxonomy")
     listed = sorted(item for items in out["by_command"].values() for item in items)
     assert out["total_files"] == len(shipped)
-    assert out["runnable_files"] == len(shipped) - len(out["by_command"]["regions"]) == 27
+    assert out["runnable_files"] == len(shipped) - len(out["by_command"]["regions"]) == 28
     assert "taxonomy" not in out["by_command"]
     assert listed == shipped
 

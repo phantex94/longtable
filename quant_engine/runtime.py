@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import polars as pl
 
+from .access.context import DEFAULT_RAW_BUDGET_MB, DataAccess
 from .access.family import FamilyRegistry
 from .alignment import gather, gather_map, sorted_unique_ids
 from .catalog import Catalog
@@ -133,6 +134,14 @@ def _alpha_binding(alpha: AlphaSpec, dag: Dag, bindings: dict, max_depth: int | 
             for p in alpha.parents
         }
     return binding
+
+
+def alpha_bindings(dag: Dag, max_depth: int | None, region_spec: RegionSpec | None) -> dict[str, dict]:
+    """Build the same immutable contracts for a read-only plan and a running engine."""
+    bindings = {}
+    for name in dag.order:
+        bindings[name] = _alpha_binding(dag[name], dag, bindings, max_depth, region_spec)
+    return bindings
 
 
 def _source_versions(plan: DayPlan) -> list[str]:
@@ -259,7 +268,7 @@ class Engine:
 
     def __init__(self, catalog: Catalog, calendar: Calendar, dag: Dag, store: OutputStore, *,
                  max_fallback_depth: int | None = None, access=None, region: str = "DEFAULT",
-                 region_spec: RegionSpec | None = None):
+                 region_spec: RegionSpec | None = None, raw_budget_mb: float = DEFAULT_RAW_BUDGET_MB):
         self.region_spec = resolve_region(region, region_spec)
         self.region = self.region_spec.region if self.region_spec else "DEFAULT"
         if self.region_spec and not isinstance(catalog.registry, FamilyRegistry):
@@ -285,6 +294,7 @@ class Engine:
         calendar = calendar.for_region(self.region_spec)
         self.catalog, self.calendar, self.dag, self.store = catalog, calendar, dag, store
         self.access = access  # quant_engine.access.DataAccess; built on first ctx operator if None
+        self.raw_budget_mb = raw_budget_mb
         self.watch = catalog.watch       # one exclusive-time ledger for catalog, planner, store and data access
         store.watch = self.watch
         self.planner = Planner(catalog, calendar, dag, max_fallback_depth=max_fallback_depth, verify=self._verify,
@@ -300,13 +310,12 @@ class Engine:
         self._compute_diag: dict[tuple[str, date], dict[str, Any]] = {}  # compute diagnostics (e.g. inf_sanitized)
         self._evidence: dict[tuple[str, date], dict] = {}
         self._manifest_planner = Planner(catalog, calendar, dag, watch=self.watch)
-        self._bindings: dict[str, dict] = {}
+        self._bindings = alpha_bindings(dag, max_fallback_depth, self.region_spec)
         self._descriptions: dict[str, dict] = {}
         self._described: set[str] = set()
         registry = access.registry if access is not None else catalog.registry
         for name in dag.order:
             alpha = dag[name]
-            self._bindings[name] = _alpha_binding(alpha, dag, self._bindings, max_fallback_depth, self.region_spec)
             source_types = set()
             if isinstance(registry, FamilyRegistry):
                 for source in alpha.sources:
@@ -462,8 +471,8 @@ class Engine:
     def data_access(self):
         """Shared read path of this engine (one run / shard / worker): rings live and die with it."""
         if self.access is None:
-            from .access.context import DataAccess
-            self.access = DataAccess(self.catalog, self.calendar, region_spec=self.region_spec)
+            self.access = DataAccess(self.catalog, self.calendar, region_spec=self.region_spec,
+                                     raw_budget_mb=self.raw_budget_mb)
         return self.access
 
     def prepare_day(self, di: date) -> None:

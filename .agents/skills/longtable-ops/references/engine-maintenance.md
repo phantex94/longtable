@@ -29,6 +29,7 @@ Imports point from caller to dependency. Alpha levels (`L1 -> L2 -> L3`) are sam
 - `OutputStore.receipt(..., decomp_mode="finite")` expands trading dates, revisions, and parent inputs for the computed origin. Raw fallback events keep their full lists and requested-day trigger.
 - A semantic mismatch fails closed. Check ordered fields, region, parent versions, effective policy and fallback depth. B2/B3, workers, topology, block size, read mode and raw cache budgets are execution settings.
 - Run `python -m pytest -q -s tests/barra/test_receipt_bytes.py` to measure serialized bytes. Use `python -m pytest -q tests/core/test_spec_ledger.py tests/core/test_windows.py tests/barra/test_identity.py` for replay and recovery.
+- Run `python -m pytest -q tests/test_alpha_registry.py tests/test_production.py` for the regional backend and production manifest. The [JP example](../../../../examples/README.md) shows how to sync the index after an interrupted publication and resume from committed levels. Preserve the original production ID for replay.
 
 ### Fallback Observability (`quant_engine/utils/fallback_logging.py`, Layer 0)
 - Regional events and warnings carry `region`, `model_id` and `factor_count`. Match `commit_seq` only within one `store/<region>/alpha/` directory.

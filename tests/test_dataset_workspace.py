@@ -70,7 +70,7 @@ def test_external_dataset_check_run_and_replay(tmp_path, monkeypatch, capsys):
     assert set(data.registry.families) == {"mkt/ohlcv", "alt/short_interest", "barra/basis",
                                            "barra/weight", "barra/exposure"}
     alphas = discover_alphas("alphas", data.region_spec)
-    assert set(alphas) == {"short_pressure", "neutral_pressure"}
+    assert set(alphas) == {"short_pressure", "neutral_pressure", "pressure_signal"}
     assert {a.region for a in alphas.values()} == {"JP"}
     assert load_alpha("alphas/JP/short_pressure.json").region == "JP"
     args = workspace_args(entry)

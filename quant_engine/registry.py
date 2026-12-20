@@ -6,6 +6,7 @@ import sys
 from argparse import ArgumentParser, Namespace
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from .config import ROOT, ConfigError, load
@@ -32,6 +33,7 @@ class Command:
     epilogue: str = ""
     needs_config: bool = True
     add_args: Callable[[ArgumentParser], None] | None = None
+    config_actions: tuple[str, ...] = ()
 
 
 _HINT = "Next: use --dry-run to validate YAML, `guide` for index/sizing, or .agents/skills/longtable-ops/SKILL.md."
@@ -101,9 +103,23 @@ def _ridge(args, cfg):
 def _alpha_args(p: ArgumentParser) -> None:
     p.add_argument("--dataset", type=Path, help="read-only regional dataset.json")
     p.add_argument("--alpha-dir", type=Path, help="workspace alphas directory containing region folders")
+    p.add_argument("--alpha", help="submit: workspace JSON file, promote: registered alpha ID")
+    p.add_argument("--owner", help="submit: user namespace")
+    p.add_argument("--backend", type=Path, help="regional backend directory")
+    p.add_argument("--registry", type=Path, help="cross-region registry_index.json")
+    p.add_argument("--status", choices=("staged", "approved", "deprecated"))
+    p.add_argument("--eval-ref", help="external evaluation reference")
+    p.add_argument("--eval-status", help="external evaluation status")
 
 
 def _alpha_config(args):
+    if args.action in ("submit", "promote"):
+        if not args.alpha or not args.backend or not args.registry or args.alpha_dir:
+            raise ConfigError(f"alpha {args.action} needs --alpha, --backend and --registry without --alpha-dir")
+        return _registry_config(args)
+    submission_flags = ("alpha", "owner", "backend", "registry", "status", "eval_ref", "eval_status")
+    if any(getattr(args, k) is not None for k in submission_flags):
+        raise ConfigError("submission flags require alpha submit or promote")
     from .eval.alpha_check import load_config
     cfg = load_config(args.config, dataset=args.dataset, alpha_dir=args.alpha_dir)
     if args.action == "run" and cfg.dataset is None:
@@ -112,8 +128,48 @@ def _alpha_config(args):
 
 
 def _alpha(args, cfg):
+    if args.action in ("submit", "promote"):
+        return _registry(args, cfg)
     from .eval.alpha_check import run_check, run_workspace
     return run_check(cfg) if args.action == "check" else run_workspace(cfg)
+
+
+def _registry_args(p: ArgumentParser) -> None:
+    p.add_argument("--registry", type=Path, required=True, help="cross-region registry_index.json")
+    p.add_argument("--backend", type=Path, required=True, action="extend", nargs="+", help="one directory per region")
+
+
+def _registry_config(args):
+    if args.dry_run:
+        _registry(args, None)
+    return None, None
+
+
+def _registry(args, cfg):
+    from .eval.ams.submission import update
+    from .records import Refusal
+    try:
+        return update(args)
+    except (OSError, ImportError, KeyError, AttributeError, SyntaxError, TypeError, ValueError, Refusal) as exc:
+        raise ConfigError(f"{args.registry}: {exc}") from exc
+
+
+def _prod_args(p: ArgumentParser) -> None:
+    p.add_argument("--date", type=date.fromisoformat, help="daily use_day")
+    p.add_argument("--start", type=date.fromisoformat, help="first backfill use_day")
+    p.add_argument("--end", type=date.fromisoformat, help="last backfill use_day")
+    p.add_argument("--allow-staged", action="store_true", help="plan only: include staged versions")
+
+
+def _prod_config(args):
+    from .eval.ams.production import plan
+    cfg = plan(args)
+    return cfg, cfg.root / "runs"
+
+
+def _prod(args, cfg):
+    from .eval.ams.production import execute
+    return execute(cfg, args.action)
 
 
 def _access_config(args):
@@ -183,8 +239,10 @@ def _acceptance(args, cfg):
 def _guide_config(args):
     if args.store is not None and args.action not in ("specs", "dictionary"):
         raise ConfigError("--store belongs to guide specs or guide dictionary")
-    if args.action == "dictionary" and args.store is None:
-        raise ConfigError("guide dictionary requires --store")
+    if args.registry is not None and args.action != "dictionary":
+        raise ConfigError("--registry belongs to guide dictionary")
+    if args.action == "dictionary" and (args.store is None) == (args.registry is None):
+        raise ConfigError("guide dictionary requires --store or --registry, exclusively")
     if args.tag is not None:
         if args.action != "dictionary" or args.tag.count("=") != 1:
             raise ConfigError("guide dictionary expects --tag facet=value")
@@ -200,6 +258,7 @@ def _guide_config(args):
 def _guide_args(p: ArgumentParser) -> None:
     from .eval.guide import add_sizing_args
     p.add_argument("--store", type=Path, help="specs or dictionary: directory containing receipts.jsonl")
+    p.add_argument("--registry", type=Path, help="dictionary: cross-region registry_index.json")
     p.add_argument("--tag", metavar="facet=value", help="dictionary: match a controlled tag")
     add_sizing_args(p)
 
@@ -215,10 +274,18 @@ COMMANDS = {
                      epilogue=f"Examples: guide commands | guide regions | guide specs --store store/alpha | "
                               f"guide dictionary --store store/alpha --tag horizon=daily | guide sizing --ram-gb 32\n{_HINT}",
                      needs_config=False, add_args=_guide_args),
-    "alpha": Command("check PIT and equivalence or run a workspace alpha and its dependencies",
-                     _alpha, _alpha_config, ("check", "run"), add_args=_alpha_args,
+    "alpha": Command("check, run, submit or promote a regional alpha",
+                     _alpha, _alpha_config, ("check", "run", "submit", "promote"), add_args=_alpha_args,
+                     config_actions=("check", "run"),
                      epilogue="Check: configs/alpha/check_tiny.yaml | check or run: configs/alpha/workspace_tiny.yaml "
-                              f"with --dataset and --alpha-dir\n{_HINT}"),
+                              "with --dataset and --alpha-dir\nSubmit: --alpha FILE --owner USER --backend DIR "
+                              "--registry FILE [--dataset FILE] [--status staged|approved]\n"
+                              f"Promote: --alpha ID --backend DIR --registry FILE --status approved|deprecated\n{_HINT}"),
+    "registry": Command("sync the cross-region alpha index from one or more backends",
+                        _registry, _registry_config, ("sync",), needs_config=False, add_args=_registry_args),
+    "prod": Command("plan or run a regional production manifest",
+                    _prod, _prod_config, ("plan", "daily", "backfill"), add_args=_prod_args,
+                    epilogue=f"Config: configs/prod/tiny_jp.yaml | daily --date D | backfill [--start D --end D]\n{_HINT}"),
     "mock": Command("generate mock fixtures or a regional dataset", _mock, _mock_config, ("dataset",),
                     epilogue=f"Fixtures: configs/mock/tiny.yaml | dataset: configs/mock/dataset_tiny.yaml\n{_HINT}"),
     "barra": Command("Barra case: residualize | dump | evaluate (configs/barra/*.yaml)",

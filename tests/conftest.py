@@ -20,11 +20,19 @@ def regional_project(tmp_path_factory):
     from quant_engine.eval.access.mock_dataset import generate, load_config
     from quant_engine.utils.config import ROOT
     base = tmp_path_factory.mktemp("regional")
-    for folder in ("alphas", "configs"):
+    for folder in ("alphas", "configs", "examples"):
         shutil.copytree(ROOT / folder, base / folder, ignore=shutil.ignore_patterns("__pycache__"))
     cfg = load_config(base / "configs/mock/dataset_tiny.yaml")
     generate(replace(cfg, work_dir=base / cfg.work_dir))
     return base
+
+
+@pytest.fixture
+def production_project(tmp_path, monkeypatch, regional_project):
+    monkeypatch.chdir(tmp_path)
+    for name in ("configs", "examples", "alphas", "data"):
+        shutil.copytree(regional_project / name, name)
+    return tmp_path
 
 
 @pytest.fixture(scope="session")

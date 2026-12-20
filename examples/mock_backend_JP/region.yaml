@@ -1,0 +1,78 @@
+# Illustrative exposure names for this example registry.
+region: JP
+timezone: Asia/Tokyo
+calendar: calendar.json
+cutoff_time: "08:30:00"
+symbol_master: symbol_master.json
+barra:
+  model_id: BARRA_JPE4
+  exposure_family: barra/exposure
+  weight_family: barra/weight
+  basis_family: barra/basis
+  decomp_mode: finite
+  bundle_mask: per_column
+  factor_count: 63
+  factors:
+    - jp_market
+    - jp_size
+    - jp_mid_cap
+    - jp_momentum
+    - jp_beta
+    - jp_residual_volatility
+    - jp_liquidity
+    - jp_book_to_price
+    - jp_earnings_yield
+    - jp_growth
+    - jp_leverage
+    - jp_dividend_yield
+    - jp_profitability
+    - jp_earnings_quality
+    - jp_investment
+    - jp_earnings_variability
+    - jp_short_term_reversal
+    - jp_long_term_reversal
+    - jp_banks
+    - jp_insurance
+    - jp_securities
+    - jp_real_estate
+    - jp_construction
+    - jp_materials
+    - jp_steel
+    - jp_metals
+    - jp_mining
+    - jp_chemicals
+    - jp_oil_gas
+    - jp_electricity
+    - jp_gas_utilities
+    - jp_machinery
+    - jp_electrical_equipment
+    - jp_electronics
+    - jp_semiconductors
+    - jp_computing_hardware
+    - jp_software
+    - jp_telecom
+    - jp_media
+    - jp_autos
+    - jp_auto_parts
+    - jp_transportation
+    - jp_shipping
+    - jp_airlines
+    - jp_railways
+    - jp_wholesale
+    - jp_retail
+    - jp_food
+    - jp_beverages
+    - jp_pharmaceuticals
+    - jp_fishery
+    - jp_textiles
+    - jp_paper
+    - jp_rubber
+    - jp_glass
+    - jp_ceramics
+    - jp_precision_instruments
+    - jp_shipbuilding
+    - jp_logistics
+    - jp_hotels
+    - jp_leisure
+    - jp_business_services
+    - jp_consumer_goods

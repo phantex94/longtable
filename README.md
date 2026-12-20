@@ -39,7 +39,7 @@
 | **1 · Lifecycle** | `lifecycle` | 训练样本选择、成熟边界检查、季度/定期 refit、候选模型、`pin` 发布与推理隔离 |
 | **2 · Operators** | [operators/barra](quant_engine/operators/barra/README.md)、[operators/multivalue](quant_engine/operators/multivalue/README.md) | LT-TC01 Barra Residualization（`B0..B4`、Weighted SVD、补集 Gram、多精度兜底）、TC04 多值分析师 EPS（`SegmentedBlock` 与聚合算子）；严禁跨 sibling 或反向导入 `lifecycle` |
 | **2 · Models** | [models/ridge](quant_engine/models/ridge/README.md) | LT-TC02 Rolling/Expanding WLS Ridge（无截距 sum-loss、日级 `J_t`、FIFO 增量与规范归约、季度 fit/infer） |
-| **3 · Assembly & Eval** | `__main__`、`acceptance`、`benchmark`、`book`、`chain`、`cli`、`config`、`eval`、`evidence`、`registry`、`report`、`scale` | 统一 13 命令 CLI、YAML 严格校验、组合链、Alpha Book、`alpha check`、基准/扫描与验收报告汇总 |
+| **3 · Assembly & Eval** | `__main__`、`acceptance`、`benchmark`、`book`、`chain`、`cli`、`config`、`eval`、`evidence`、`registry`、`report`、`scale` | 统一 15 命令 CLI、YAML 严格校验、组合链、Alpha Book、区域 Alpha 注册与生产编排、基准/扫描与验收报告汇总 |
 
 对外稳定 Python 入口见 [quant_engine/api.py](quant_engine/api.py) 与 [alphas/README.md](alphas/README.md)。
 
@@ -97,7 +97,7 @@ python -m quant_engine backfill -c configs/pipeline/tiny.yaml --start 2020-01-02
 
 - `--dry-run` 仅校验 YAML 配置与参数，不写入数据。
 - 退出码：`0` 通过，`1` 运行或校验/门禁失败，`2` 配置非法或拒绝执行（错误会指出文件名与字段路径）。
-- 每次命令运行都会在 `<work_dir>/runs/`（或 `data/runs/`）写出运行记录 JSON（含 `argv`、YAML 原文与摘要）。
+- YAML 作业在工作目录的 `runs/` 下写出运行记录 JSON（含 `argv`、YAML 原文与摘要）。`guide` 只读，`alpha submit`、`alpha promote` 和 `registry sync` 直接使用命令行参数。
 
 ### 3. 种子模块检查与独立合成数据生成
 
@@ -119,14 +119,32 @@ python mock/generate.py --case ridge --profile dev --scenario timing --out data/
 python mock/generate.py --case barra --profile tiny --scenario invalid --out data/barra_invalid
 ```
 
-## 统一 CLI（13 个命令）
+## 从区域工作区到生产
+
+每个市场使用一个独立的 Git 仓库。框架提供可运行的 [JP 示例](examples/mock_backend_JP/) 以及 TW、CN 的空白模板，无需 Git 子模块。下列命令在仓库根目录生成 JP 基础数据，检查已批准版本，回填四个交易日，再更新最后一天。
+
+```bash
+python -m quant_engine mock dataset -c configs/mock/dataset_tiny.yaml
+python -m quant_engine prod plan -c configs/prod/tiny_jp.yaml
+python -m quant_engine prod backfill -c configs/prod/tiny_jp.yaml --start 2023-02-13 --end 2023-02-16
+python -m quant_engine prod daily -c configs/prod/tiny_jp.yaml --date 2023-02-17
+python -m quant_engine guide dictionary --registry examples/registry_index.json --tag economic_driver=short_interest
+```
+
+示例生成 15 条 `FRESH` 回执。L1 产出两列，L2 只扫描 `pressure` 及其键和标记，L3 对残差做截面标准化。在 `data/prod/tiny_jp/prod_state.json` 查看版本、字段依赖和按经济驱动因素分组的覆盖情况。输出与账本保存在 `data/prod/tiny_jp/store/JP/alpha/`。
+
+新版本通过 `alpha submit` 提交，可用 `--dataset` 触发自动检查。`alpha promote` 按 `staged → approved → deprecated` 更新状态。只加载可信代码，校验时也会执行 Python。详见[提交、同步与影子运行](examples/README.md)。
+
+## 统一 CLI（15 个命令）
 
 任务参数由 `configs/<case>/<profile>.yaml` 提供（加载时严格校验）。[区域工作区示例](alphas/README.md) 展示如何用 `mock dataset` 生成只读基础数据，再通过 `--dataset` 和 `--alpha-dir` 对外部 `alphas/JP/` 执行 `alpha check` 与 `alpha run`。完整注册表见 [quant_engine/registry.py](quant_engine/registry.py)，详细行为见 [quant_engine/README.md](quant_engine/README.md)。
 
 | 命令 | 示例 | 作用 |
 |---|---|---|
 | `guide` | `python -m quant_engine guide commands` | 只读 JSON 索引（`commands` / `configs` / `regions` / `specs` / `dictionary` / `layers` / `sizing`） |
-| `alpha` | `python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml` | 检查 Alpha 的 PIT、多模式等价性、字段诊断与缓存预算 |
+| `alpha` | `python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml` | 检查 PIT、等价性与字段，运行工作区 Alpha，提交或更新版本状态 |
+| `registry` | `python -m quant_engine registry sync --backend examples/mock_backend_JP examples/mock_backend_TW examples/mock_backend_CN --registry examples/registry_index.json` | 同步跨区域 Alpha、字段和标签索引 |
+| `prod` | `python -m quant_engine prod plan -c configs/prod/tiny_jp.yaml` | 校验生产清单并冻结版本，同一清单支持 `prod daily` 与 `prod backfill` |
 | `mock` | `python -m quant_engine mock -c configs/mock/tiny.yaml` | 批量生成配置列出的 `mock/generate.py` 合成夹具 |
 | `barra` | `python -m quant_engine barra residualize -c configs/barra/tiny.yaml` | Barra 残差化；同配置也支持 `barra dump` 与 `barra evaluate`（写 `out_dir`） |
 | `ridge` | `python -m quant_engine ridge fit -c configs/ridge/tiny.yaml` | Ridge 拟合；同配置也支持 `ridge infer` 与 `ridge run` |

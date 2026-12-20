@@ -15,9 +15,14 @@ python -m quant_engine guide dictionary --store data/alpha/workspace_tiny/store/
 3. `alpha run` writes the target and its ancestors to `work_dir/store/<REGION>/alpha/`. The example produces ten fresh receipts. Repeating the command reuses the committed outputs.
 4. The tag query finds both groups and three fields. [short_pressure](JP/short_pressure.json) combines DI−1 prices and short interest. [neutral_pressure](JP/neutral_pressure.json) reads only its same-day `pressure` field and the DI−2 Barra basis. The residual inherits both source tags and the selected field's momentum tag. A newly listed instrument without a risk observation gets a `NaN` residual.
 
+The production example adds [pressure_signal](JP/pressure_signal.json), an L3 that reads
+the same-day residual and emits its cross-sectional z-score. Set `alpha: pressure_signal`
+in a copy of the workspace YAML to include it. See [regional submissions](../examples/README.md)
+to register and run all three versions from the production manifest.
+
 ## Use an external workspace
 
-Copy the [workspace YAML](../configs/alpha/workspace_tiny.yaml) and the four files in [JP](JP/)
+Copy the [workspace YAML](../configs/alpha/workspace_tiny.yaml) and the paired files in [JP](JP/)
 to your own project, retaining `alphas/JP/`. Supply the copy with `-c`, your `alphas/` root
 with `--alpha-dir`, and the shared read-only descriptor with `--dataset`. Absolute paths work
 from any directory where the engine is importable. Put `work_dir` outside both input trees.

@@ -1,0 +1,76 @@
+# Illustrative exposure names for this example registry.
+region: TW
+timezone: Asia/Taipei
+calendar: calendar.json
+cutoff_time: "08:30:00"
+symbol_master: symbol_master.json
+barra:
+  model_id: BARRA_TWE
+  exposure_family: barra/exposure
+  weight_family: barra/weight
+  basis_family: barra/basis
+  decomp_mode: finite
+  bundle_mask: per_column
+  factor_count: 61
+  factors:
+    - tw_market
+    - tw_size
+    - tw_mid_cap
+    - tw_momentum
+    - tw_beta
+    - tw_residual_volatility
+    - tw_liquidity
+    - tw_book_to_price
+    - tw_earnings_yield
+    - tw_growth
+    - tw_leverage
+    - tw_dividend_yield
+    - tw_profitability
+    - tw_earnings_quality
+    - tw_investment
+    - tw_earnings_variability
+    - tw_short_term_reversal
+    - tw_long_term_reversal
+    - tw_banks
+    - tw_insurance
+    - tw_securities
+    - tw_real_estate
+    - tw_construction
+    - tw_materials
+    - tw_steel
+    - tw_metals
+    - tw_mining
+    - tw_chemicals
+    - tw_oil_gas
+    - tw_electricity
+    - tw_gas_utilities
+    - tw_machinery
+    - tw_electrical_equipment
+    - tw_electronics
+    - tw_semiconductors
+    - tw_computing_hardware
+    - tw_software
+    - tw_telecom
+    - tw_media
+    - tw_autos
+    - tw_auto_parts
+    - tw_transportation
+    - tw_shipping
+    - tw_airlines
+    - tw_railways
+    - tw_wholesale
+    - tw_retail
+    - tw_food
+    - tw_beverages
+    - tw_pharmaceuticals
+    - tw_plastics
+    - tw_textiles
+    - tw_cement
+    - tw_glass
+    - tw_rubber
+    - tw_optoelectronics
+    - tw_electronic_components
+    - tw_network_equipment
+    - tw_tourism
+    - tw_digital_services
+    - tw_biotech

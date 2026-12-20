@@ -1,0 +1,18 @@
+{
+  "alpha_id": "JP/demo__pressure_signal@1",
+  "owner": "demo",
+  "operator": "demo__pressure_signal",
+  "status": "approved",
+  "parents": {
+    "demo__neutral_pressure": "JP/demo__neutral_pressure@1"
+  },
+  "eval_ref": null,
+  "eval_status": null,
+  "check": {
+    "dataset_id": "mock-JP-2023-02-09-5d-96i-seed261217",
+    "start": "2023-02-13",
+    "end": "2023-02-17",
+    "parity_ok": true,
+    "bitwise_ok": true
+  }
+}

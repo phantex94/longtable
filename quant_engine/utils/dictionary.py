@@ -36,7 +36,11 @@ def read_dictionary(path: Path) -> dict:
 
 def describe(alpha: AlphaSpec, source_types: set[str]) -> dict:
     """Collect only mutable declarations. Never pass these values to the spec ledger."""
-    meta = alpha.operator.context
+    return describe_meta(alpha.operator.context, source_types)
+
+
+def describe_meta(meta, source_types: set[str]) -> dict:
+    """Use the same descriptions for submitted versions and committed outputs."""
     return {
         "owner": getattr(meta, "owner", None),
         "description": getattr(meta, "description", None),
@@ -58,7 +62,7 @@ def _union(*sources: Tags) -> Tags:
     return {k: sorted(v) for k, v in combined.items()}
 
 
-def _indexes(groups: dict, edges: list[dict]) -> tuple[dict, dict]:
+def build_indexes(groups: dict, edges: list[dict]) -> tuple[dict, dict]:
     """Recompute descendants and the inverted index even when just one parent was re-tagged."""
     parents = defaultdict(list)
     for edge in edges:
@@ -172,7 +176,7 @@ class AlphaDictionary:
         if not changed or not self.groups:
             return False
         self._signature = None
-        fields, by_tag = _indexes(self.groups, self.edges)
+        fields, by_tag = build_indexes(self.groups, self.edges)
         data = dict(commit_seq=commit_seq, groups=self.groups, fields=fields, by_tag=by_tag, field_lineage=self.edges)
         tmp = self.path.with_suffix(".json.tmp")
         with tmp.open("w", encoding="utf8") as stream:

@@ -57,6 +57,15 @@ def parent_id(binding: dict, name: str) -> str:
                           parent["binding"].get("decomp_mode"))
 
 
+def field_edges(source: str, target: str, fields, outputs, *, barra: bool) -> list[dict]:
+    """Barra residuals of a bundle depend on the corresponding input column."""
+    edges = []
+    for output in outputs:
+        inputs = (output,) if barra and output in fields else fields
+        edges.extend({"from": f"{source}.{f}", "to": f"{target}.{output}"} for f in inputs)
+    return edges
+
+
 def field_lineage(identity: str, version: str, binding: dict) -> list[dict]:
     """Link declared input fields to each result, preserving one-to-one Barra residuals."""
     edges = []
@@ -66,9 +75,7 @@ def field_lineage(identity: str, version: str, binding: dict) -> list[dict]:
         if "context" in binding:
             reads = binding["context"]["reads"]
             fields = dict.fromkeys(f for r in reads if r["kind"] == "alpha" and r["source"] == name for f in r["fields"])
-        for output in binding["outputs"]:
-            inputs = [output] if version.startswith("barra_residual@") and output in fields else fields
-            edges.extend({"from": f"{source}.{f}", "to": f"{identity}.{output}"} for f in inputs)
+        edges.extend(field_edges(source, identity, fields, binding["outputs"], barra=version.startswith("barra_residual@")))
     return edges
 
 

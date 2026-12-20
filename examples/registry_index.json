@@ -1,0 +1,503 @@
+{
+  "backends": {
+    "CN": {
+      "path": "mock_backend_CN",
+      "region": "CN",
+      "model_id": "BARRA_CNE",
+      "factor_count": 47,
+      "calendar": "calendar.json",
+      "timezone": "Asia/Shanghai",
+      "cutoff_time": "08:30:00"
+    },
+    "JP": {
+      "path": "mock_backend_JP",
+      "region": "JP",
+      "model_id": "BARRA_JPE4",
+      "factor_count": 63,
+      "calendar": "calendar.json",
+      "timezone": "Asia/Tokyo",
+      "cutoff_time": "08:30:00"
+    },
+    "TW": {
+      "path": "mock_backend_TW",
+      "region": "TW",
+      "model_id": "BARRA_TWE",
+      "factor_count": 61,
+      "calendar": "calendar.json",
+      "timezone": "Asia/Taipei",
+      "cutoff_time": "08:30:00"
+    }
+  },
+  "alphas": {
+    "JP/demo__neutral_pressure@1": {
+      "owner": "demo",
+      "description": null,
+      "notes": null,
+      "declared_tags": {
+        "signal_style": [
+          "residual"
+        ]
+      },
+      "family_tags": {},
+      "columns": {
+        "pressure": {
+          "semantic": "residual",
+          "unit": null,
+          "description": null,
+          "declared_tags": {},
+          "dtype": "float64",
+          "nullable": true,
+          "inherited_tags": {
+            "economic_driver": [
+              "short_interest"
+            ],
+            "horizon": [
+              "daily"
+            ],
+            "signal_style": [
+              "momentum"
+            ],
+            "data_source_type": [
+              "price_volume",
+              "short_interest"
+            ]
+          },
+          "effective_tags": {
+            "signal_style": [
+              "momentum",
+              "residual"
+            ],
+            "economic_driver": [
+              "short_interest"
+            ],
+            "horizon": [
+              "daily"
+            ],
+            "data_source_type": [
+              "price_volume",
+              "short_interest"
+            ]
+          }
+        }
+      },
+      "group": "demo__neutral_pressure",
+      "version": "1",
+      "region": "JP",
+      "level": "L2",
+      "operator": "barra_residual",
+      "path": "alphas/L2/demo__neutral_pressure/1",
+      "status": "approved",
+      "parents": {
+        "demo__short_pressure": "JP/demo__short_pressure@1"
+      },
+      "eval_ref": null,
+      "eval_status": null,
+      "inherited_tags": {
+        "economic_driver": [
+          "short_interest"
+        ],
+        "horizon": [
+          "daily"
+        ],
+        "signal_style": [
+          "momentum"
+        ],
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      },
+      "effective_tags": {
+        "signal_style": [
+          "momentum",
+          "residual"
+        ],
+        "economic_driver": [
+          "short_interest"
+        ],
+        "horizon": [
+          "daily"
+        ],
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      }
+    },
+    "JP/demo__pressure_signal@1": {
+      "owner": "demo",
+      "description": null,
+      "notes": null,
+      "declared_tags": {},
+      "family_tags": {},
+      "columns": {
+        "signal": {
+          "semantic": "zscore",
+          "unit": null,
+          "description": null,
+          "declared_tags": {
+            "signal_style": [
+              "cross_sectional"
+            ]
+          },
+          "dtype": "float64",
+          "nullable": true,
+          "inherited_tags": {
+            "signal_style": [
+              "momentum",
+              "residual"
+            ],
+            "economic_driver": [
+              "short_interest"
+            ],
+            "horizon": [
+              "daily"
+            ],
+            "data_source_type": [
+              "price_volume",
+              "short_interest"
+            ]
+          },
+          "effective_tags": {
+            "signal_style": [
+              "cross_sectional",
+              "momentum",
+              "residual"
+            ],
+            "economic_driver": [
+              "short_interest"
+            ],
+            "horizon": [
+              "daily"
+            ],
+            "data_source_type": [
+              "price_volume",
+              "short_interest"
+            ]
+          }
+        }
+      },
+      "group": "demo__pressure_signal",
+      "version": "1",
+      "region": "JP",
+      "level": "L3",
+      "operator": "demo__pressure_signal",
+      "path": "alphas/L3/demo__pressure_signal/1",
+      "status": "approved",
+      "parents": {
+        "demo__neutral_pressure": "JP/demo__neutral_pressure@1"
+      },
+      "eval_ref": null,
+      "eval_status": null,
+      "inherited_tags": {
+        "signal_style": [
+          "momentum",
+          "residual"
+        ],
+        "economic_driver": [
+          "short_interest"
+        ],
+        "horizon": [
+          "daily"
+        ],
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      },
+      "effective_tags": {
+        "signal_style": [
+          "momentum",
+          "residual"
+        ],
+        "economic_driver": [
+          "short_interest"
+        ],
+        "horizon": [
+          "daily"
+        ],
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      }
+    },
+    "JP/demo__short_pressure@1": {
+      "owner": "demo",
+      "description": null,
+      "notes": null,
+      "declared_tags": {
+        "economic_driver": [
+          "short_interest"
+        ],
+        "horizon": [
+          "daily"
+        ]
+      },
+      "family_tags": {
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      },
+      "columns": {
+        "pressure": {
+          "semantic": "signal",
+          "unit": null,
+          "description": "Open-to-close return times short interest",
+          "declared_tags": {
+            "signal_style": [
+              "momentum"
+            ]
+          },
+          "dtype": "float64",
+          "nullable": true,
+          "inherited_tags": {
+            "data_source_type": [
+              "price_volume",
+              "short_interest"
+            ]
+          },
+          "effective_tags": {
+            "economic_driver": [
+              "short_interest"
+            ],
+            "horizon": [
+              "daily"
+            ],
+            "signal_style": [
+              "momentum"
+            ],
+            "data_source_type": [
+              "price_volume",
+              "short_interest"
+            ]
+          }
+        },
+        "pressure_rank": {
+          "semantic": "rank",
+          "unit": null,
+          "description": null,
+          "declared_tags": {
+            "signal_style": [
+              "cross_sectional"
+            ]
+          },
+          "dtype": "float64",
+          "nullable": true,
+          "inherited_tags": {
+            "data_source_type": [
+              "price_volume",
+              "short_interest"
+            ]
+          },
+          "effective_tags": {
+            "economic_driver": [
+              "short_interest"
+            ],
+            "horizon": [
+              "daily"
+            ],
+            "signal_style": [
+              "cross_sectional"
+            ],
+            "data_source_type": [
+              "price_volume",
+              "short_interest"
+            ]
+          }
+        }
+      },
+      "group": "demo__short_pressure",
+      "version": "1",
+      "region": "JP",
+      "level": "L1",
+      "operator": "demo__short_pressure",
+      "path": "alphas/L1/demo__short_pressure/1",
+      "status": "approved",
+      "parents": {},
+      "eval_ref": null,
+      "eval_status": null,
+      "inherited_tags": {
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      },
+      "effective_tags": {
+        "economic_driver": [
+          "short_interest"
+        ],
+        "horizon": [
+          "daily"
+        ],
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      }
+    }
+  },
+  "fields": {
+    "JP/demo__short_pressure@1.pressure": {
+      "group": "JP/demo__short_pressure@1",
+      "column": "pressure",
+      "dtype": "float64",
+      "level": "L1",
+      "effective_tags": {
+        "economic_driver": [
+          "short_interest"
+        ],
+        "horizon": [
+          "daily"
+        ],
+        "signal_style": [
+          "momentum"
+        ],
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      },
+      "parents": []
+    },
+    "JP/demo__short_pressure@1.pressure_rank": {
+      "group": "JP/demo__short_pressure@1",
+      "column": "pressure_rank",
+      "dtype": "float64",
+      "level": "L1",
+      "effective_tags": {
+        "economic_driver": [
+          "short_interest"
+        ],
+        "horizon": [
+          "daily"
+        ],
+        "signal_style": [
+          "cross_sectional"
+        ],
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      },
+      "parents": []
+    },
+    "JP/demo__neutral_pressure@1.pressure": {
+      "group": "JP/demo__neutral_pressure@1",
+      "column": "pressure",
+      "dtype": "float64",
+      "level": "L2",
+      "effective_tags": {
+        "signal_style": [
+          "momentum",
+          "residual"
+        ],
+        "economic_driver": [
+          "short_interest"
+        ],
+        "horizon": [
+          "daily"
+        ],
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      },
+      "parents": [
+        "JP/demo__short_pressure@1.pressure"
+      ]
+    },
+    "JP/demo__pressure_signal@1.signal": {
+      "group": "JP/demo__pressure_signal@1",
+      "column": "signal",
+      "dtype": "float64",
+      "level": "L3",
+      "effective_tags": {
+        "signal_style": [
+          "cross_sectional",
+          "momentum",
+          "residual"
+        ],
+        "economic_driver": [
+          "short_interest"
+        ],
+        "horizon": [
+          "daily"
+        ],
+        "data_source_type": [
+          "price_volume",
+          "short_interest"
+        ]
+      },
+      "parents": [
+        "JP/demo__neutral_pressure@1.pressure"
+      ]
+    }
+  },
+  "by_tag": {
+    "economic_driver:short_interest": [
+      "JP/demo__neutral_pressure@1",
+      "JP/demo__neutral_pressure@1.pressure",
+      "JP/demo__pressure_signal@1",
+      "JP/demo__pressure_signal@1.signal",
+      "JP/demo__short_pressure@1",
+      "JP/demo__short_pressure@1.pressure",
+      "JP/demo__short_pressure@1.pressure_rank"
+    ],
+    "horizon:daily": [
+      "JP/demo__neutral_pressure@1",
+      "JP/demo__neutral_pressure@1.pressure",
+      "JP/demo__pressure_signal@1",
+      "JP/demo__pressure_signal@1.signal",
+      "JP/demo__short_pressure@1",
+      "JP/demo__short_pressure@1.pressure",
+      "JP/demo__short_pressure@1.pressure_rank"
+    ],
+    "signal_style:momentum": [
+      "JP/demo__neutral_pressure@1",
+      "JP/demo__neutral_pressure@1.pressure",
+      "JP/demo__pressure_signal@1",
+      "JP/demo__pressure_signal@1.signal",
+      "JP/demo__short_pressure@1.pressure"
+    ],
+    "data_source_type:price_volume": [
+      "JP/demo__neutral_pressure@1",
+      "JP/demo__neutral_pressure@1.pressure",
+      "JP/demo__pressure_signal@1",
+      "JP/demo__pressure_signal@1.signal",
+      "JP/demo__short_pressure@1",
+      "JP/demo__short_pressure@1.pressure",
+      "JP/demo__short_pressure@1.pressure_rank"
+    ],
+    "data_source_type:short_interest": [
+      "JP/demo__neutral_pressure@1",
+      "JP/demo__neutral_pressure@1.pressure",
+      "JP/demo__pressure_signal@1",
+      "JP/demo__pressure_signal@1.signal",
+      "JP/demo__short_pressure@1",
+      "JP/demo__short_pressure@1.pressure",
+      "JP/demo__short_pressure@1.pressure_rank"
+    ],
+    "signal_style:cross_sectional": [
+      "JP/demo__pressure_signal@1.signal",
+      "JP/demo__short_pressure@1.pressure_rank"
+    ],
+    "signal_style:residual": [
+      "JP/demo__neutral_pressure@1",
+      "JP/demo__neutral_pressure@1.pressure",
+      "JP/demo__pressure_signal@1",
+      "JP/demo__pressure_signal@1.signal"
+    ]
+  },
+  "field_lineage": [
+    {
+      "from": "JP/demo__short_pressure@1.pressure",
+      "to": "JP/demo__neutral_pressure@1.pressure"
+    },
+    {
+      "from": "JP/demo__neutral_pressure@1.pressure",
+      "to": "JP/demo__pressure_signal@1.signal"
+    }
+  ]
+}

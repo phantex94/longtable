@@ -1,6 +1,6 @@
-# Sub-Space 6: CLI Context-Compression Map (13 Live Commands, 29 Call Paths)
+# Sub-Space 6: CLI Context-Compression Map (15 Live Commands, 35 Call Paths)
 
-`guide configs` includes 27 job profiles and 3 region declarations. The separate vocabulary in `configs/taxonomy/tags.yaml` controls dictionary queries. Shared settings and seed metadata live in `configs/lab.json` and `configs/datasets.json`, with Data Families under `configs/families/`.
+`guide configs` includes 28 job profiles and 3 region declarations. The separate vocabulary in `configs/taxonomy/tags.yaml` controls dictionary queries. Shared settings and seed metadata live in `configs/lab.json` and `configs/datasets.json`, with Data Families under `configs/families/`.
 
 Use the CLI itself as the cheapest, always-current source of schema and routing truth — avoid reading large Python modules (`config.py`, `benchmark.py`, `workload.py`) to guess flags.
 
@@ -13,6 +13,7 @@ python -m quant_engine guide regions
 python -m quant_engine guide specs
 python -m quant_engine guide specs --store data/pipeline/tiny/store/alpha
 python -m quant_engine guide dictionary --store data/pipeline/tiny/store/alpha --tag data_source_type=price_volume
+python -m quant_engine guide dictionary --registry examples/registry_index.json --tag economic_driver=short_interest
 python -m quant_engine guide layers
 python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
 python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alphas 50 --kernel-ms 80 --ram-gb 32
@@ -21,12 +22,14 @@ python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alp
 `guide` is read-only, requires no `-c` YAML, writes no run record, and exits `0` (`2` on invalid sizing args).
 Every command supports `--help` (with concise agent epilogue) and `--dry-run` (validates YAML/args with zero side effects).
 
-## 2. Complete Live CLI Index (13 Top-Level Commands)
+## 2. Complete Live CLI Index (15 Top-Level Commands)
 
 | Command | Actions / Key Flags | `configs/` Directory | Purpose |
 |---|---|---|---|
 | `guide` | `commands` \| `configs` \| `regions` \| `specs` \| `dictionary` \| `layers` \| `sizing` | none (read-only) | JSON index, regional declarations, alpha contracts, fields, tags and sizing |
-| `alpha` | `check` \| `run` | `configs/alpha/` | Check PIT and parity or run a workspace target with `--dataset` and `--alpha-dir` |
+| `alpha` | `check` \| `run` \| `submit` \| `promote` | `configs/alpha/` for check and run | Check PIT and parity, run a workspace target, publish a version or move it to the next status |
+| `registry` | `sync --backend DIR ... --registry FILE` | none | Rebuild one or more regions of the cross-region index |
+| `prod` | `plan [--allow-staged]` \| `daily --date D` \| `backfill [--start D --end D]` | `configs/prod/` | Verify the graph and run the exact approved versions |
 | `mock` | optional `dataset` | `configs/mock/` | Generate fixtures or a self-describing regional base |
 | `barra` | `residualize` \| `dump` \| `evaluate` | `configs/barra/` | LT-TC01 Barra case (store / Parquet dump / B0..B4 eval) |
 | `ridge` | `fit` \| `infer` \| `run` | `configs/ridge/` | LT-TC02 Rolling/Expanding WLS Ridge |
@@ -39,7 +42,7 @@ Every command supports `--help` (with concise agent epilogue) and `--dry-run` (v
 | `access` | `grid` \| `workload` | `configs/access/` | LT-003 A13 scale grid (`grid`) and TC-B1..B6 workload (`workload`) |
 | `multivalue` | `prepare` \| `run` \| `daily --date D` \| `latency` | `configs/multivalue/` | TC04 analyst EPS multi-value case |
 
-## 3. Config Map (27 Job YAMLs and 3 Region Declarations)
+## 3. Config Map (28 Job YAMLs and 3 Region Declarations)
 
 For fixtures, set `region: JP` to bind the target and its parents. For a workspace, the region comes from the shared `dataset.json` and selects `alphas/JP/` for JP. Use `--dry-run` to detect region conflicts. Check `region`, `model_id`, `factor_count` and each column's `active_pct`, `zero_pct` and `finite_pct` in `alpha_check.json`.
 
@@ -55,9 +58,16 @@ For fixtures, set `region: JP` to bind the target and its parents. For a workspa
 | `configs/mock/` | `tiny`, `dataset_tiny` | `mock`, `mock dataset` |
 | `configs/multivalue/` | `tiny`, `dev`, `realistic` | `multivalue prepare\|run\|daily\|latency` |
 | `configs/pipeline/` | `tiny`, `dev` | `pipeline`, `daily`, `backfill` |
+| `configs/prod/` | `tiny_jp` | `prod plan`, `prod daily`, `prod backfill` after `mock dataset` |
 | `configs/regions/` | `JP`, `TW`, `CN` | `guide regions` reads these declarations without `-c` |
 | `configs/ridge/` | `tiny`, `dev`, `realistic` | `ridge fit\|infer\|run` |
 | `configs/sweep/` | `tiny`, `realistic` | `sweep` |
+
+### Submissions and production
+
+Use the [working example](../../../../examples/README.md). `alpha submit` takes `--alpha` (the paired JSON), `--owner`, `--backend`, `--registry`, optional `--dataset` for the parity gate and `--status staged|approved`. Use trusted modules even during validation. Supply the returned ID to `alpha promote --alpha` with the same backend, registry and the next status. Neither action nor `registry sync` takes a YAML or writes a run record.
+
+Run `prod plan` on a manifest with exact versioned IDs and field inputs. All paths are manifest-relative. Verify the economic-driver sleeves and effective Barra modes in `<store_root>/<production_id>/prod_state.json`. Execution requires approval even after planning with staged versions. Keep daily and backfill on the same production ID for replay and change it for a shadow run.
 
 ## 4. Stdout, Stderr, Audit Logs, Run Records & Exit Codes
 

@@ -25,6 +25,7 @@ COMMAND_OF_CASE = {
     "mock_dataset": "mock dataset",
     "multivalue": "multivalue",
     "pipeline": "pipeline / daily / backfill",
+    "prod": "prod plan / daily / backfill",
     "ridge": "ridge",
     "sweep": "sweep",
 }
@@ -110,12 +111,15 @@ def commands_guide(registry: dict) -> dict:
             configs = shipped.get("pipeline / daily / backfill", [])
         elif name == "alpha":
             configs = shipped.get("alpha check", []) + shipped.get("alpha check / run", [])
+        elif name == "prod":
+            configs = shipped.get("prod plan / daily / backfill", [])
         else:
             configs = shipped.get(name, [])
         rows.append({
             "command": name,
             "actions": list(spec.actions),
             "needs_config": spec.needs_config,
+            "config_actions": list(spec.config_actions or (spec.actions if spec.needs_config else ())),
             "help": spec.help,
             "epilogue": spec.epilogue,
             "configs": configs,
@@ -339,24 +343,29 @@ def specs_guide(store: Path | None) -> dict:
     return {**result, "store": str(store), "count": len(specs), "specs": specs}
 
 
-def dictionary_guide(store: Path, tag: str | None) -> dict:
+def dictionary_guide(store: Path | None, tag: str | None, registry: Path | None = None) -> dict:
     """Read one atomic snapshot without constructing a store, opening Parquet or writing a run."""
-    path = store / DICTIONARY
+    path = registry if registry else store / DICTIONARY
+    key = "alphas" if registry else "groups"
     try:
-        data = read_dictionary(path)
-        groups, fields, by_tag = data["groups"], data["fields"], data["by_tag"]
+        if registry:
+            from .ams.index import read_index
+            data = read_index(path)
+        else:
+            data = read_dictionary(path)
+        groups, fields, by_tag = data[key], data["fields"], data["by_tag"]
         if tag is not None:
-            key = tag.replace("=", ":")
-            matches = by_tag.get(key, [])
+            facet = tag.replace("=", ":")
+            matches = by_tag.get(facet, [])
             selected = set(matches)
-            data.update(tag=tag, matches=matches, by_tag={key: matches},
-                        groups={k: v for k, v in groups.items() if k in selected},
+            data[key] = {k: v for k, v in groups.items() if k in selected}
+            data.update(tag=tag, matches=matches, by_tag={facet: matches},
                         fields={k: v for k, v in fields.items() if k in selected},
                         field_lineage=[e for e in data["field_lineage"] if e["from"] in selected or e["to"] in selected])
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ConfigError(f"{path}: {exc}") from exc
-    return {**data, "ok": True, "topic": "dictionary", "store": str(store),
-            "count": len(data["groups"]) + len(data["fields"])}
+    source = {"registry": str(registry)} if registry else {"store": str(store)}
+    return {**data, **source, "ok": True, "topic": "dictionary", "count": len(data[key]) + len(data["fields"])}
 
 
 def run_guide(args, registry: dict) -> dict:
@@ -371,7 +380,7 @@ def run_guide(args, registry: dict) -> dict:
     if topic == "specs":
         return specs_guide(args.store)
     if topic == "dictionary":
-        return dictionary_guide(args.store, args.tag)
+        return dictionary_guide(args.store, args.tag, args.registry)
     if topic == "layers":
         return layers_guide()
     return sizing_guide(
