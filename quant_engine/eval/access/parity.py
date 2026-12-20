@@ -19,7 +19,6 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
-VOLATILE = ("commit_seq", "path")
 BARRA_DEV_VARIANTS = ("base", "timing", "invalid", "independent", "cov010")
 
 
@@ -87,13 +86,13 @@ def run_cases(code_root: Path, out_root: Path, fixtures: Path) -> dict:
 def compare_store(a: Path, b: Path, *, legacy: bool = False) -> dict:
     """Every receipt kind: same keys and provenance, same row keys, NaN masks, max abs diff, bitwise."""
     from quant_engine.api import OutputStore, frames_identical
+    from quant_engine.utils.comparison import semantic_row
     sa, sb = OutputStore(a), OutputStore(b)
     ra, rb = {r.key: r for r in sa.receipts()}, {r.key: r for r in sb.receipts()}
     out = {"receipts": len(ra), "semantic_exact": ra.keys() == rb.keys(), "mask_exact": True, "max_abs_diff": 0.0,
            "bitwise_equal": True, "bindings_exact": True, "differences": []}
     for key in sorted(set(ra) & set(rb)):
-        da = {k: v for k, v in asdict(ra[key]).items() if k not in VOLATILE}
-        db = {k: v for k, v in asdict(rb[key]).items() if k not in VOLATILE}
+        da, db = semantic_row(ra[key]), semantic_row(rb[key])
         for field in ("binding", "all_visible_ns", "versions"):
             left = da["diagnostics"].pop(field, None)
             right = db["diagnostics"].pop(field, None)

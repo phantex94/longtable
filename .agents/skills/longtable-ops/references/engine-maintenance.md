@@ -22,6 +22,14 @@ Imports point from caller to dependency. Alpha levels (`L1 -> L2 -> L3`) are sam
 - New `operators/<name>` and `models/<name>` packages receive automatic sibling isolation.
 - Shared helpers used across siblings must be sunk into Layer 0 (`quant_engine/utils/`).
 
+### Alpha contracts and daily provenance
+
+- Inspect the format with `python -m quant_engine guide specs`. Pass `--store` with a single region's alpha directory to see its complete static contracts.
+- Match `spec_ref` within the store. Preserve both ledgers and Parquet files together. Only a complete receipt publishes an output. A crash can leave an unused spec or Parquet file.
+- `OutputStore.receipt(..., decomp_mode="finite")` expands trading dates, revisions, and parent inputs for the computed origin. Raw fallback events keep their full lists and requested-day trigger.
+- A semantic mismatch fails closed. Check ordered fields, region, parent versions, effective policy and fallback depth. B2/B3, workers, topology, block size, read mode and raw cache budgets are execution settings.
+- Run `python -m pytest -q -s tests/barra/test_receipt_bytes.py` to measure serialized bytes. Use `python -m pytest -q tests/core/test_spec_ledger.py tests/core/test_windows.py tests/barra/test_identity.py` for replay and recovery.
+
 ### Fallback Observability (`quant_engine/utils/fallback_logging.py`, Layer 0)
 - Regional events and warnings carry `region`, `model_id` and `factor_count`. Match `commit_seq` only within one `store/<region>/alpha/` directory.
 - Dependency: `loguru>=0.7,<0.9` in `requirements-dev.txt` (isolated `Logger(core=Core())` sink writing to stderr; never pollutes app sinks or CLI JSON stdout).

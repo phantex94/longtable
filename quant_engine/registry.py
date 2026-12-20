@@ -163,6 +163,8 @@ def _acceptance(args, cfg):
 
 
 def _guide_config(args):
+    if args.store is not None and args.action != "specs":
+        raise ConfigError("--store belongs to guide specs")
     if args.action == "regions" and args.dry_run:
         from .eval.guide import regions_guide
         regions_guide()
@@ -171,6 +173,7 @@ def _guide_config(args):
 
 def _guide_args(p: ArgumentParser) -> None:
     from .eval.guide import add_sizing_args
+    p.add_argument("--store", type=Path, help="specs: inspect the directory containing receipts.jsonl")
     add_sizing_args(p)
 
 
@@ -180,9 +183,9 @@ def _guide(args, cfg):
 
 
 COMMANDS = {
-    "guide": Command("read-only index: commands | configs | regions | layers | sizing (no -c required)",
-                     _guide, _guide_config, ("commands", "configs", "regions", "layers", "sizing"),
-                     epilogue=f"Examples: guide commands | guide configs | guide regions | guide layers | guide sizing --ram-gb 32\n{_HINT}",
+    "guide": Command("read-only index: commands | configs | regions | specs | layers | sizing (no -c required)",
+                     _guide, _guide_config, ("commands", "configs", "regions", "specs", "layers", "sizing"),
+                     epilogue=f"Examples: guide commands | guide regions | guide specs --store store/alpha | guide sizing --ram-gb 32\n{_HINT}",
                      needs_config=False, add_args=_guide_args),
     "alpha": Command("check alpha PIT, equivalence, output quality and performance",
                      _alpha, _alpha_config, ("check",),

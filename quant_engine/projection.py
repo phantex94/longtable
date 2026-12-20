@@ -10,7 +10,7 @@ import numpy as np
 import pyarrow.parquet as pq
 
 from .access.context import ABSENT_SUFFIX, FILLED_SUFFIX
-from .records import RESERVED_OUTPUT_COLUMNS, Status
+from .records import DECOMP_MODES, RESERVED_OUTPUT_COLUMNS, Reason, Refusal, Status
 from .segmented import SEGMENT_POS
 from .storage import OutputStore
 
@@ -27,18 +27,26 @@ class ProjectedPanel:
     absent: np.ndarray
 
 
-def _fresh_paths(store, group, days, snapshot, infer_fields):
+def _fresh_paths(store, group, days, snapshot, infer_fields, decomp_mode):
+    def select(receipts):
+        if len({r.decomp_mode for r in receipts}) > 1:
+            raise Refusal(Reason.CONTENT_CONFLICT, {"group": group, "select": "decomp_mode"})
+        return {r.use_day: store.root / r.path for r in receipts if r.status == Status.FRESH and r.path}
+
+    if decomp_mode is not None and decomp_mode not in DECOMP_MODES:
+        raise Refusal(Reason.INVALID_INPUT, {"decomp_mode": decomp_mode})
     if snapshot is not None:
-        receipts = (store.receipt(group, str(d), snapshot) for d in days)
-        paths = {r.use_day: store.root / r.path for r in receipts if r and r.status == Status.FRESH and r.path}
+        receipts = (store.receipt(group, str(d), snapshot, decomp_mode=decomp_mode) for d in days)
+        paths = select([r for r in receipts if r])
         if paths or not infer_fields:
             return paths
     # Recover the schema even if the entire requested range is missing.
     receipts = [r for r in store.receipts("alpha") if r.output_group == group
+                and (decomp_mode is None or r.decomp_mode == decomp_mode)
                 and (snapshot is None or r.snapshot == snapshot)]
     if len({r.snapshot for r in receipts}) > 1:
         raise ValueError(f"{group} has multiple snapshots, specify snapshot explicitly")
-    return {r.use_day: store.root / r.path for r in receipts if r.status == Status.FRESH and r.path}
+    return select(receipts)
 
 
 def _matches(ids, tickers):
@@ -56,13 +64,13 @@ def _matches(ids, tickers):
 
 def project_panel(store: OutputStore | Path | str, group: str, days: Sequence[date | str],
                   tickers: Sequence[int], *, fields=None, snapshot=None, dtype=np.float64,
-                  mmap_path=None, include_masks=False, squeeze=False) -> np.ndarray | ProjectedPanel:
+                  mmap_path=None, include_masks=False, squeeze=False, decomp_mode=None) -> np.ndarray | ProjectedPanel:
     """Scatter fresh values in caller order, leaving missing rows and non-fresh days NaN."""
     if not isinstance(store, OutputStore):
         store = OutputStore(store)
     days = tuple(days)
     tickers = np.asarray(tickers, dtype=np.int64)
-    paths = _fresh_paths(store, group, days, snapshot, fields is None)
+    paths = _fresh_paths(store, group, days, snapshot, fields is None, decomp_mode)
     if fields is None:
         names = pq.read_schema(next(iter(paths.values()))).names if paths else ()
         fields = tuple(f for f in names if f not in RESERVED_OUTPUT_COLUMNS

@@ -40,6 +40,62 @@ under the work directory, with a separate writer lock and receipt sequence. Omit
 for the synthetic `DEFAULT` profiles and the original `store/alpha/` layout.
 See [Barra regional execution](operators/barra/README.md#regional-execution) for Stage 0 and L2.
 
+## Inspect alpha identities and receipts
+
+`python -m quant_engine guide specs` explains the format. After running the tiny pipeline,
+inspect its contracts without opening a writer or creating a run record.
+
+```bash
+python -m quant_engine guide specs --store data/pipeline/tiny/store/alpha
+```
+
+Pass the directory containing `receipts.jsonl`. The command lists complete records in
+`specs.jsonl`, including any unused contracts from interrupted writes. A legacy-only
+store can have zero entries. Inspect daily outputs through `OutputStore`.
+
+| Information | Where to look |
+|---|---|
+| Logical identity | `AlphaSpec.alpha_id` and `Receipt.alpha_id` combine region, group, semantic version and the effective Barra L2 mode, for example `JP/signal_neutral@1:nonzero`. Group names and the `DEFAULT` root stay unchanged. |
+| Static contract | `specs.jsonl` stores ordered reads, outputs, parameters, fallback policy, regional model and parent spec references once. Join on `spec_ref`, for example `JP/signal_neutral@1:nonzero:rev1`. A semantic change under that identity raises `CONTENT_CONFLICT`. The writer never silently advances the revision. |
+| Daily provenance | `receipts.jsonl` records the requested and resolved days, status, snapshot, cutoff, model pin, diagnostics and input provenance. A complete line establishes visibility. `commit_seq` is local to this directory. |
+| Execution | `DayReport.path`, the Barra route artifact and run records identify the execution path. Switching between B2 and B3 or changing workers, topology, block size, read mode or raw cache budget leaves the contract unchanged. |
+
+For short reads, the receipt keeps the date and snapshot lists. For longer reads,
+`windows` holds each dataset's `first`, `last`, `count`, `default_rev` and `overrides`.
+The default calendar pattern is weekdays. A null override omits a holiday and a
+revision string adds a session or changes its revision. `daily` includes weekends,
+`events` lists the event dates explicitly, and `lookbacks` restores shorter reads of
+the same family. Opaque snapshots retain their exact order in a literal record.
+These patterns encode the dates already selected by the PIT planner. Replay checks
+the original calendar, cutoff and visible manifest versions.
+
+For L2/L3, `parent_refs` records the parent group, use day, status and commit sequence.
+A carry links to the computed origin and retains the requested day's parent statuses.
+A parent calculated only in memory has a null sequence and carries compact input
+windows when needed. The reader restores `source_file_days`, `source_snapshots` and
+`diagnostics["binding"]` including `origin_inputs`. It also reads historical inline
+bindings and full lists in the same log without rewriting them.
+
+```python
+from pathlib import Path
+from quant_engine.api import OutputStore
+
+store = OutputStore(Path("data/pipeline/tiny/store/alpha"))
+first = store.receipts("alpha")[0]
+print(first.alpha_id, first.spec_ref, first.source_file_days)
+```
+
+Back up the two ledgers and the referenced Parquet files together. Under the writer
+lock, new specs are synced before any referring receipt. A restart ignores an
+unterminated tail and reuses identical durable specs. Missing or inconsistent spec
+and parent references fail closed. `.receipts.idx` is a disposable offset cache.
+To roll back to a reader that only understands inline bindings, use the pre-upgrade
+store or a separate output root.
+
+Measure actual UTF-8 line sizes with `python -m pytest -q -s tests/barra/test_receipt_bytes.py`.
+The test uses three 200-session reads, a revision and a persisted Barra basis. Each
+daily L1 and L2 line must be more than 90% smaller than its expanded equivalent.
+
 ## Check an alpha and inspect its output
 
 ```bash
@@ -112,7 +168,9 @@ working outside a `with` block. L2/L3 contexts require a configuration whose `st
 committed same-day parent store. A non-fresh input refuses the live context.
 
 `project_panel` reads only committed FRESH scalar outputs. It accepts an OutputStore or its root.
-Specify `snapshot` when a group has multiple snapshots. Caller order and repeated permanent IDs
+Specify `snapshot` when a group has multiple snapshots. Pass `decomp_mode="finite"`,
+`"nonzero"` or `"padding"` to `project_panel` and `OutputStore.receipt` when a group
+has multiple Barra L2 modes. Ambiguous lookups fail. Caller order and repeated permanent IDs
 are preserved. A future listing cannot enter a computed cross-section through this grid.
 Missing rows and degraded days have NaN values, false presence and true absence. Unmarked
 emitted rows carry false flags. The default result is a contiguous float64 array [T, N, C].
@@ -175,7 +233,7 @@ receipts = run_use_day(engine, di)                         # all groups, L1 -> L
 | `resolve_training_day` | label/weight of a `sample_data_day` as known at a fit cutoff; `feature_plans` (every required L1 at use_day next_td(t), from `Engine.planner`, required) — any non-FRESH → `EXCLUDED`; absent label keeps its reason (`label_not_mature` only if not yet available) |
 | `load_aligned_day`, `gather_map`, `gather` | dense float64 block `[W, N, C]` per source on one sorted id axis (`AlphaSpec.anchor`: one source, or a tuple → union of their ids); `-1` = absent → NaN |
 | `run_operator` | kernel slot: `Operator(name, version, fn(block, params) -> (ids, values[N, outputs][, provenance]))`; `provenance["model_ref"]` becomes the receipt's `model_ref` (a fallback keeps the carried day's model) |
-| `Engine.run`, `OutputStore` | stage → verify → single-writer commit / `commit_batch` (single log `fsync` per batch); receipts.jsonl is the only visibility with O(1) tail-only torn-line recovery, incremental `commit_seq`, and an O(1)-appended disposable `.receipts.idx` byte-offset cache; `Engine.prepare_block` preloads calendar-month or YAML-configured `block_days` blocks via Polars `scan_parquet` into the Ring Buffer while stepping day-by-day for PIT and fallback |
+| `Engine.run`, `OutputStore` | Stage, verify and commit under a single writer lock. Sync new contracts first, then sync `receipts.jsonl` once per batch. `Engine.prepare_block` preloads calendar-month or YAML-configured `block_days` blocks via Polars `scan_parquet` while stepping day by day for PIT and fallback. |
 | `OutputStore.put_artifact` | commit non-LongTable artifacts (daily stats, candidate models, pins) by readable key (`put_artifacts_batch` for batch publication); `receipts()` indexes only new appended lines and `receipt()` lazily materializes one line by offset |
 | `frames_identical` | exact content comparison (float bits, one canonical NaN) for bitwise parity |
 
@@ -205,7 +263,8 @@ appends one UTF-8 line to `fallback.jsonl` beside `receipts.jsonl`. A replay emi
 `FALLBACK reuse count=N` summary for distinct reused outputs and leaves the event file unchanged.
 Planning and ordinary sparse carry-in are silent. CLI stdout stays JSON.
 
-Regional warnings, event records and receipts carry `region`, `model_id` and `factor_count`.
+Warnings and events include `alpha_id` and the effective L2 mode. Regional warnings,
+event records and receipts carry `region`, `model_id` and `factor_count`.
 Use `jq 'select(.region=="JP")' "$work_dir"/store/*/alpha/fallback.jsonl` to inspect one
 market. Match each event to a receipt by `commit_seq` within that market's store.
 
@@ -218,7 +277,7 @@ jq -c 'select(.requested_di == "2020-01-09") | [.output_group,.fallback_reason,.
 jq -c 'select(.output_group == "l1_pv") | [.requested_di,.trigger,.source_file_days]' "$events"
 ```
 
-Match `output_group`, `requested_di` and `snapshot` to the receipt in that store, or use its
+Match `spec_ref`, `requested_di` and `snapshot` to the receipt in that store, or use its
 `commit_seq`. The UTC timestamp records publication. `trigger` describes the requested day's
 failed sources (including the first failed file day when known), degraded parents or pending
 model. Direct store writes without a plan have a null trigger. `resolved_di`, `origin_data_day`,
@@ -240,7 +299,8 @@ Run `python -m pytest -q tests/test_cli.py -k timing_fallback` to repeat the eve
 - Full / incremental / restart / shuffled runs share this one path; T-12 checks their parity.
 - A store holds one snapshot label per frozen manifest (`Catalog(snapshot=...)`, default: fixture folder name);
   receipt reuse checks operator parameters, policy, parent versions and input snapshots. A mismatch or missing
-  binding raises `CONTENT_CONFLICT`. Use a new output root for a different configuration or older store.
+  binding raises `CONTENT_CONFLICT`. Use a new output root to recompute a committed
+  group and day with a different contract.
 - Operator results are sorted by instrument with the same permutation for values and marks. Output fields
   cannot replace `use_day`, `instrument_id` or `segment_pos`. Frame maps verify ordered IDs on reuse.
 - Offset-aware row times are compared in integer nanoseconds. Malformed, naive and unrepresentable row
