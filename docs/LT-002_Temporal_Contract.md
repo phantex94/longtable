@@ -137,10 +137,12 @@ flowchart TD
 | 层级 | 可消费数据 | 时间规则 | 实际计算 |
 | --- | --- | --- | --- |
 | L1 | 固定上游 Parquet | DI -> alpha_offset -> 逐源 DI shift；PIT cutoff | 特征、Rolling、Barra 等 |
-| L2 | L1 产物；训练另有独立 label、sample_weight 等仅拟合输入 | 消费 use_day=DI 且当前 DAG 已提交、cutoff 合法的 L1；不二次 offset | expanding/rolling Ridge、其他组合 |
+| L2 | L1 产物、显式声明的风险参考数据；训练另有独立 label、sample_weight 等仅拟合输入 | 消费 use_day=DI 且当前 DAG 已提交、cutoff 合法的 L1；不二次 offset | expanding/rolling Ridge、其他组合 |
 | L3 | 已完成且合法的多个 L2 产物 | same-use_day 依赖，禁止隐式追加 shift | 最终信号合成；使用与 L2 相同机制 |
 
 L2、L3 接受的是已经具有 use_day 语义的 Alpha 数据，而不是未 shift 的 raw_data_day。默认同一个 DI 按拓扑先计算 L1 再 L2 再 L3。训练标签/权重走单独声明的数据访问合约，5 日标签必须成熟；不得把 L2 的预测输出当成训练时标签。已经在另一语境明确 data_day 的旧资产必须在适配层转换一次。需要 lagged Alpha 的研究员应声明显式 lag，不得把时间错位隐藏在文件名或默认 offset 中。
+
+L2 可额外声明 `purpose="reference_risk"` 的 Data Family。父 Alpha 保持 `use_day=DI`，参考源独立执行 `prev_td(prev_td(DI, 1), di_shift_back_days)`、已提交版本及可用时间检查。`barra/basis` 的额外位移为 1，故取前两个交易日的完整截面。该分区缺失、未提交或迟到时，整组回退，不能混用当天 Alpha 与上一版风险截面。
 
 建议首版对父 Alpha fallback 采用严格传播：只要 required parent 为 fallback/unavailable，子 Alpha 也不进行混合 effective 日期的 fresh 计算，整体回退自己的上一合法产物。可选的未来策略（需单独批准）才允许在明确声明的同日可交易输入中消费 stale L1。L2 的模型拟合状态可随独立的已成熟历史信息正常准备，但不能由于一条 fresh 预测缺失而重复加入前日训练样本；拟合实际发布有独立 pin。训练历史中 fallback 行是否参与需要冻结政策；MVP 推荐排除或独立标记并在全量与增量中执行相同规则，避免重复计入同一原始观测。
 
