@@ -9,8 +9,8 @@ import pytest
 from quant_engine.access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl
 from quant_engine.api import Calendar, Catalog, Dag, Engine, OutputStore, Reason, Refusal, Status, run_use_day
 from quant_engine.eval.barra.pipeline import fixture, run_days
-from quant_engine.operators.barra import (BarraRunner, Policy, barra_neutralize_spec, load_basis,
-                                          precompute_bases)
+from quant_engine.operators.barra import (BarraRunner, FactorCache, Policy, barra_neutralize_spec, load_basis,
+                                          precompute_bases, residualize)
 from quant_engine.operators.barra.basis_store import BASIS, EXPOSURE, WEIGHT
 from quant_engine.operators.barra.config import ROOT, load_config
 from quant_engine.operators.barra.operator import ALPHA
@@ -85,6 +85,33 @@ def test_precompute_repeat_and_l1_bitwise_reuse(market, tmp_path, monkeypatch):
         assert a["residual"].tobytes() == b["residual"].tobytes()
         _, expected = independent(cat, ref.file_day, ref.file_day, tuple(f"alpha_{j:03d}" for j in range(6)))
         np.testing.assert_allclose(b["residual"], expected, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("path", ["B2", "B3"])
+def test_loaded_bases_isolate_shared_factor_cache(tmp_path, path):
+    cfg = replace(load_config(ROOT / "configs/barra/tiny.yaml"), work_dir=tmp_path / "inputs")
+    registry = FamilyRegistry.load(ROOT / "configs/families")
+    cache = FactorCache()
+    identities, ranks = set(), []
+    for name in ("base", "rank_deficient", "independent"):
+        root = fixture(cfg, next(v for v in cfg.variants if v.name == name))
+        cat, cal = Catalog(root, registry), Calendar.from_json(root / "calendar.json")
+        day, di = cal.sessions[:2]
+        precompute_bases(cat, cal, day, day, p=3)
+        ref, = cat.entries(BASIS, day)
+        basis = load_basis(cat, ref, cal.cutoff(di)).basis
+        identities.add(basis.identity)
+        ranks.append(basis.rank)
+        y = np.arange(basis.axis_ids.size, dtype=float)[:, None]
+        expected = residualize(basis, y, path=path, policy=cfg.policy)
+        result = residualize(basis, y, path=path, policy=cfg.policy, cache=cache)
+        assert result.counts["factor_cache_hits"] == 0
+        assert result.residual.tobytes() == expected.residual.tobytes()
+        again = load_basis(cat, ref, cal.cutoff(di)).basis
+        replay = residualize(again, y, path=path, policy=cfg.policy, cache=cache)
+        assert replay.counts["factorizations"] == 0 and replay.counts["factor_cache_hits"] == 1
+        assert replay.residual.tobytes() == expected.residual.tobytes()
+    assert len(identities) == 3 and ranks == [3, 2, 3]
 
 
 def test_l2_same_day_bundles_share_one_prior_basis(market, tmp_path):

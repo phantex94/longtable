@@ -44,6 +44,12 @@ def risk_inputs(exposure, weight):
     return axis, x[axis], w[axis]
 
 
+def _basis_identity(snapshot, partition, exposure, weight, rcond):
+    """Qualify catalog-local partition IDs for use in a shared factor cache."""
+    return (f"snapshot={snapshot}|basis={partition}|exposure={exposure}"
+            f"|weight={weight}|rcond={rcond!r}")
+
+
 def _table(asset: BasisAsset, day: date) -> pa.Table:
     b = asset.basis
     n = len(b.axis_ids)
@@ -98,7 +104,9 @@ def load_basis(catalog: Catalog, ref: PartitionRef, cutoff: datetime) -> BasisAs
                 or audit["route"] not in ("SVD", "HIGH_PRECISION", "EXACT_ZERO", "EMPTY_AXIS")
                 or (rank == 0 and a.any())):
             raise ValueError("inconsistent daily basis")
-        basis = Basis(ref.snapshot_id, ids, q, s, g0, rank, audit["route"], defect,
+        identity = _basis_identity(catalog.snapshot, ref.snapshot_id, audit["exposure_snapshot"],
+                                   audit["weight_snapshot"], audit["rcond"])
+        basis = Basis(identity, ids, q, s, g0, rank, audit["route"], defect,
                       tuple(audit["sigma_ratio"]), a, norms)
         return BasisAsset(basis, audit["exposure_snapshot"], audit["weight_snapshot"], ref.available_time,
                           audit["rcond"])
@@ -119,7 +127,7 @@ def _publish(catalog, plan, ids, x, w, policy) -> str:
         if (old.exposure_snapshot != exposure.snapshot_id or old.weight_snapshot != weight.snapshot_id
                 or old.rcond != policy.rcond or not old.matches(ids, x, w)):
             raise Refusal(Reason.CONTENT_CONFLICT, {"basis": ref.snapshot_id})
-        return ref.snapshot_id
+        return old.basis.identity
 
     identity = f"{BASIS}:{day}:r0"
     basis = prepare_basis(ids, x, w, identity, policy)
@@ -142,12 +150,12 @@ def _publish(catalog, plan, ids, x, w, policy) -> str:
         manifest.write(json.dumps(line) + "\n")
         manifest.flush()
         os.fsync(manifest.fileno())
-    return identity
+    return _basis_identity(catalog.snapshot, identity, exposure.snapshot_id, weight.snapshot_id, policy.rcond)
 
 
 def precompute_bases(catalog: Catalog, calendar: Calendar, start: date, end: date, *,
                      p: int, policy: Policy = Policy()) -> list[str]:
-    """Persist an inclusive range of risk file days as known at the following session's cutoff."""
+    """Persist inclusive risk days at the next session's cutoff and return their qualified basis identities."""
     if start > end or p < 1 or catalog.registry[BASIS].di_shift_back_days != 1:
         raise ValueError("expected ordered dates, positive p and a one-session basis shift")
     factors = tuple(f"x_{k:02d}" for k in range(p))

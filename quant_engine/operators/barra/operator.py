@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -86,14 +86,13 @@ class BarraRunner:
         key = (catalog, catalog.manifest_version, ref)
         if key not in self.assets:
             asset = load_basis(catalog, ref, ctx.cutoff)
-            identity = (f"snapshot={catalog.snapshot}|basis={ref.snapshot_id}|exposure={asset.exposure_snapshot}"
-                        f"|weight={asset.weight_snapshot}|{self.policy.label}")
+            identity = asset.basis.identity
             for cached in self.assets.values():
                 if cached.basis.identity == identity:
                     fields = ("axis_ids", "sqrt_w", "weighted_x", "q", "g0")
                     if any(not np.array_equal(getattr(asset.basis, f), getattr(cached.basis, f)) for f in fields):
                         raise Refusal(Reason.CONTENT_CONFLICT, {"basis": identity, "cached_inputs": "differ"})
-            self.assets[key] = replace(asset, basis=replace(asset.basis, identity=identity))
+            self.assets[key] = asset
             self.basis_loads += 1
             if len(self.assets) > BASIS_CACHE_DAYS:
                 self.assets.pop(next(iter(self.assets)))
@@ -112,10 +111,13 @@ class BarraRunner:
                     return asset.basis
         return self.basis(basis_identity(ctx.plan, ids.size, self.policy), ids, x, w)
 
-    def kernel(self, ctx, alpha, axis, *, x=None, w=None, risk=None):
-        """Run one aligned bundle on the complete legal basis and select its output domain."""
+    def kernel(self, ctx, alpha, axis, *, x=None, w=None, risk=None) -> np.ndarray:
+        """Return residuals on the context axis with NaNs outside the legal risk sample."""
         plan, ids = ctx.plan, ctx.axis.ids
-        y, in_alpha = alpha.values[-1], alpha.key_coverage[-1]
+        if risk is None:
+            y, in_alpha = alpha.values[-1], alpha.key_coverage[-1]
+        else:
+            y, in_alpha = alpha.observed()[-1], alpha.domain[-1]
         t0 = time.perf_counter()
         basis = None
         if risk is not None:
@@ -153,8 +155,7 @@ class BarraRunner:
             raise Refusal(Reason.INVALID_INPUT, {"numeric": "uncertified_columns",
                                                  "columns": [{"column": c.column, "note": c.note}
                                                              for c in quarantined]})
-        output = axis if self.policy.decomp_mode == "padding" else in_alpha
-        return ids[output], full[output]
+        return full
 
 
 def barra_meta(name: str, p: int, m: int, alpha_dataset: str = ALPHA,
@@ -186,15 +187,21 @@ class BarraAlpha(Alpha):
 
     def compute(self, ctx) -> None:
         inputs = [ctx.read(r.source, fields=r.fields) for r in self.meta.reads]
-        aligned = ctx.align(*inputs, coverage="union")
+        padding = self.runner.policy.decomp_mode == "padding"
         if self.meta.level == "L2":
-            alpha, risk = aligned
-            result = self.runner.kernel(ctx, alpha, risk.key_coverage[-1], risk=risk)
+            # Both reads share the context axis. Union would replace the parent output domain.
+            alpha, risk = inputs
+            axis = risk.key_coverage[-1]
+            result = self.runner.kernel(ctx, alpha, axis, risk=risk)
+            if not padding:
+                ctx.emit(alpha.with_values(result))
+                return
         else:
-            exposure, weight, alpha = aligned
+            exposure, weight, alpha = ctx.align(*inputs, coverage="union")
             axis, x, w = risk_inputs(exposure, weight)
             result = self.runner.kernel(ctx, alpha, axis, x=x, w=w)
-        ctx.emit_rows(*result)
+        output = axis if padding else alpha.key_coverage[-1]
+        ctx.emit_rows(ctx.axis.ids[output], result[output])
 
 
 def reference_path(x, w, y, policy: Policy) -> KernelResult:

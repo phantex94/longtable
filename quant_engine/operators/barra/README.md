@@ -87,12 +87,22 @@ from `runner.group_reports[(child.name, di.isoformat())]`. The existing
   source snapshots. The writer syncs the file before appending to
   `partitions.jsonl`. Repeating the same request reuses matching content.
   A different design or rank threshold requires another input snapshot.
+  `precompute_bases` returns the same identities exposed by `load_basis`.
+  Each identity includes the catalog snapshot, basis partition, exposure and
+  weight revisions, and rank threshold. Direct kernel calls and the runner
+  can therefore share a factor cache across input snapshots.
 - L1 keeps its existing shift-zero exposure and weight reads. A visible basis
   with matching inputs saves the SVD. Without one the runner prepares it inline.
 - L2 requires the committed `barra/basis` partition from two trading sessions
   before DI and reads the parent at DI. A missing, late or uncommitted basis
   causes whole-group fallback. The first group with no legal predecessor is
   `UNAVAILABLE`. A partial axis or inconsistent payload is quarantined.
+- L2 applies the parent series' `effective_valid` mask before decomposition.
+  The default observed sample excludes upstream fills, including zero fills.
+  Finite and nonzero modes preserve the parent's committed rows and structural
+  absence flags, even when every field is absent. Padding treats ineligible
+  cells as missing and emits the complete legal risk axis. An empty risk axis
+  produces a zero-row snapshot with a string `use_day` and a receipt in the dump.
 
 ## Optional policy fields
 
@@ -108,6 +118,12 @@ Each column is normalized by its maximum absolute eligible value before weightin
 and returned in its original units. A nonempty sample with at most the full basis
 rank in rows yields `UNDERDETERMINED` and all NaNs, including excluded zeros.
 A collinear signal yields `COLLINEAR_ZERO` and a Loguru warning.
+If a Gram solve's error bound overlaps the clamp threshold, the kernel
+rechecks the affected columns with SVD of the masked Q. Removing a high-leverage
+row can amplify rounding already present in Q. For small residuals just above
+the threshold, the stored weighted design can confirm a zero only when the
+masked ranks agree, the raw projection plus its error is below the threshold,
+and the zero result still passes both forward-error budgets.
 Reports include `n_excluded`, `n_padded` and `r2_explained`. Day counts sum
 excluded and padded cells across the matrix. Receipt bindings, export checks
 and factor-cache keys distinguish policies.
@@ -131,7 +147,7 @@ weighted solves.
    builds, zero `basis_ms`, immune to basis rank refusals). For `B1..B3`, `prepare_basis` runs thin SVD of sqrt(w) X;
    rank `sigma_j > rcond * sigma_max`; ratios in `[rcond/100, 1e-4)` are not settled in float64 → 80-digit SVD within
    the cap (A.size <= 13000, p <= 16) else QUARANTINE (`basis_rank_unsettled`). G0 = QᵀQ is computed, not assumed.
-   Identity = input snapshot label + use_day + exposure / weight snapshot ids + axis size + exact policy label; a cached
+   Inline identity = input snapshot label + use_day + exposure / weight snapshot ids + axis size + exact policy label; a cached
    basis is reused only if its axis ids, exposures and weights are equal in content (else `content_conflict`). A runner keeps up to
    eight inline bases, eight persisted bases and 256 factors.
 4. For the default finite policy, `residualize` works per alpha mask.
@@ -149,7 +165,7 @@ weighted solves.
    group is QUARANTINED with the column evidence (fail closed).
 6. `run_days` commits each computed day's per-column route / rank / certificate table as a `barra_route`
    artifact next to the receipt, so EMPTY / EXACT_ZERO / QUARANTINE stay distinguishable from source nulls.
-7. The factor cache key is (basis identity, mode, exact packed mask bytes, length, policy label): no cross-day,
+7. The factor cache key is (basis identity, rank, mode, exact packed mask bytes, length, policy label): no cross-day,
    cross-weight-version or cross-policy reuse.
 
 ## Route vocabulary
