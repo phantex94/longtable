@@ -5,8 +5,10 @@ import numpy as np
 import pytest
 from loguru import logger
 
+from quant_engine.access import xs_rank, xs_zscore
 from quant_engine.operators.barra import FactorCache, Policy, prepare_basis, residualize
 from quant_engine.operators.barra.operator import reference_path
+from reference.oracles import basis_wls_residual, raw_wls_residual
 
 
 @pytest.fixture
@@ -88,6 +90,64 @@ def test_collinear_columns_clamped_in_mixed_bundle(sample, mode):
     np.testing.assert_array_equal(result.residual[:, :3], 0.0)
     assert np.nanmax(np.abs(result.residual[:, 3])) > 0
     assert np.linalg.norm(oracle(x, w, block[:, 2])) < 1e-10 * np.linalg.norm(signal)
+
+
+def test_missing_leverage_row_cannot_turn_a_factor_into_a_ranked_signal():
+    i = np.arange(12)
+    x = np.column_stack((np.ones(i.size), np.sin(i)))
+    x[-1, 1] = 3000
+    w = np.ones(i.size)
+    policy = Policy()
+    basis = prepare_basis(i, x, w, "leverage", policy)
+    y = np.column_stack((x[:, 1], x[:, 1] + 1e-11 * np.cos(i), np.cos(i)))
+    y[-1] = np.nan
+    for ref in (raw_wls_residual(x, w, y[:, 0]), basis_wls_residual(basis.q, basis.sqrt_w, y[:, 0])):
+        assert np.linalg.norm(ref.residual[:-1]) < policy.collinear_tol * np.linalg.norm(y[:-1, 0])
+    small = basis_wls_residual(basis.q, basis.sqrt_w, y[:, 1])
+    assert np.linalg.norm(small.residual[:-1]) > policy.collinear_tol * np.linalg.norm(y[:-1, 1])
+
+    cache, warnings = FactorCache(), []
+    sink = logger.add(warnings.append, level="WARNING")
+    try:
+        result = residualize(basis, y, path="B3", policy=policy, cache=cache)
+    finally:
+        logger.remove(sink)
+    signal = result.residual[:, 0]
+    assert result.columns[0].route == "COLLINEAR_ZERO" and result.columns[0].r2_explained == 1.0
+    assert sum("COLLINEAR_ZERO" in msg for msg in warnings) == 1
+    assert np.isnan(result.residual[-1]).all()
+    np.testing.assert_array_equal(signal[:-1], 0.0)
+    np.testing.assert_array_equal(xs_rank(signal)[:-1], 0.5)
+    assert np.isnan(xs_zscore(signal)).all()
+    np.testing.assert_allclose(result.residual[:, 1], small.residual, rtol=0, atol=1e-14)
+    assert result.columns[2].route == "COMPLEMENT"
+    replay = residualize(basis, y, path="B3", policy=policy, cache=cache)
+    assert replay.counts["factorizations"] == 0
+    assert replay.residual.tobytes() == result.residual.tobytes()
+
+
+@pytest.mark.parametrize("path", ["B1", "B2", "B3"])
+def test_masked_projection_checks_roundoff_in_the_stored_basis(path):
+    i = np.arange(12)
+    x = np.column_stack((np.ones(i.size), np.sin(i)))
+    x[-1, 1] = 12000
+    w = np.linspace(0.3, 2, i.size)
+    policy = Policy()
+    basis = prepare_basis(i, x, w, "weighted leverage", policy)
+    y = np.column_stack((x[:, 1], x[:, 1] + 1e-11 * np.cos(i)))
+    y[-1] = np.nan
+    result = residualize(basis, y, path=path, policy=policy)
+    assert result.columns[0].route == "COLLINEAR_ZERO"
+    assert result.columns[1].route != "COLLINEAR_ZERO"
+    np.testing.assert_array_equal(result.residual[:-1, 0], 0.0)
+    for j in range(2):
+        raw = raw_wls_residual(x, w, y[:, j])
+        q = basis_wls_residual(basis.q, basis.sqrt_w, y[:, j])
+        assert raw.rank == q.rank == result.columns[j].rank
+        residual = result.residual[:-1, j]
+        for ref in (q, raw):
+            error = np.linalg.norm(basis.sqrt_w[:-1] * (residual - ref.residual[:-1]))
+            assert error <= policy.weighted_budget * np.linalg.norm(basis.sqrt_w[:-1] * y[:-1, j])
 
 
 @pytest.mark.parametrize("mode", ["finite", "nonzero"])
