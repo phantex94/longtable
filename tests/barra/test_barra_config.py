@@ -1,14 +1,16 @@
 """Barra YAML configs: shipped examples load; mistakes are refused with the dotted field name."""
 from __future__ import annotations
 
+import polars as pl
 import pytest
 import yaml
 
 from quant_engine import acceptance
-from quant_engine.api import OutputStore, Refusal
+from quant_engine.access import FamilyRegistry
+from quant_engine.api import Calendar, Catalog, OutputStore, Refusal
 from quant_engine.eval.barra import pipeline
 from quant_engine.eval.barra.evaluate import evaluate_day
-from quant_engine.operators.barra import Policy
+from quant_engine.operators.barra import Policy, precompute_bases
 from quant_engine.operators.barra.config import ROOT, ConfigError, load_config, parse_config
 
 
@@ -32,11 +34,16 @@ def test_decomposition_options_are_optional_and_typed():
     assert parse_config(raw).policy == Policy(**options)
 
 
-def test_padding_evidence_and_dump_policy_match(tmp_path):
+def _padding_config(tmp_path):
     raw = _raw()
     raw["work_dir"] = str(tmp_path / "work")
     raw["run"].update(store=str(tmp_path / "store"), dump=str(tmp_path / "output.parquet"))
     raw["policy"]["decomp_mode"] = "padding"
+    return raw
+
+
+def test_padding_evidence_and_dump_policy_match(tmp_path):
+    raw = _padding_config(tmp_path)
     cfg = parse_config(raw)
     fx = pipeline.fixture(cfg, cfg.variants[0])
     day = pipeline.use_days(fx)[0]
@@ -53,6 +60,37 @@ def test_padding_evidence_and_dump_policy_match(tmp_path):
     raw["policy"]["decomp_mode"] = "finite"
     with pytest.raises(Refusal, match="policy_mismatch"):
         pipeline.dump(parse_config(raw))
+
+
+@pytest.mark.parametrize("empty_days", [(0,), (1,), (0, 1)])
+def test_padding_dump_preserves_empty_sessions(tmp_path, empty_days):
+    cfg = parse_config({**_padding_config(tmp_path), "days": 2})
+    fx = pipeline.fixture(cfg, cfg.variants[0])
+    catalog = Catalog(fx, FamilyRegistry.load(ROOT / "configs/families"))
+    calendar = Calendar.from_json(fx / "calendar.json")
+    for i in empty_days:
+        ref, = catalog.entries("barra/weight", calendar.sessions[i])
+        path = catalog.path(ref)
+        pl.read_parquet(path).with_columns(pl.lit(0.0).alias("w")).write_parquet(path)
+    precompute_bases(catalog, calendar, *calendar.sessions[:2], p=cfg.shape["p"], policy=cfg.policy)
+    run = pipeline.residualize(cfg)
+    assert run["basis_builds"] == 0 and run["status_counts"] == {"FRESH": 2}
+
+    dump = pipeline.dump(cfg)
+    values = pl.read_parquet(dump["dump"])
+    receipts = pl.read_parquet(dump["receipts_file"])
+    days = [str(day) for day in pipeline.use_days(fx)]
+    sizes = [0 if i in empty_days else cfg.shape["n"] for i in range(2)]
+    assert receipts["use_day"].to_list() == receipts["resolved_di"].to_list() == days
+    assert receipts["status"].to_list() == ["FRESH", "FRESH"]
+    assert receipts["rows"].to_list() == sizes
+    assert values.height == sum(sizes)
+    assert values.schema["use_day"] == pl.String
+    store = OutputStore(cfg.run.store)
+    for receipt in store.receipts("alpha"):
+        frame = store.read(receipt)
+        assert frame.schema["use_day"] == pl.String
+        assert values.filter(pl.col("use_day") == receipt.use_day).select(frame.columns).equals(frame)
 
 
 @pytest.mark.parametrize("edit,message", [

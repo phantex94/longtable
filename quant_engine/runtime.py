@@ -168,7 +168,7 @@ def output_frame(use_day: date, ids: np.ndarray, values: np.ndarray, outputs: tu
         if mark_clash:
             raise Refusal(Reason.INVALID_INPUT, {"marks": sorted(marks), "reserved_or_output": mark_clash})
     extra = {name: pl.Series(np.asarray(m, dtype=bool), dtype=pl.Boolean) for name, m in (marks or {}).items()}
-    return pl.DataFrame({"use_day": [use_day.isoformat()] * ids.size,
+    return pl.DataFrame({"use_day": pl.Series([use_day.isoformat()] * ids.size, dtype=pl.String),
                          "instrument_id": pl.Series(ids, dtype=pl.Int64),
                          **{o: pl.Series(values[:, j], dtype=pl.Float64) for j, o in enumerate(outputs)}, **extra})
 
