@@ -68,9 +68,11 @@ class Catalog:
     _ASOF_CACHE_LIMIT = 2048
 
     def __init__(self, root: Path, registry: DatasetRegistry, *, snapshot: str | None = None,
+                 manifest: Path | str = "partitions.jsonl",
                  _lines: dict[tuple[str, date], list[PartitionRef]] | None = None,
                  _integrity: dict[str, bool] | None = None):
         self.root = Path(root)
+        self.manifest = self.root / manifest
         self.registry = registry
         self.snapshot = snapshot or self.root.name
         if _lines is not None:
@@ -90,7 +92,7 @@ class Catalog:
 
     def _load_lines(self) -> dict[tuple[str, date], list[PartitionRef]]:
         lines: dict[tuple[str, date], list[PartitionRef]] = defaultdict(list)
-        for text in (self.root / "partitions.jsonl").read_text().splitlines():
+        for text in self.manifest.read_text().splitlines():
             if text.strip():
                 ref = _ref(json.loads(text))
                 lines[(ref.dataset, ref.file_day)].append(ref)
@@ -135,6 +137,9 @@ class Catalog:
                 self.read_log.append((ref.snapshot_id, "schema"))
         return self._columns[ref]
 
+    def _footer_matches(self, ref: PartitionRef, metadata: pq.FileMetaData) -> bool:
+        return metadata.num_rows == ref.row_count
+
     def complete(self, ref: PartitionRef) -> bool:
         """Footer readable and row count equals the manifest; one check per partition."""
         if ref.snapshot_id not in self._integrity:
@@ -143,8 +148,7 @@ class Catalog:
                 if ok:
                     try:
                         with open(self.path(ref), "rb") as handle:
-                            rows = pq.read_metadata(handle).num_rows
-                        ok = rows == ref.row_count
+                            ok = self._footer_matches(ref, pq.read_metadata(handle))
                     except Exception:  # unreadable footer is a corrupt partition, not a crash
                         ok = False
                 self.read_log.append((ref.snapshot_id, "integrity"))

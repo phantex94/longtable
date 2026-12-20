@@ -4,16 +4,18 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from importlib import import_module
 from pathlib import Path
 
 import numpy as np
 
-from ..access import Alpha, FamilyRegistry, load_alpha, parse_family, parse_meta
+from ..access import (Alpha, BaseDataset, FamilyRegistry, discover_alphas, load_alpha,
+                      load_dataset, parse_family, parse_meta)
 from ..access.interactive import fixture_access
 from ..api import Dag, Engine, OutputStore, Refusal, Status, region_store_root
+from ..owned import ensure_target
 from ..records import FULL_SNAPSHOT, RegionSpec
 from ..runtime import partition_blocks
 from ..utils.comparison import compare_stores
@@ -36,6 +38,7 @@ class CheckConfig:
     generate: FixtureSpec | None
     upstream: tuple[Alpha, ...]
     region_spec: RegionSpec | None = None
+    dataset: BaseDataset | None = None
 
 
 def _load_alpha(target, src, region):
@@ -49,18 +52,40 @@ def _load_alpha(target, src, region):
     return cls(parse_meta(target["meta"], src, region=region))
 
 
-def load_config(path) -> CheckConfig:
+def _workspace_target(alpha_dir, data: BaseDataset, target: str, src: str) -> tuple[Alpha, tuple[Alpha, ...]]:
+    """Validate every declared link, then select the target and its ancestors in execution order."""
+    try:
+        alphas = discover_alphas(alpha_dir, data.region_spec)
+        dag = Dag(tuple(a.spec(data.registry) for a in alphas.values()))
+    except (OSError, ImportError, AttributeError, SyntaxError, TypeError, ValueError, Refusal) as exc:
+        raise ConfigError(f"{src}: alpha: {exc}") from exc
+    if target not in alphas:
+        raise ConfigError(f"{src}: unknown alpha {target!r} in {data.region_spec.region}")
+    needed = {target}
+    for name in reversed(dag.order):
+        if name in needed:
+            needed.update(dag[name].parents)
+    upstream = tuple(alphas[name] for name in dag.order if name in needed and name != target)
+    return alphas[target], upstream
+
+
+def load_config(path, *, dataset=None, alpha_dir=None) -> CheckConfig:
     raw, _ = read_yaml(path)
     src = str(path)
-    take(raw, ("case", "alpha", "fixture", "start", "end", "work_dir"), "", src,
-         optional=("raw_budget_mb", "snapshot", "store", "upstream", "region"))
-    typed(raw["case"], str, "case", src, choices=("alpha_check",))
-    work = path_of(raw["work_dir"], "work_dir", src)
-    store = path_of(raw["store"], "store", src) if "store" in raw else work / "stores"
+    workspace = raw.get("case") == "alpha_workspace"
+    keys = ("case", "alpha", "start", "end", "work_dir")
+    if workspace:
+        take(raw, keys, "", src, optional=("raw_budget_mb", "region"))
+        if dataset is None or alpha_dir is None:
+            raise ConfigError(f"{src}: alpha_workspace requires --dataset and --alpha-dir")
+    else:
+        if dataset is not None or alpha_dir is not None:
+            raise ConfigError(f"{src}: --dataset and --alpha-dir require case: alpha_workspace")
+        take(raw, (*keys, "fixture"), "", src, optional=("raw_budget_mb", "snapshot", "store", "upstream", "region"))
+        typed(raw["case"], str, "case", src, choices=("alpha_check",))
     budget = typed(raw.get("raw_budget_mb", 512.0), float, "raw_budget_mb", src, low=0)
     if not math.isfinite(budget):
         raise ConfigError(f"{src}: raw_budget_mb must be finite")
-    snapshot = typed(raw["snapshot"], str, "snapshot", src) if "snapshot" in raw else None
     try:
         start, end = (date.fromisoformat(str(raw[k])) for k in ("start", "end"))
     except ValueError as exc:
@@ -68,6 +93,26 @@ def load_config(path) -> CheckConfig:
     if start > end:
         raise ConfigError(f"{src}: start must be on or before end")
     region = region_name(raw["region"], src) if "region" in raw else None
+    if workspace:
+        data = load_dataset(dataset)
+        spec = data.region_spec
+        if region and region != spec.region:
+            raise ConfigError(f"{src}: region {region} conflicts with dataset region {spec.region}")
+        if not data.calendar.sessions_between(start, end):
+            raise ConfigError(f"{src}: start and end contain no trading sessions")
+        work = Path(typed(raw["work_dir"], str, "work_dir", src))
+        output = work.resolve()
+        for root in (data.catalog.root, Path(alpha_dir).resolve()):
+            if output.is_relative_to(root) or root.is_relative_to(output):
+                raise ConfigError(f"{src}: work_dir must be separate from the dataset and alpha directory")
+        target = typed(raw["alpha"], str, "alpha", src)
+        alpha, upstream = _workspace_target(alpha_dir, data, target, src)
+        return CheckConfig(alpha, data.catalog.root, work, work / "checks", start, end, budget,
+                           data.dataset_id, None, upstream, spec, data)
+
+    work = path_of(raw["work_dir"], "work_dir", src)
+    store = path_of(raw["store"], "store", src) if "store" in raw else work / "stores"
+    snapshot = typed(raw["snapshot"], str, "snapshot", src) if "snapshot" in raw else None
     try:
         alpha = _load_alpha(raw["alpha"], src, region)
         upstream = tuple(_load_alpha(a, src, region) for a in typed(raw.get("upstream", []), list, "upstream", src))
@@ -134,6 +179,11 @@ class _CheckedAlpha(Alpha):
         self.views = 0
         self.readonly = True
 
+    def spec(self, registry, params=()):
+        """Keep the original operator identity, policy and model when tracing compute."""
+        spec = self.alpha.spec(registry, params)
+        return replace(spec, operator=replace(spec.operator, fn=self.run))
+
     def compute(self, ctx):
         self.alpha.compute(_Trace(ctx, self.used))
         shared = ctx.access._day_series_meta.values()
@@ -141,11 +191,10 @@ class _CheckedAlpha(Alpha):
         for series, _ in shared:
             if any(a.flags.writeable for a in vars(series).values() if isinstance(a, np.ndarray)):
                 self.readonly = False
-        layouts = ctx.access._day_layouts
+        layouts = {**ctx.access._day_layouts, **ctx._layouts}
         self.daily[ctx.plan.requested_di] = {
             "axis_size": ctx.axis.size,
             "late_rows_dropped": sum(layout.late for layout in layouts.values()),
-            "manifest_versions": list(layouts),
         }
 
 
@@ -154,6 +203,7 @@ def _run(cfg, alpha, root, days, mode):
     dag = Dag(tuple(a.spec(access.registry) for a in (*cfg.upstream, alpha)))
     engine = Engine(access.catalog, access.calendar, dag, OutputStore(root), access=access, region_spec=cfg.region_spec)
     stages = {}
+    counts = Counter()
     try:
         for block in partition_blocks(days):
             if mode == "full":
@@ -162,13 +212,28 @@ def _run(cfg, alpha, root, days, mode):
                 before = access.snapshot_stats()
                 result = run_groups(engine, dag.order, day,
                                     read_mode="independent" if mode == "independent" else "shared_day")
+                counts.update(result["statuses"].values())
                 if mode == "incremental":
                     delta = workload._access_delta(access.snapshot_stats(), before)
                     stages[str(day)] = workload._stage_split(result["stages"], delta, result["wall_ms"])
             engine.release_block()
     finally:
         release_engine(engine)
-    return stages
+    return stages, counts
+
+
+def run_workspace(cfg: CheckConfig) -> dict:
+    """Publish the selected group and its upstream closure to a reusable regional store."""
+    ensure_target(cfg.work_dir)
+    root = region_store_root(cfg.work_dir / "store", cfg.alpha.region)
+    days = cfg.dataset.calendar.sessions_between(cfg.start, cfg.end)
+    try:
+        _, counts = _run(cfg, cfg.alpha, root, days, "full")
+    except Refusal as exc:
+        raise ConfigError(f"{cfg.alpha.meta.name}: {exc}") from exc
+    return {"ok": not (counts["QUARANTINED"] or counts["UNAVAILABLE"]), **cfg.region_spec.trace,
+            "dataset_id": cfg.dataset.dataset_id, "store": str(root), "status_counts": counts,
+            "groups": [a.meta.name for a in (*cfg.upstream, cfg.alpha)], "use_days": len(days)}
 
 
 def _compare(left, right, name, days, snapshot):
@@ -194,9 +259,11 @@ def _diagnostics(store, checked, days, snapshot, warnings):
     previous = None
     for day in days:
         rec = store.receipt(meta.name, str(day), snapshot)
+        versions = rec.diagnostics.get("binding", {}).get("origin_inputs", rec.source_snapshots)
         row = {"day": str(day), "status": rec.status, "cutoff": rec.cutoff, "resolved_di": rec.resolved_di,
                "fallback_reason": rec.fallback_reason, "fallback_depth": rec.fallback_depth,
-               "manifest_versions": rec.source_snapshots, **checked.daily.get(day, {})}
+               "source_file_days": rec.source_file_days, "manifest_versions": list(dict.fromkeys(versions)),
+               **checked.daily.get(day, {})}
         ledger.append(row)
         if rec.status != Status.FRESH:
             previous = None
@@ -269,6 +336,8 @@ def _working_set(cfg, checked, registry, warnings):
 
 
 def run_check(cfg: CheckConfig) -> dict:
+    if cfg.dataset:
+        ensure_target(cfg.work_dir)
     if cfg.generate:
         if cfg.fixture.exists() and not fixture_ready(cfg.fixture, cfg.generate):
             raise ConfigError("fixture differs from the requested workload. Choose another work_dir.")
@@ -288,7 +357,8 @@ def run_check(cfg: CheckConfig) -> dict:
     try:
         _run(cfg, cfg.alpha, full, days, "full")
         for day in days:
-            stages.update(_run(cfg, checked, incremental, [day], "incremental"))
+            daily, _ = _run(cfg, checked, incremental, [day], "incremental")
+            stages.update(daily)
         _run(cfg, cfg.alpha, independent, days, "independent")
     except Refusal as exc:
         raise ConfigError(f"{meta.name}: {exc}") from exc

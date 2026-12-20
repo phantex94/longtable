@@ -15,12 +15,14 @@ from ..utils.specs import SpecLedger
 CONFIGS_DIR = ROOT / "configs"
 COMMAND_OF_CASE = {
     "alpha_check": "alpha check",
+    "alpha_workspace": "alpha check / run",
     "access_grid": "access grid",
     "access_workload": "access workload",
     "barra": "barra",
     "benchmark": "benchmark",
     "acceptance": "acceptance",
     "mock": "mock",
+    "mock_dataset": "mock dataset",
     "multivalue": "multivalue",
     "pipeline": "pipeline / daily / backfill",
     "ridge": "ridge",
@@ -102,10 +104,12 @@ def commands_guide(registry: dict) -> dict:
     for name, spec in registry.items():
         if name == "access":
             configs = shipped.get("access grid", []) + shipped.get("access workload", [])
+        elif name == "mock":
+            configs = shipped.get("mock", []) + shipped.get("mock dataset", [])
         elif name in ("daily", "backfill", "pipeline"):
             configs = shipped.get("pipeline / daily / backfill", [])
         elif name == "alpha":
-            configs = shipped.get("alpha check", [])
+            configs = shipped.get("alpha check", []) + shipped.get("alpha check / run", [])
         else:
             configs = shipped.get(name, [])
         rows.append({

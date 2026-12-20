@@ -7,9 +7,62 @@ Design: [docs/LT-003_Data_Access_Engine.md](../../docs/LT-003_Data_Access_Engine
 (NumPy, Polars, pyarrow; Dask for shards). Nothing is persisted: rings live in one `DataAccess`
 (one run / shard / worker) and losing them costs time, never output.
 
+## Base datasets
+
+Open a shared market directory by its `dataset.json`. The loader builds the catalog, calendar,
+family registry and regional model from this descriptor and the files it names. The
+[workspace example](../../alphas/README.md) creates the following inputs.
+
+```python
+from quant_engine.access import discover_alphas, load_dataset
+from quant_engine.api import open_context
+
+data = load_dataset("data/mock/dataset_tiny/base/dataset.json")
+groups = discover_alphas("alphas", data.region_spec)
+with open_context(data, groups["short_pressure"], "2023-02-13") as ctx:
+    close = ctx.read("mkt/ohlcv.close").last()
+```
+
+| Descriptor member | Contract |
+|---|---|
+| `dataset_id` | Stable snapshot name used in receipts. Give changed inputs a new ID. |
+| `region`, `timezone` | One market code and IANA time zone. The calendar must use the same zone. |
+| `calendar` | Relative path to JSON with ordered ISO `sessions`, `timezone` and local decision time `cutoff_local`. |
+| `partitions_manifest` | Relative path to the catalog JSONL. Each record identifies a `dataset` (family), `file_day`, `revision_id`, unique `snapshot_id`, `status` and offset-aware `available_time`. Committed records require a relative `path` and `row_count`. |
+| `families` | Mapping from family name to the daily read contract below. |
+
+```json
+{
+  "mkt/ohlcv": {
+    "path_template": "mkt/ohlcv/date={file_day}/{file_day}.parquet",
+    "grain": "full_snapshot",
+    "di_index": "date", "ii_index": "instrument_id", "known_at": "available_time",
+    "di_shift_back_days": 0,
+    "fields": {"open": "float64", "high": "float64", "low": "float64", "close": "float64", "volume": "float64"},
+    "data_source_type": "price_volume"
+  }
+}
+```
+
+Paths stay inside the dataset root. Each manifest path must match its family's template
+with an ISO `{file_day}` and optional `{revision_id}`. Committed revisions of a day need distinct
+paths. Only the manifest can publish a revision.
+The planner checks availability before opening the selected footer. Value columns use
+`float64`, `float32`, `int64`, `int32` or `bool`. Keys and knowledge timestamps are separate.
+Instrument IDs use identity mapping by default. For tickers set `instrument_mapping` to
+`symbol_master` and supply `symbol_master.json`. Optional `data_source_type` values follow the
+[taxonomy](../../configs/taxonomy/tags.yaml) and propagate through selected parent fields.
+
+The `barra/basis` family declares `barra_model_id`, positive `factor_count`, `full_snapshot`,
+shift 1 and `float64` `sqrt_w`. Its ordered `weighted_x_<factor>` fields define the model's
+factor order. The mock also publishes `barra/exposure` and `barra/weight` used by
+[Stage 0](../operators/barra/README.md#daily-basis-and-l2-bundles). These two raw risk families
+are optional for clients using a precomputed basis. The workspace reads the committed basis
+without fitting or changing the shared base.
+
 ## Write an alpha
 
-`alphas/<name>.py` holds one subclass of `Alpha`; `alphas/<name>.json` declares what it reads.
+Pair one `Alpha` subclass in `alphas/<REGION>/<name>.py` with `<name>.json` declaring its reads.
 
 ```python
 from quant_engine.access import Alpha
@@ -37,7 +90,8 @@ alphas declare `{"alpha": "<upstream>", "fields": [...]}` reads and read upstrea
 `ctx.read("<upstream>.<field>")` at the same use_day. A read wider than declared (family, field or
 lookback) is refused, so the planner always sees every input.
 
-An alpha may declare `"region": "JP"`. Omitting the field leaves a `DEFAULT` template.
+A workspace alpha inherits its folder region. Standalone fixture templates outside these
+folders default to `DEFAULT` when they omit `region`.
 Call `load_alpha(path, region="JP")` or give the same class a copy made with
 `meta.bind_region("JP")`. An explicitly bound template cannot change markets.
 Parents and children must share a region. See [regional binding](../README.md#regional-binding).

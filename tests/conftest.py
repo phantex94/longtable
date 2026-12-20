@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,19 @@ import pytest
 from .fixtures import generate
 
 OUTCOMES: list[dict] = []
+
+
+@pytest.fixture(scope="session")
+def regional_project(tmp_path_factory):
+    """A disposable project with the advertised dataset available to documented dry runs."""
+    from quant_engine.eval.access.mock_dataset import generate, load_config
+    from quant_engine.utils.config import ROOT
+    base = tmp_path_factory.mktemp("regional")
+    for folder in ("alphas", "configs"):
+        shutil.copytree(ROOT / folder, base / folder, ignore=shutil.ignore_patterns("__pycache__"))
+    cfg = load_config(base / "configs/mock/dataset_tiny.yaml")
+    generate(replace(cfg, work_dir=base / cfg.work_dir))
+    return base
 
 
 @pytest.fixture(scope="session")

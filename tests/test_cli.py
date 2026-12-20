@@ -21,6 +21,7 @@ from quant_engine.utils.environment import blas_env
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND_OF = {"alpha_check": ["alpha", "check"], "sweep": ["sweep"],
+              "alpha_workspace": ["alpha", "check"], "mock_dataset": ["mock", "dataset"],
               "access_grid": ["access", "grid"], "access_workload": ["access", "workload"],
               "pipeline": ["pipeline"], "benchmark": ["benchmark"], "acceptance": ["acceptance"], "mock": ["mock"],
               "barra": ["barra", "evaluate"], "ridge": ["ridge", "run"], "multivalue": ["multivalue", "run"]}
@@ -31,7 +32,7 @@ def shipped_configs() -> list[Path]:
 
 
 @pytest.mark.parametrize("path", shipped_configs(), ids=lambda p: f"{p.parent.name}/{p.name}")
-def test_every_shipped_config_validates(path, capsys):
+def test_every_shipped_config_validates(path, capsys, request, monkeypatch):
     if path.parent.name == "taxonomy":
         from quant_engine.utils.taxonomy import taxonomy
         assert path.name == "tags.yaml"
@@ -44,7 +45,11 @@ def test_every_shipped_config_validates(path, capsys):
         assert json.loads(capsys.readouterr().out) == {"command": "guide", "action": "regions", "valid": True}
         return
     case = yaml.safe_load(path.read_text()).get("case", f"{path.parent.name}_grid")
-    assert cli.main([*COMMAND_OF[case], "-c", str(path), "--dry-run"]) == 0
+    extra = []
+    if case == "alpha_workspace":
+        monkeypatch.chdir(request.getfixturevalue("regional_project"))
+        extra = ["--dataset", "data/mock/dataset_tiny/base/dataset.json", "--alpha-dir", "alphas"]
+    assert cli.main([*COMMAND_OF[case], "-c", str(path), *extra, "--dry-run"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["valid"] is True
     command, *actions = COMMAND_OF[case]
