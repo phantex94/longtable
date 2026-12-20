@@ -19,6 +19,7 @@ COMMAND_OF_CASE = {
     "mock": "mock",
     "multivalue": "multivalue",
     "pipeline": "pipeline / daily / backfill",
+    "prod": "prod",
     "ridge": "ridge",
     "sweep": "sweep",
 }
@@ -55,7 +56,7 @@ LAYERS_SPEC = (
         "layer": 3,
         "name": "Assembly and evaluation",
         "owns": [
-            "__main__", "acceptance", "benchmark", "book", "chain", "cli",
+            "__main__", "acceptance", "ams", "benchmark", "book", "chain", "cli",
             "config", "eval", "evidence", "registry", "report", "scale",
         ],
         "may_use": ["All layers"],

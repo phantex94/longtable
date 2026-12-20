@@ -1,0 +1,9 @@
+region: JP
+alphas:
+  - alpha_id: JP:quant__jp_pv_multi@v1
+  - alpha_id: JP:quant__jp_mom_neut@v1
+    required_fields:
+      - JP:jp_pv_multi.mom
+  - alpha_id: JP:quant__jp_combo@v1
+    required_fields:
+      - JP:jp_mom_neut.mom_neut

@@ -1,0 +1,22 @@
+{
+  "name": "jp_mom_neut",
+  "version": "v1",
+  "level": "L2",
+  "region": "JP",
+  "outputs": [
+    {
+      "name": "mom_neut",
+      "dtype": "float64",
+      "semantic": "risk-weighted standardized momentum consuming one L1 column",
+      "tags": {
+        "signal_style": ["residual"]
+      }
+    }
+  ],
+  "reads": [
+    {"alpha": "jp_pv_multi", "fields": ["mom"]},
+    {"family": "barra/JP/basis", "fields": ["sqrt_w"], "lookback": 1, "purpose": "reference_risk"}
+  ],
+  "sample_policy": "observed",
+  "description": "JP L2 tagged alpha consuming only jp_pv_multi.mom (projected scan_parquet) and DI-2 barra/JP/basis"
+}

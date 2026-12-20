@@ -39,7 +39,7 @@
 | **1 · Lifecycle** | `lifecycle` | 训练样本选择、成熟边界检查、季度/定期 refit、候选模型、`pin` 发布与推理隔离 |
 | **2 · Operators** | [operators/barra](quant_engine/operators/barra/README.md)、[operators/multivalue](quant_engine/operators/multivalue/README.md) | LT-TC01 Barra Residualization（`B0..B4`、Weighted SVD、补集 Gram、多精度兜底）、TC04 多值分析师 EPS（`SegmentedBlock` 与聚合算子）；严禁跨 sibling 或反向导入 `lifecycle` |
 | **2 · Models** | [models/ridge](quant_engine/models/ridge/README.md) | LT-TC02 Rolling/Expanding WLS Ridge（无截距 sum-loss、日级 `J_t`、FIFO 增量与规范归约、季度 fit/infer） |
-| **3 · Assembly & Eval** | `__main__`、`acceptance`、`benchmark`、`book`、`chain`、`cli`、`config`、`eval`、`evidence`、`registry`、`report`、`scale` | 统一 13 命令 CLI、YAML 严格校验、组合链、Alpha Book、`alpha check`、基准/扫描与验收报告汇总 |
+| **3 · Assembly & Eval** | `__main__`、`acceptance`、`ams`、`benchmark`、`book`、`chain`、`cli`、`config`、`eval`、`evidence`、`registry`、`report`、`scale` | 统一 14 命令 CLI、YAML 严格校验、最小 AMS（`dataset.json` / 区域后端 / `prod`）、组合链、Alpha Book、`alpha check`、基准/扫描与验收报告汇总 |
 
 对外稳定 Python 入口见 [quant_engine/api.py](quant_engine/api.py) 与 [alphas/README.md](alphas/README.md)。
 
@@ -119,15 +119,16 @@ python mock/generate.py --case ridge --profile dev --scenario timing --out data/
 python mock/generate.py --case barra --profile tiny --scenario invalid --out data/barra_invalid
 ```
 
-## 统一 CLI（13 个命令）
+## 统一 CLI（14 个命令）
 
 全部参数由 `configs/<case>/<profile>.yaml` 提供（加载时严格校验）；完整注册表见 [quant_engine/registry.py](quant_engine/registry.py)，详细行为见 [quant_engine/README.md](quant_engine/README.md)。
 
 | 命令 | 示例 | 作用 |
 |---|---|---|
 | `guide` | `python -m quant_engine guide commands` | 只读 JSON 索引（`commands` / `configs` / `regions` / `layers` / `sizing`） |
-| `alpha` | `python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml` | 检查 Alpha 的 PIT、多模式等价性、字段诊断与缓存预算 |
-| `mock` | `python -m quant_engine mock -c configs/mock/tiny.yaml` | 批量生成配置列出的 `mock/generate.py` 合成夹具 |
+| `alpha` | `python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml` | 检查 Alpha（`check`）或提交至区域后端（`submit`） |
+| `mock` | `python -m quant_engine mock -c configs/mock/tiny.yaml` | 生成合成夹具，或 `mock dataset --region JP --out <dir>` 生成 `dataset.json` + DI-2 `barra/basis` |
+| `prod` | `python -m quant_engine prod plan -c configs/prod/jp_tiny.yaml` | AMS 生产编排：`plan` / `daily --date D` / `backfill`（校验清单、写 `prod_state.json` 并运行 `L1 → L2 → L3`） |
 | `barra` | `python -m quant_engine barra residualize -c configs/barra/tiny.yaml` | Barra 残差化；同配置也支持 `barra dump` 与 `barra evaluate`（写 `out_dir`） |
 | `ridge` | `python -m quant_engine ridge fit -c configs/ridge/tiny.yaml` | Ridge 拟合；同配置也支持 `ridge infer` 与 `ridge run` |
 | `pipeline` | `python -m quant_engine pipeline -c configs/pipeline/tiny.yaml` | Barra + Ridge `L1 → L2 → L3` 组合链（全量/增量/分片） |

@@ -1,0 +1,21 @@
+{
+  "name": "jp_combo",
+  "version": "v1",
+  "level": "L3",
+  "region": "JP",
+  "outputs": [
+    {
+      "name": "score",
+      "dtype": "float64",
+      "semantic": "cross-sectionally demeaned L3 composite score",
+      "tags": {
+        "signal_style": ["composite"]
+      }
+    }
+  ],
+  "reads": [
+    {"alpha": "jp_mom_neut", "fields": ["mom_neut"]}
+  ],
+  "sample_policy": "observed",
+  "description": "JP L3 composite alpha consuming jp_mom_neut.mom_neut"
+}
