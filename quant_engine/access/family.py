@@ -58,6 +58,7 @@ class DataFamily:
     source: str = field(default="", compare=False)
     region: str = "DEFAULT"
     data_source_type: str | None = None
+    path_template: str | None = None
 
     def __post_init__(self):
         source = self.source or self.name
@@ -179,6 +180,10 @@ class FamilyRegistry:
              shift_override: int | None = None) -> SourceSpec:
         """Core SourceSpec of one family read (drop-in for DatasetRegistry.spec)."""
         fam = self[dataset]
+        if fam.path_template and fam.fields is not None:
+            unknown = [c for c in columns if c not in fam.fields]
+            if unknown:
+                raise Refusal(Reason.INVALID_INPUT, {"family": dataset, "undeclared_fields": unknown})
         shift = fam.di_shift_back_days if shift_override is None else shift_override
         if not isinstance(shift, int) or shift < 0:
             raise Refusal(Reason.INVALID_INPUT, {"dataset": dataset, "di_shift_back_days": shift})

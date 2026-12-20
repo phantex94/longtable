@@ -4,7 +4,8 @@ Use when writing or refactoring L1/L2/L3 `Alpha` classes, declaring Data Family 
 
 ## Core Contract
 
-- Every alpha lives in `alphas/<name>.py` (one subclass of `Alpha`) paired with `alphas/<name>.json` metadata (or inline `meta` in YAML for `alpha check`).
+- Pair `alphas/<REGION>/<name>.py` (one subclass of `Alpha`) with `<name>.json`. Match the JSON name to the stem. Omit `region` or match the folder exactly. Fixture checks also accept inline `meta`.
+- Open `data = load_dataset(path)` from `quant_engine.access` and call `discover_alphas(alpha_dir, data.region_spec)` to bind the local clock and model. The [JP example](../../../../alphas/README.md) shows both commands and the expected lineage.
 - Declare every input via `ReadDecl` in metadata (`reads: [{"family": ..., "fields": [...], "lookback": W}]` for L1, or `{"alpha": "<upstream>", "fields": [...]}` for L2/L3). Wider runtime reads are refused.
 - All reads go through `ctx.read` / `ctx.read_multi` / `ctx.align` / `ctx.emit`. Never join file paths, invoke Polars/pandas merges directly, or apply a second `alpha_offset` in L2/L3.
 

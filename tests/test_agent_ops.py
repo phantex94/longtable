@@ -40,6 +40,8 @@ def test_guide_commands_and_default(capsys):
     by_name = {row["command"]: row for row in explicit_out["commands"]}
     assert by_name["guide"]["configs"] == []
     assert len(by_name["access"]["configs"]) == 4
+    assert "configs/mock/dataset_tiny.yaml" in by_name["mock"]["configs"]
+    assert "configs/alpha/workspace_tiny.yaml" in by_name["alpha"]["configs"]
     for name, row in by_name.items():
         if name != "guide":
             assert row["configs"], f"missing configs for {name}"
@@ -51,7 +53,7 @@ def test_guide_configs_lists_shipped_yamls(capsys):
                      if p.parent.name != "taxonomy")
     listed = sorted(item for items in out["by_command"].values() for item in items)
     assert out["total_files"] == len(shipped)
-    assert out["runnable_files"] == len(shipped) - len(out["by_command"]["regions"]) == 25
+    assert out["runnable_files"] == len(shipped) - len(out["by_command"]["regions"]) == 27
     assert "taxonomy" not in out["by_command"]
     assert listed == shipped
 

@@ -121,7 +121,7 @@ python mock/generate.py --case barra --profile tiny --scenario invalid --out dat
 
 ## 统一 CLI（13 个命令）
 
-全部参数由 `configs/<case>/<profile>.yaml` 提供（加载时严格校验）；完整注册表见 [quant_engine/registry.py](quant_engine/registry.py)，详细行为见 [quant_engine/README.md](quant_engine/README.md)。
+任务参数由 `configs/<case>/<profile>.yaml` 提供（加载时严格校验）。[区域工作区示例](alphas/README.md) 展示如何用 `mock dataset` 生成只读基础数据，再通过 `--dataset` 和 `--alpha-dir` 对外部 `alphas/JP/` 执行 `alpha check` 与 `alpha run`。完整注册表见 [quant_engine/registry.py](quant_engine/registry.py)，详细行为见 [quant_engine/README.md](quant_engine/README.md)。
 
 | 命令 | 示例 | 作用 |
 |---|---|---|

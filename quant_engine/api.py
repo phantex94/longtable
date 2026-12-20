@@ -1,4 +1,5 @@
 """Frozen public interface of the temporal/PIT/fallback/IO core (see README.md)."""
+from .access.dataset import BaseDataset, load_dataset
 from .access.interactive import open_context
 from .alignment import gather, gather_map, sorted_unique_ids
 from .catalog import Catalog, DatasetRegistry, select_version
@@ -17,5 +18,5 @@ __all__ = [
     "SourceSpec", "Status", "TrainingNeed", "frames_identical", "gather", "gather_map", "load_aligned_day",
     "open_context", "output_frame", "parse_time", "project_panel", "read_partition", "resolve_day", "resolve_training_day", "resolve_window",
     "run_operator", "run_use_day", "select_version", "sorted_unique_ids", "validate_and_commit",
-    "BarraRegionSpec", "RegionSpec", "load_region", "load_regions", "region_store_root",
+    "BarraRegionSpec", "BaseDataset", "RegionSpec", "load_dataset", "load_region", "load_regions", "region_store_root",
 ]

@@ -42,7 +42,9 @@ def parser() -> argparse.ArgumentParser:
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
         if spec.actions:
-            if spec.needs_config:
+            if name == "mock":
+                p.add_argument("action", nargs="?", choices=spec.actions)
+            elif spec.needs_config:
                 p.add_argument("action", choices=spec.actions)
             else:
                 p.add_argument("action", nargs="?", default=spec.actions[0], choices=spec.actions)

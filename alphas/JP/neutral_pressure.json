@@ -1,0 +1,11 @@
+{
+  "name": "neutral_pressure",
+  "version": "1",
+  "level": "L2",
+  "tags": {"signal_style": "residual"},
+  "reads": [
+    {"alpha": "short_pressure", "fields": ["pressure"]},
+    {"family": "barra/basis", "fields": ["sqrt_w"], "purpose": "reference_risk"}
+  ],
+  "outputs": [{"name": "pressure", "semantic": "residual"}]
+}

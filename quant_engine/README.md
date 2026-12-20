@@ -127,6 +127,10 @@ to restore mutable metadata if the dictionary is lost. A read-only query never r
 
 ## Check an alpha and inspect its output
 
+For a regional [base dataset](access/README.md#base-datasets), follow the
+[external workspace example](../alphas/README.md). Both `alpha check` and `alpha run` accept
+`--dataset` and `--alpha-dir` with an `alpha_workspace` YAML. The commands below use a standalone fixture.
+
 ```bash
 python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml --dry-run
 python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml

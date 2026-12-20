@@ -15,9 +15,6 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from mock.generate import trading_calendar
-from mock.tc03 import Writer, stamp
-
 D1_OHLCV = "mkt/ohlcv"
 D2_MICRO = "mkt/microstructure"
 D3_VALUATION = "mkt/valuation"
@@ -124,6 +121,9 @@ def _zero_vol_session_indices(use_start: int, physical: int, count: int) -> list
 
 def build_workload_fixture(root: Path, spec: FixtureSpec) -> dict:
     """Build or reuse the deterministic 5-dataset workload fixture and return its manifest dict."""
+    from mock.generate import trading_calendar
+    from mock.tc03 import Writer, stamp
+
     root = Path(root)
     if fixture_ready(root, spec):
         return json.loads((root / "run_manifest.json").read_text())
