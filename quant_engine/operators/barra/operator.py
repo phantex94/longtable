@@ -82,17 +82,17 @@ class BarraRunner:
               alpha_columns: tuple[str, ...] | None = None) -> BarraAlpha:
         return BarraAlpha(barra_meta(name, p, m, alpha_dataset, alpha_columns, region_spec=self.region_spec), self)
 
-    def basis(self, identity: str, ids, x, w) -> Basis:
-        """Prepared basis of this identity; a cached one is reused only if its inputs are equal in content."""
+    def basis(self, identity: str, ids, x, w, *, source: tuple = ()) -> Basis:
+        """Prepared basis of this identity; cache hits validate immutable source metadata."""
         if self.region_spec and (x.ndim != 2 or x.shape[1] != self.factor_count):
             raise Refusal(Reason.INVALID_INPUT, {**self.region_spec.trace, "exposure_shape": x.shape})
         if identity in self.bases:
-            basis, inputs = self.bases[identity]
-            if all(np.array_equal(a, b) for a, b in zip(inputs, (ids, x, w))):
+            basis, cached_source = self.bases[identity]
+            if cached_source == source:
                 return basis
             raise Refusal(Reason.CONTENT_CONFLICT, {"basis": identity, "cached_inputs": "differ"})
         basis = prepare_basis(ids, x, w, identity, self.policy)
-        self.bases[identity] = (basis, (ids.copy(), x.copy(), w.copy()))
+        self.bases[identity] = (basis, source)
         self.basis_builds += 1
         while len(self.bases) > BASIS_CACHE_DAYS:
             self.bases.pop(next(iter(self.bases)))
@@ -101,14 +101,20 @@ class BarraRunner:
     def asset(self, ctx, ref) -> BasisAsset:
         """Share a committed basis across all groups of one frozen catalog in this worker."""
         catalog = ctx.access.catalog
-        key = (catalog, catalog.manifest_version, ref)
+        key = (catalog.root.resolve(), catalog.manifest_version, ref)
         if key not in self.assets:
             asset = load_basis(catalog, ref, ctx.cutoff, region_spec=self.region_spec)
             identity = asset.basis.identity
-            for cached in self.assets.values():
+            for cached_key, cached in self.assets.items():
                 if cached.basis.identity == identity:
-                    fields = ("axis_ids", "sqrt_w", "weighted_x", "q", "g0")
-                    if any(not np.array_equal(getattr(asset.basis, f), getattr(cached.basis, f)) for f in fields):
+                    if (cached_key[0] != key[0]
+                            or cached.exposure_snapshot != asset.exposure_snapshot
+                            or cached.weight_snapshot != asset.weight_snapshot
+                            or cached.rcond != asset.rcond
+                            or cached.available_time != asset.available_time
+                            or cached.basis.axis_ids.shape != asset.basis.axis_ids.shape
+                            or cached.basis.weighted_x.shape != asset.basis.weighted_x.shape
+                            or cached.basis.rank != asset.basis.rank):
                         raise Refusal(Reason.CONTENT_CONFLICT, {"basis": identity, "cached_inputs": "differ"})
             self.assets[key] = asset
             self.basis_loads += 1
@@ -128,7 +134,9 @@ class BarraRunner:
                         and asset.rcond == self.policy.rcond and asset.matches(ids, x, w)):
                     return asset.basis
         identity = basis_identity(ctx.plan, ids.size, self.policy, region_spec=self.region_spec)
-        return self.basis(identity, ids, x, w)
+        source = (catalog.root.resolve(), catalog.manifest_version, exposure.snapshot_id, weight.snapshot_id,
+                  ids.shape, x.shape, w.shape)
+        return self.basis(identity, ids, x, w, source=source)
 
     def kernel(self, ctx, alpha, axis, *, x=None, w=None, risk=None) -> np.ndarray:
         """Return residuals on the context axis with NaNs outside the legal risk sample."""

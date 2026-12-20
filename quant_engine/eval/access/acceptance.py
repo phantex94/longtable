@@ -150,7 +150,6 @@ def _rebased_grid_yaml(grid_src: Path, out: Path, scratch: Path, run_dir: Path) 
     raw["data_dir"] = str(scratch / "grid_data")
     raw["scratch_dir"] = str(scratch / "grid_scratch")
     rebased = run_dir / "grid.yaml"
-    parse_config(raw, str(rebased))
     rebased.write_text(yaml.safe_dump(raw, sort_keys=False))
     return rebased, grid_out
 

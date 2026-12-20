@@ -193,7 +193,6 @@ class RidgeLab(TrainingLifecycle):
                 alpha_keys.append(receipt_key("alpha", L1_ALT, fd_iso, snapshot, areg))
         store.preload_keys(stats_keys)
         eng.store.preload_keys(alpha_keys)
-        missing_l1_days: list[date] = []
         for idx, t, cutoff, feature_day, need in resolved_jobs:
             if need.status != Status.FRESH:
                 state = sample_state(need)
@@ -207,7 +206,6 @@ class RidgeLab(TrainingLifecycle):
             for name in (L1_PV, L1_ALT):
                 r = eng.store._receipt_loaded(receipt_key("alpha", name, fd_iso, snapshot, areg))
                 if r is None:
-                    missing_l1_days.append(feature_day)
                     l1_recs = None
                     break
                 eng._check_receipt(name, feature_day, r)

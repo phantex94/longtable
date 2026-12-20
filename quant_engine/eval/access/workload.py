@@ -851,19 +851,12 @@ def run_workload(cfg: WorkloadConfig) -> dict:
         parity_days = _select_b4_parity_days(use_days, manifest, cfg.b4_parity_days)
         s_b4_inc = clean_store("tc_b4_incremental")
         t_inc = time.perf_counter()
-        inc_walls, inc_stages, inc_statuses = [], [], {s.value: 0 for s in Status}
-        inc_acc_sum: dict[str, float] = {}
+        inc_walls = []
         for d in parity_days:
             r_day = _run_span(fixture_root, s_b4_inc, [alpha_b4], [d], raw_budget_mb=cfg.b4_raw_budget_mb,
                               map_budget_mb=cfg.map_budget_mb, block_budget_mb=cfg.block_budget_mb,
                               block_days=1, preload_blocks=False)
             inc_walls.extend(r_day["day_walls_ms"])
-            inc_stages.extend(r_day["day_stages"])
-            for k, v in r_day["status_counts"].items():
-                inc_statuses[k] += v
-            for k, v in r_day["access_stats"].items():
-                if isinstance(v, (int, float)):
-                    inc_acc_sum[k] = inc_acc_sum.get(k, 0) + v
         b4_parity = compare_stores_numeric(s_b4_full, ["b4_stress"], s_b4_inc, ["b4_stress"], parity_days, snap)
         b4_note = (f"raw_budget_mb={cfg.b4_raw_budget_mb}; inf_sanitized_total={pit_checks['inf_sanitized_total']}; "
                    f"marks_ok={pit_checks['marks_present_ok']}; parity_days={len(parity_days)}")
