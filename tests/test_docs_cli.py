@@ -21,8 +21,8 @@ REMOVED = ("generate_mock.py", "benchmark_barra.py", "benchmark_ridge.py", "mock
 COMMAND = re.compile(r"python3? (?:-m quant_engine(?:\.[\w.]+)?|[\w./-]+\.py)(?:[^`|#\n(]*)")
 PLACEHOLDERS = {"<profile>": "tiny", "tiny|dev": "tiny", "core|barra|ridge": "ridge", "residualize|dump": "residualize",
                 "fit|infer|run": "fit", "full|incremental|sharded": "full"}
-EXECUTE_ORDER = ("mock", "mock dataset", "alpha check", "alpha run", "barra residualize", "barra dump",
-                 "ridge fit", "ridge infer", "ridge run", "pipeline", "backfill", "daily")
+EXECUTE_ORDER = ("mock", "barra residualize", "barra dump", "ridge fit", "ridge infer", "ridge run", "pipeline",
+                 "backfill", "daily")
 
 
 def doc_files() -> list[Path]:
@@ -49,7 +49,7 @@ def commands() -> list[tuple[str, str]]:
 
 
 def _kind(argv: list[str]) -> str:
-    return " ".join(argv[:2]) if len(argv) > 1 and argv[1] in cli.ACTIONS.get(argv[0], ()) else argv[0]
+    return " ".join(argv[:2]) if argv[0] in cli.ACTIONS else argv[0]
 
 
 def test_docs_name_no_removed_commands():
@@ -64,12 +64,10 @@ def test_docs_show_engine_commands():
 
 
 @pytest.mark.parametrize("where,text", commands(), ids=lambda x: x if isinstance(x, str) and len(x) < 60 else None)
-def test_documented_command_is_valid(where, text, capsys, request, monkeypatch):
+def test_documented_command_is_valid(where, text, capsys):
     argv = shlex.split(text)[1:]
     if argv[:2] == ["-m", "quant_engine"]:
         args = argv[2:]
-        if "--dataset" in args:
-            monkeypatch.chdir(request.getfixturevalue("regional_project"))
         assert cli.main([*args, "--dry-run"]) == 0, f"{where}: {text}: {capsys.readouterr().err}"
     elif argv[:2] == ["-m", "quant_engine.acceptance"]:
         acceptance.build_parser().parse_args(argv[2:])
@@ -97,4 +95,4 @@ def test_documented_tiny_commands_run(tmp_path):
         if _kind(argv) in EXECUTE_ORDER:
             subprocess.run([sys.executable, "-m", "quant_engine", *argv], cwd=tmp_path, check=True)
             executed.append(_kind(argv))
-    assert {"mock", "mock dataset", "alpha check", "alpha run", "pipeline", "daily", "barra residualize"} <= set(executed)
+    assert {"pipeline", "daily", "barra residualize"} <= set(executed)

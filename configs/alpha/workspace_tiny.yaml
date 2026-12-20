@@ -1,6 +1,0 @@
-case: alpha_workspace
-work_dir: data/alpha/workspace_tiny
-alpha: neutral_pressure
-start: "2023-02-13"
-end: "2023-02-17"
-raw_budget_mb: 128

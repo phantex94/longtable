@@ -37,18 +37,7 @@ class Command:
 _HINT = "Next: use --dry-run to validate YAML, `guide` for index/sizing, or .agents/skills/longtable-ops/SKILL.md."
 
 
-def _mock_config(args):
-    if args.action == "dataset":
-        from .eval.access.mock_dataset import load_config
-        cfg = load_config(args.config)
-        return cfg, cfg.work_dir / "runs"
-    return _shared_config(args)
-
-
 def _mock(args, cfg):
-    if args.action == "dataset":
-        from .eval.access.mock_dataset import generate
-        return generate(cfg)
     from .scale import generate_mock
     return generate_mock(cfg)
 
@@ -98,22 +87,15 @@ def _ridge(args, cfg):
     return {"command": "ridge infer", "book_reads": len(out["book_reads"]), "opens": out["opens"]}
 
 
-def _alpha_args(p: ArgumentParser) -> None:
-    p.add_argument("--dataset", type=Path, help="read-only regional dataset.json")
-    p.add_argument("--alpha-dir", type=Path, help="workspace alphas directory containing region folders")
-
-
 def _alpha_config(args):
     from .eval.alpha_check import load_config
-    cfg = load_config(args.config, dataset=args.dataset, alpha_dir=args.alpha_dir)
-    if args.action == "run" and cfg.dataset is None:
-        raise ConfigError("alpha run requires an alpha_workspace config with --dataset and --alpha-dir")
+    cfg = load_config(args.config)
     return cfg, cfg.work_dir / "runs"
 
 
 def _alpha(args, cfg):
-    from .eval.alpha_check import run_check, run_workspace
-    return run_check(cfg) if args.action == "check" else run_workspace(cfg)
+    from .eval.alpha_check import run_check
+    return run_check(cfg)
 
 
 def _access_config(args):
@@ -181,16 +163,6 @@ def _acceptance(args, cfg):
 
 
 def _guide_config(args):
-    if args.store is not None and args.action not in ("specs", "dictionary"):
-        raise ConfigError("--store belongs to guide specs or guide dictionary")
-    if args.action == "dictionary" and args.store is None:
-        raise ConfigError("guide dictionary requires --store")
-    if args.tag is not None:
-        if args.action != "dictionary" or args.tag.count("=") != 1:
-            raise ConfigError("guide dictionary expects --tag facet=value")
-        from .utils.taxonomy import normalize_tags
-        facet, value = args.tag.split("=")
-        normalize_tags({facet: value}, "--tag")
     if args.action == "regions" and args.dry_run:
         from .eval.guide import regions_guide
         regions_guide()
@@ -199,8 +171,6 @@ def _guide_config(args):
 
 def _guide_args(p: ArgumentParser) -> None:
     from .eval.guide import add_sizing_args
-    p.add_argument("--store", type=Path, help="specs or dictionary: directory containing receipts.jsonl")
-    p.add_argument("--tag", metavar="facet=value", help="dictionary: match a controlled tag")
     add_sizing_args(p)
 
 
@@ -210,17 +180,15 @@ def _guide(args, cfg):
 
 
 COMMANDS = {
-    "guide": Command("read-only index: commands | configs | regions | specs | dictionary | layers | sizing (no -c required)",
-                     _guide, _guide_config, ("commands", "configs", "regions", "specs", "dictionary", "layers", "sizing"),
-                     epilogue=f"Examples: guide commands | guide regions | guide specs --store store/alpha | "
-                              f"guide dictionary --store store/alpha --tag horizon=daily | guide sizing --ram-gb 32\n{_HINT}",
+    "guide": Command("read-only index: commands | configs | regions | layers | sizing (no -c required)",
+                     _guide, _guide_config, ("commands", "configs", "regions", "layers", "sizing"),
+                     epilogue=f"Examples: guide commands | guide configs | guide regions | guide layers | guide sizing --ram-gb 32\n{_HINT}",
                      needs_config=False, add_args=_guide_args),
-    "alpha": Command("check PIT and equivalence or run a workspace alpha and its dependencies",
-                     _alpha, _alpha_config, ("check", "run"), add_args=_alpha_args,
-                     epilogue="Check: configs/alpha/check_tiny.yaml | check or run: configs/alpha/workspace_tiny.yaml "
-                              f"with --dataset and --alpha-dir\n{_HINT}"),
-    "mock": Command("generate mock fixtures or a regional dataset", _mock, _mock_config, ("dataset",),
-                    epilogue=f"Fixtures: configs/mock/tiny.yaml | dataset: configs/mock/dataset_tiny.yaml\n{_HINT}"),
+    "alpha": Command("check alpha PIT, equivalence, output quality and performance",
+                     _alpha, _alpha_config, ("check",),
+                     epilogue=f"Config: configs/alpha/check_tiny.yaml (keys: fixture, start, end, raw_budget_mb, alpha)\n{_HINT}"),
+    "mock": Command("generate mock fixtures (mock/generate.py) listed in a mock config", _mock,
+                    epilogue=f"Config: configs/mock/tiny.yaml (keys: fixtures)\n{_HINT}"),
     "barra": Command("Barra case: residualize | dump | evaluate (configs/barra/*.yaml)",
                      _barra, _barra_config, ("residualize", "dump", "evaluate"),
                      epilogue=f"Config: configs/barra/tiny.yaml (keys: out_dir, work_dir, run.variant, run.path)\n{_HINT}"),

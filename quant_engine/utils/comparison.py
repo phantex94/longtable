@@ -5,34 +5,24 @@ from pathlib import Path
 import numpy as np
 
 from ..api import OutputStore, frames_identical
-from ..records import Receipt, semantic_version
 
-
-def semantic_row(receipt: Receipt, *, across_paths: bool = False) -> dict:
-    """Compare hydrated contracts across inline and referenced storage formats."""
-    row = asdict(receipt)
-    for field in ("commit_seq", "path", "spec_ref"):
-        del row[field]
-    if across_paths:
-        del row["operator_version"]
-    elif receipt.kind == "alpha":
-        row["operator_version"] = semantic_version(receipt.operator_version)
-    return row
+VOLATILE = ("commit_seq", "path")
 
 
 def compare_stores(a: Path, b: Path, *, across_paths: bool = False) -> dict:
     """Compare provenance, masks and values, optionally ignoring the operator version."""
-    left, right = OutputStore(a), OutputStore(b)
-    sa = {r.key: r for r in left.receipts("alpha")}
-    sb = {r.key: r for r in right.receipts("alpha")}
+    volatile = VOLATILE + (("operator_version",) if across_paths else ())
+    sa = {r.key: r for r in OutputStore(a).receipts("alpha")}
+    sb = {r.key: r for r in OutputStore(b).receipts("alpha")}
     semantic = sa.keys() == sb.keys()
     mask = bitwise = True
     max_abs = 0.0
     for key in sorted(set(sa) & set(sb)):
-        if semantic_row(sa[key], across_paths=across_paths) != semantic_row(sb[key], across_paths=across_paths):
+        ra, rb = asdict(sa[key]), asdict(sb[key])
+        if {k: v for k, v in ra.items() if k not in volatile} != {k: v for k, v in rb.items() if k not in volatile}:
             semantic = False
         if sa[key].path and sb[key].path:
-            fa, fb = left.read(sa[key]), right.read(sb[key])
+            fa, fb = OutputStore(a).read(sa[key]), OutputStore(b).read(sb[key])
             if fa.columns != fb.columns or not fa["instrument_id"].equals(fb["instrument_id"]):
                 semantic = False
                 continue

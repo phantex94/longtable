@@ -1,6 +1,6 @@
-# Sub-Space 6: CLI Context-Compression Map (13 Live Commands, 29 Call Paths)
+# Sub-Space 6: CLI Context-Compression Map (13 Live Commands, 25 Call Paths)
 
-`guide configs` includes 27 job profiles and 3 region declarations. The separate vocabulary in `configs/taxonomy/tags.yaml` controls dictionary queries. Shared settings and seed metadata live in `configs/lab.json` and `configs/datasets.json`, with Data Families under `configs/families/`.
+`guide configs` includes job profiles and region declarations. Shared settings and seed metadata live in `configs/lab.json` and `configs/datasets.json`, with Data Families under `configs/families/`.
 
 Use the CLI itself as the cheapest, always-current source of schema and routing truth — avoid reading large Python modules (`config.py`, `benchmark.py`, `workload.py`) to guess flags.
 
@@ -10,9 +10,6 @@ Use the CLI itself as the cheapest, always-current source of schema and routing 
 python -m quant_engine guide commands
 python -m quant_engine guide configs
 python -m quant_engine guide regions
-python -m quant_engine guide specs
-python -m quant_engine guide specs --store data/pipeline/tiny/store/alpha
-python -m quant_engine guide dictionary --store data/pipeline/tiny/store/alpha --tag data_source_type=price_volume
 python -m quant_engine guide layers
 python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
 python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alphas 50 --kernel-ms 80 --ram-gb 32
@@ -25,9 +22,9 @@ Every command supports `--help` (with concise agent epilogue) and `--dry-run` (v
 
 | Command | Actions / Key Flags | `configs/` Directory | Purpose |
 |---|---|---|---|
-| `guide` | `commands` \| `configs` \| `regions` \| `specs` \| `dictionary` \| `layers` \| `sizing` | none (read-only) | JSON index, regional declarations, alpha contracts, fields, tags and sizing |
-| `alpha` | `check` \| `run` | `configs/alpha/` | Check PIT and parity or run a workspace target with `--dataset` and `--alpha-dir` |
-| `mock` | optional `dataset` | `configs/mock/` | Generate fixtures or a self-describing regional base |
+| `guide` | `commands` \| `configs` \| `regions` \| `layers` \| `sizing` | none (read-only) | Compact JSON index of commands, configs, regions, layers and SOP sizing |
+| `alpha` | `check` | `configs/alpha/` | M5 PIT ledger, 3-path parity, quality diagnostics, `raw_budget_mb` |
+| `mock` | — | `configs/mock/` | Generate listed mock fixtures via `mock/generate.py` |
 | `barra` | `residualize` \| `dump` \| `evaluate` | `configs/barra/` | LT-TC01 Barra case (store / Parquet dump / B0..B4 eval) |
 | `ridge` | `fit` \| `infer` \| `run` | `configs/ridge/` | LT-TC02 Rolling/Expanding WLS Ridge |
 | `pipeline` | — | `configs/pipeline/` | Combined chain: Barra + Ridge L1 -> L2 -> L3 |
@@ -39,9 +36,9 @@ Every command supports `--help` (with concise agent epilogue) and `--dry-run` (v
 | `access` | `grid` \| `workload` | `configs/access/` | LT-003 A13 scale grid (`grid`) and TC-B1..B6 workload (`workload`) |
 | `multivalue` | `prepare` \| `run` \| `daily --date D` \| `latency` | `configs/multivalue/` | TC04 analyst EPS multi-value case |
 
-## 3. Config Map (27 Job YAMLs and 3 Region Declarations)
+## 3. Config Map (25 Job YAMLs and 3 Region Declarations)
 
-For fixtures, set `region: JP` to bind the target and its parents. For a workspace, the region comes from the shared `dataset.json` and selects `alphas/JP/` for JP. Use `--dry-run` to detect region conflicts. Check `region`, `model_id`, `factor_count` and each column's `active_pct`, `zero_pct` and `finite_pct` in `alpha_check.json`.
+Set a top-level `region: JP` in the alpha check YAML to bind the target and upstream templates. Use `--dry-run` to detect region conflicts. Check `region`, `model_id`, `factor_count` and each column's `active_pct`, `zero_pct` and `finite_pct` in `alpha_check.json`.
 
 `configs/access/` hosts two distinct config families: `access grid` (no `case:` field) and `access workload` (`case: access_workload`).
 
@@ -49,10 +46,10 @@ For fixtures, set `region: JP` to bind the target and its parents. For a workspa
 |---|---|---|
 | `configs/acceptance/` | `tiny`, `dev`, `realistic` | `acceptance` |
 | `configs/access/` | `grid_smoke`, `grid`, `workload_tiny`, `workload_realistic` | `access grid` / `access workload` |
-| `configs/alpha/` | `check_tiny`, `workspace_tiny` | `alpha check`, workspace also supports `alpha run` |
+| `configs/alpha/` | `check_tiny` | `alpha check` |
 | `configs/barra/` | `tiny`, `dev`, `realistic` | `barra residualize\|dump\|evaluate` |
 | `configs/benchmark/` | `tiny`, `dev`, `realistic` | `benchmark` |
-| `configs/mock/` | `tiny`, `dataset_tiny` | `mock`, `mock dataset` |
+| `configs/mock/` | `tiny` | `mock` |
 | `configs/multivalue/` | `tiny`, `dev`, `realistic` | `multivalue prepare\|run\|daily\|latency` |
 | `configs/pipeline/` | `tiny`, `dev` | `pipeline`, `daily`, `backfill` |
 | `configs/regions/` | `JP`, `TW`, `CN` | `guide regions` reads these declarations without `-c` |
@@ -61,7 +58,7 @@ For fixtures, set `region: JP` to bind the target and its parents. For a workspa
 
 ## 4. Stdout, Stderr, Audit Logs, Run Records & Exit Codes
 
-- **Stdout**: JSON summary including key verdicts (`all_pass`, `parity_ok`, `numeric_tolerance_pass`, `status_counts`, `stages_ms`) and `"run_record": "<work_dir>/runs/<cmd>-<ts>-pid<pid>.json"` (`data/runs/` for fixture `mock` and `access grid`).
+- **Stdout**: JSON summary including key verdicts (`all_pass`, `parity_ok`, `numeric_tolerance_pass`, `status_counts`, `stages_ms`) and `"run_record": "<work_dir>/runs/<cmd>-<ts>-pid<pid>.json"` (`data/runs/` for `mock` and `access grid`).
 - **Stderr & fallback audit log (`quant_engine/utils/fallback_logging.py`)**: each newly committed alpha `FALLBACK` writes one isolated Loguru `WARNING` to stderr and appends one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`). Replay writes one `FALLBACK reuse count=N` summary (`INFO` on stderr) and appends nothing. `receipts.jsonl` remains authoritative; join via `commit_seq`. See `quant_engine/README.md` for `jq` recipes.
 - **Run record**: stores full `argv`, `started`, `finished`, `config_file`, raw `config_text` YAML, and `summary`.
 - **Exit codes**:

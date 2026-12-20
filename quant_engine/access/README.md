@@ -7,62 +7,9 @@ Design: [docs/LT-003_Data_Access_Engine.md](../../docs/LT-003_Data_Access_Engine
 (NumPy, Polars, pyarrow; Dask for shards). Nothing is persisted: rings live in one `DataAccess`
 (one run / shard / worker) and losing them costs time, never output.
 
-## Base datasets
-
-Open a shared market directory by its `dataset.json`. The loader builds the catalog, calendar,
-family registry and regional model from this descriptor and the files it names. The
-[workspace example](../../alphas/README.md) creates the following inputs.
-
-```python
-from quant_engine.access import discover_alphas, load_dataset
-from quant_engine.api import open_context
-
-data = load_dataset("data/mock/dataset_tiny/base/dataset.json")
-groups = discover_alphas("alphas", data.region_spec)
-with open_context(data, groups["short_pressure"], "2023-02-13") as ctx:
-    close = ctx.read("mkt/ohlcv.close").last()
-```
-
-| Descriptor member | Contract |
-|---|---|
-| `dataset_id` | Stable snapshot name used in receipts. Give changed inputs a new ID. |
-| `region`, `timezone` | One market code and IANA time zone. The calendar must use the same zone. |
-| `calendar` | Relative path to JSON with ordered ISO `sessions`, `timezone` and local decision time `cutoff_local`. |
-| `partitions_manifest` | Relative path to the catalog JSONL. Each record identifies a `dataset` (family), `file_day`, `revision_id`, unique `snapshot_id`, `status` and offset-aware `available_time`. Committed records require a relative `path` and `row_count`. |
-| `families` | Mapping from family name to the daily read contract below. |
-
-```json
-{
-  "mkt/ohlcv": {
-    "path_template": "mkt/ohlcv/date={file_day}/{file_day}.parquet",
-    "grain": "full_snapshot",
-    "di_index": "date", "ii_index": "instrument_id", "known_at": "available_time",
-    "di_shift_back_days": 0,
-    "fields": {"open": "float64", "high": "float64", "low": "float64", "close": "float64", "volume": "float64"},
-    "data_source_type": "price_volume"
-  }
-}
-```
-
-Paths stay inside the dataset root. Each manifest path must match its family's template
-with an ISO `{file_day}` and optional `{revision_id}`. Committed revisions of a day need distinct
-paths. Only the manifest can publish a revision.
-The planner checks availability before opening the selected footer. Value columns use
-`float64`, `float32`, `int64`, `int32` or `bool`. Keys and knowledge timestamps are separate.
-Instrument IDs use identity mapping by default. For tickers set `instrument_mapping` to
-`symbol_master` and supply `symbol_master.json`. Optional `data_source_type` values follow the
-[taxonomy](../../configs/taxonomy/tags.yaml) and propagate through selected parent fields.
-
-The `barra/basis` family declares `barra_model_id`, positive `factor_count`, `full_snapshot`,
-shift 1 and `float64` `sqrt_w`. Its ordered `weighted_x_<factor>` fields define the model's
-factor order. The mock also publishes `barra/exposure` and `barra/weight` used by
-[Stage 0](../operators/barra/README.md#daily-basis-and-l2-bundles). These two raw risk families
-are optional for clients using a precomputed basis. The workspace reads the committed basis
-without fitting or changing the shared base.
-
 ## Write an alpha
 
-Pair one `Alpha` subclass in `alphas/<REGION>/<name>.py` with `<name>.json` declaring its reads.
+`alphas/<name>.py` holds one subclass of `Alpha`; `alphas/<name>.json` declares what it reads.
 
 ```python
 from quant_engine.access import Alpha
@@ -90,8 +37,7 @@ alphas declare `{"alpha": "<upstream>", "fields": [...]}` reads and read upstrea
 `ctx.read("<upstream>.<field>")` at the same use_day. A read wider than declared (family, field or
 lookback) is refused, so the planner always sees every input.
 
-A workspace alpha inherits its folder region. Standalone fixture templates outside these
-folders default to `DEFAULT` when they omit `region`.
+An alpha may declare `"region": "JP"`. Omitting the field leaves a `DEFAULT` template.
 Call `load_alpha(path, region="JP")` or give the same class a copy made with
 `meta.bind_region("JP")`. An explicitly bound template cannot change markets.
 Parents and children must share a region. See [regional binding](../README.md#regional-binding).
@@ -100,53 +46,11 @@ L2 can additionally declare `{"family": "barra/basis", "fields": ["sqrt_w"], "pu
 The family follows its own PIT clock. A shift of one selects the session two trading days before DI.
 The parent stays at DI. Both inputs must be ready for a fresh group. Training-only families are excluded.
 
-## Declare output columns
-
-Keep `"outputs": ["alpha_001"]` for a nullable `float64` signal or supply an object for every
-output. The [multi-output example](../../alphas/example_multi_output.json) uses this form.
-
-```json
-{
-  "name": "volume", "version": "1", "level": "L1", "owner": "research",
-  "reads": [{"family": "example/a", "fields": ["value"]}],
-  "tags": {"horizon": "daily", "economic_driver": ["trading_flow"]},
-  "outputs": [
-    {"name": "shares", "dtype": "float64", "semantic": "volume", "nullable": true,
-     "unit": "shares", "description": "Daily traded volume",
-     "tags": {"signal_style": "time_series"}}
-  ]
-}
-```
-
-`AlphaMeta.outputs` remains the ordered tuple of names. `AlphaMeta.columns` holds the definitions.
-Only `name` is required. The defaults are `float64`, `semantic="signal"` and `nullable=true`.
-The kernel computes in float64. Explicit `float32` permits rounding, while `int64`, `int32`
-and `bool` require an exact conversion. A missing integer or boolean becomes null.
-`nullable=false` rejects null and NaN. The writer checks the staged footer, ordered outputs,
-keys, types and any boolean marks before publishing the batch. A change to physical type
-or nullability needs a new version.
-
-Use [the taxonomy](../../configs/taxonomy/tags.yaml) for `data_source_type`, `economic_driver`,
-`horizon` and `signal_style`. Each facet accepts one value or a non-empty list. Unknown facets
-or values fail validation, including on dry runs. Put free text in `description` or group `notes`.
-A field's own declaration overrides the group default for that facet. The dictionary combines
-these declarations with the source family types and upstream field tags in `effective_tags`,
-keeping `declared_tags` and `inherited_tags` separate. Only the fields declared in parent reads
-contribute. General kernels can use each declared input in every output. Barra residuals retain
-the corresponding input column's lineage. See [dictionary queries](../README.md#find-fields-by-tag).
-
-For a persisted parent, `store.read(receipt, columns=["shares"])` validates the whole footer
-and scans only `use_day`, `instrument_id`, the value and its available `__filled` and `__absent`
-marks. Use `include_marks=False` to omit the marks. Segmented reads also keep the record keys
-and PIT metadata needed by `read_multi`. L2 and L3 project their declared fields automatically,
-using the same columns from cached frames without copying value buffers.
-
 ## Data Family JSON (`configs/families/<group>/<name>.json` is family `<group>/<name>`)
 
 | Member | Default | Meaning |
 |---|---|---|
 | `region` | `DEFAULT` | A named family may only be read by alphas in the same region. Shared families retain the default. |
-| `data_source_type` | none | One controlled source tag inherited by alpha fields that read this family. |
 | `di_index`, `ii_index`, `di_shift_back_days` | required | time column, instrument column, extra sessions back (LT-002) |
 | `grain` | `full_snapshot` | or `sparse_event` (backward as-of) / `sample_day_training_only` |
 | `instrument_mapping` | `symbol_master` | tickers → instrument_id via `<fixture>/symbol_master.json` on the file day; `identity` = column already holds int ids |

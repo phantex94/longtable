@@ -117,7 +117,7 @@ class SegmentedBlock:
         start = self.offsets[:-1][owner] if self.size else np.zeros(0, np.int64)
         utc = "UTC"
         return pl.DataFrame({
-            "use_day": pl.Series([use_day.isoformat()] * self.size, dtype=pl.String),
+            "use_day": [use_day.isoformat()] * self.size,
             "instrument_id": pl.Series(self.ids[owner], dtype=pl.Int64),
             SEGMENT_POS: pl.Series(np.arange(self.size, dtype=np.int64) - start, dtype=pl.Int64),
             **{KEY_PREFIX + k: pl.Series(self.columns[k], dtype=pl.Int64) for k in self.key},
@@ -144,7 +144,7 @@ class SegmentedBlock:
                     event_ns=frame["event_time"].dt.epoch("ns").to_numpy().astype(np.int64),
                     known_ns=frame["known_at"].dt.epoch("ns").to_numpy().astype(np.int64),
                     file_day=frame["file_day"].to_numpy().astype("datetime64[D]").astype(np.int64))
-        values = frame.select(pl.selectors.by_name(fields).cast(pl.Float64)).to_numpy() if fields else \
+        values = frame.select([pl.col(f).cast(pl.Float64) for f in fields]).to_numpy() if fields else \
             np.zeros((frame.height, 0))
         return cls.build(axis_ids, frame["instrument_id"].to_numpy(), values, fields, key, cols, source=source)
 

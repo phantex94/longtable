@@ -208,7 +208,7 @@ def _publish(catalog, plan, ids, x, w, policy, spec) -> str:
             pq.write_table(table, handle)
             handle.flush()
             os.fsync(handle.fileno())
-    with catalog.manifest.open("a") as manifest:
+    with (catalog.root / "partitions.jsonl").open("a") as manifest:
         manifest.write(json.dumps(line) + "\n")
         manifest.flush()
         os.fsync(manifest.fileno())

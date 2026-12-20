@@ -3,7 +3,6 @@
   "ii_index": "instrument_id",
   "di_shift_back_days": 0,
   "grain": "multi_value",
-  "data_source_type": "analyst_estimate",
   "instrument_mapping": "identity",
   "expected_update": "each_session",
   "key": ["pub_date", "instrument_id", "analyst_id", "fiscal_period", "revision_id"],

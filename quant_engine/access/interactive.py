@@ -13,7 +13,6 @@ from ..temporal import Calendar
 from ..utils.config import resolve_region
 from .alpha import Alpha, load_alpha
 from .context import AlphaContext, DataAccess, FrameInput
-from .dataset import BaseDataset
 from .family import FamilyRegistry
 
 
@@ -23,11 +22,6 @@ def _option(cfg, name, default=None):
 
 def fixture_access(cfg_or_fixture, *, snapshot=None, raw_budget_mb=512.0, region=None) -> DataAccess:
     """Open a fixture path or a configuration with fixture, families and snapshot."""
-    data = _option(cfg_or_fixture, "dataset", cfg_or_fixture)
-    if isinstance(data, BaseDataset):
-        if region not in (None, data.region_spec.region) or snapshot not in (None, data.dataset_id):
-            raise Refusal(Reason.INVALID_INPUT, {"dataset": data.dataset_id, "region": data.region_spec.region})
-        return DataAccess(data.catalog, data.calendar, raw_budget_mb=raw_budget_mb, region_spec=data.region_spec)
     root = Path(_option(cfg_or_fixture, "fixture", cfg_or_fixture))
     spec = resolve_region(_option(cfg_or_fixture, "region", region or "DEFAULT"), _option(cfg_or_fixture, "region_spec"))
     bound = spec.region if spec else "DEFAULT"
@@ -82,8 +76,8 @@ def _from_parents(access, store, alpha, day):
                 or not rec.origin_data_day or (origin and rec.origin_data_day != origin)):
             raise Refusal(Reason.CONTENT_CONFLICT, {"parent": rec.key})
         origin = rec.origin_data_day
-        fields = meta.parent_fields(name)
-        frames.append(FrameInput(name, store.read(rec, columns=fields), rec.key, fields))
+        fields = tuple(f for r in meta.reads if r.source == name for f in r.fields)
+        frames.append(FrameInput(name, store.read(rec), rec.key, fields))
         parents.append(DayPlan(day, day, rec.status, name, level, date.fromisoformat(origin), cutoff,
                                (), (), 0, None, rec.snapshot, effective=True))
     spec = alpha.spec(access.registry)
@@ -99,8 +93,8 @@ def open_context(cfg_or_fixture, alpha: Alpha | Path | str, day: date | str, *,
                  snapshot=None, raw_budget_mb=512.0) -> AlphaContext:
     """Open a live AlphaContext for one use day, directly or as a context manager."""
     if isinstance(alpha, (Path, str)):
-        spec = _option(_option(cfg_or_fixture, "dataset") or cfg_or_fixture, "region_spec")
-        alpha = load_alpha(alpha, region=_option(cfg_or_fixture, "region", spec))
+        spec = _option(cfg_or_fixture, "region_spec")
+        alpha = load_alpha(alpha, region=_option(cfg_or_fixture, "region", spec.region if spec else None))
     if isinstance(day, str):
         day = date.fromisoformat(day)
     meta = alpha.meta

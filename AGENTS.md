@@ -18,16 +18,16 @@ Imports point from higher to lower layers. Alpha flow (`L1 -> L2 -> L3`) is inde
 
 Guard: `python -m pytest -q tests/test_architecture_layers.py` (new top-level modules must be assigned a layer; `utils/fallback_logging.py` is Layer 0; `access.bench.__main__` and `access.parity.__main__` are Layer 3 entry points).
 
-## CLI Single Entry Point (13 Live Commands, 29 Call Paths)
+## CLI Single Entry Point (13 Live Commands, 25 Call Paths)
 
 Run `python -m quant_engine <command> [<action>] -c <yaml> [--dry-run]` (exit `0` ok, `1` failed/parity, `2` invalid config/refusal).
-`guide` is read-only and needs no `-c`. `guide configs` lists 27 runnable YAMLs plus 3 region declarations. Other commands validate job YAML strictly, print a JSON summary and write `<work_dir>/runs/*.json` (`data/runs/` for fixture `mock` / `access grid`).
+`guide` is read-only and needs no `-c`. `guide configs` lists 25 runnable YAMLs plus 3 region declarations. Other commands validate job YAML strictly, print a JSON summary and write `<work_dir>/runs/*.json` (`data/runs/` for `mock` / `access grid`).
 
 | Command | Actions / Flags | Config / Topic |
 |---|---|---|
-| `guide` | `commands` \| `configs` \| `regions` \| `specs` \| `dictionary` \| `layers` \| `sizing` | read-only JSON index, alpha specs and dictionary (`--store`, optional dictionary `--tag`), sizing |
-| `alpha` | `check` \| `run` | `configs/alpha/check_tiny.yaml` for fixture checks or `configs/alpha/workspace_tiny.yaml` with `--dataset` and `--alpha-dir` |
-| `mock` | optional `dataset` | `configs/mock/tiny.yaml` for fixtures or `configs/mock/dataset_tiny.yaml` for a regional base |
+| `guide` | `commands` \| `configs` \| `regions` \| `layers` \| `sizing` | read-only JSON index & SOP sizing (`--ram-gb`, `--days`, `--alphas`, ...) |
+| `alpha` | `check` | `configs/alpha/check_tiny.yaml` (region, PIT, parity, active/zero/finite coverage, cache budget) |
+| `mock` | — | `configs/mock/tiny.yaml` |
 | `barra` | `residualize` \| `dump` \| `evaluate` | `configs/barra/*.yaml` |
 | `ridge` | `fit` \| `infer` \| `run` | `configs/ridge/*.yaml` |
 | `pipeline` | — | `configs/pipeline/*.yaml` (Barra + Ridge L1 -> L2 -> L3) |
@@ -42,8 +42,6 @@ Run `python -m quant_engine <command> [<action>] -c <yaml> [--dry-run]` (exit `0
 Quick compression commands:
 - `python -m quant_engine guide commands`
 - `python -m quant_engine guide regions`
-- `python -m quant_engine guide specs --store data/pipeline/tiny/store/alpha`
-- `python -m quant_engine guide dictionary --store data/pipeline/tiny/store/alpha --tag data_source_type=price_volume`
 - `python -m quant_engine guide layers`
 - `python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32`
 - `python -m quant_engine pipeline -c configs/pipeline/tiny.yaml --dry-run`
@@ -62,11 +60,8 @@ Quick compression commands:
 
 ## Non-Negotiable Invariants
 
-- **Client workspace** — [Generate a base and run the JP pair](alphas/README.md). Open the read-only `--dataset` with `load_dataset(path)`. Its relative calendar, partition manifest and typed families bind the clock, ordered Barra model and source tags. Pass the parent `alphas` directory to `--alpha-dir`. Each `<REGION>/<name>.json` inherits the folder region or must match it. Keep the paired Python files trusted and the writable `work_dir` separate.
 - **Region binding** — `configs/regions/` pairs JP (63), TW (61) and CN (47) with one Barra model and decision clock each. Bind templates with `region` in `alpha check` or `AlphaMeta.bind_region`. Parents, children, named families, runner and Engine must agree. Check ordered factor columns before projection. Use `region_store_root(store, region)` for `store/<region>/alpha` and join fallback events to receipts within that store. Synthetic `DEFAULT` keeps `store/alpha` and positional factors.
-- **Alpha identity** — `alpha_id` combines region, group, semantic version and the effective Barra L2 mode. Select `decomp_mode` in `OutputStore.receipt` or `project_panel` when modes coexist. B2/B3 and execution settings do not change the contract. Preserve `specs.jsonl` with `receipts.jsonl`. Each `spec_ref` identifies one immutable contract. Use `OutputStore` to expand windows, follow `parent_refs` and read older inline bindings. Missing or changed contracts fail with `CONTENT_CONFLICT`.
 - **PIT triple gate**: Output by `use_day=DI`. `alpha_offset=1`; per raw source `file_day = prev_td(prev_td(DI, 1), di_shift_back_days)`. Calendar, `available_time <= cutoff(DI)`, and committed manifest are three independent gates — never infer PIT from file existence or filenames.
-- **Column dictionary** — Preserve `alpha_dictionary.json` beside both ledgers. Declare output names or structured columns. Keep tags from `configs/taxonomy/tags.yaml` out of immutable contracts. Project only declared parent fields and their marks after checking the full footer.
 - **Data access**: Every alpha reads through the Data Family registry and `ctx.read` / `ctx.read_multi` / `ctx.align` / `ctx.emit`. No manual path joining, no ad-hoc joins, no silent zero-fill.
 - **DAG & fallback**: L2 consumes same `use_day` L1; L3 consumes L2 (no second `alpha_offset`). Missing/uncommitted/late required partition triggers whole-group fallback to previous legal trading day preserving provenance (`requested_di`, `resolved_di`, depth, reason, `model_ref`). Sparse scheduled-no-update sources carry in normally. Training fallback days are `EXCLUDED`. Numerical failure quarantines; compute-side `±inf` sanitizes to `NaN` with receipt diagnostics (`inf_sanitized`).
 - **Fallback observability (`quant_engine/utils/fallback_logging.py`)**: each newly committed alpha `FALLBACK` emits one isolated Loguru `WARNING` on stderr and appends one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`). Replay emits one `FALLBACK reuse count=N` summary on stderr and appends nothing. Diagnose requested-day `trigger` vs carried output (`resolved_di`, `source_file_days`, `model_ref`), joining to `receipts.jsonl` via `commit_seq`. `receipts.jsonl` remains authoritative (crashes/audit write errors leave gaps; replay never reconstructs them); see `quant_engine/README.md` for `jq` recipes.

@@ -11,7 +11,7 @@ from typing import Literal
 import mpmath
 import numpy as np
 
-from ...records import DECOMP_MODES, Reason, Refusal
+from ...records import Reason, Refusal
 
 EPS = np.finfo(np.float64).eps
 RCOND = 1e-12
@@ -40,7 +40,7 @@ class Policy:
     collinear_tol: float = 1e-12
 
     def __post_init__(self) -> None:
-        if self.decomp_mode not in DECOMP_MODES:
+        if self.decomp_mode not in ("finite", "nonzero", "padding"):
             raise ValueError("decomp_mode must be finite, nonzero or padding")
         if self.bundle_mask not in ("per_column", "common_intersection"):
             raise ValueError("bundle_mask must be per_column or common_intersection")

@@ -2,14 +2,7 @@
   "name": "example_multi_output",
   "version": "1",
   "level": "L1",
-  "tags": {"horizon": "daily"},
-  "outputs": [
-    {"name": "sum_raw", "dtype": "float64", "semantic": "sum", "nullable": true,
-     "description": "Sum of the two aligned inputs"},
-    {"name": "sum_dm", "semantic": "demeaned_sum", "tags": {"signal_style": "cross_sectional"}},
-    {"name": "sum_z", "semantic": "z_score", "unit": "standard deviations",
-     "tags": {"signal_style": "cross_sectional"}}
-  ],
+  "outputs": ["sum_raw", "sum_dm", "sum_z"],
   "reads": [
     {"family": "example/a", "fields": ["value"], "lookback": 1},
     {"family": "example/b", "fields": ["value"], "lookback": 1}

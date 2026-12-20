@@ -1,8 +1,0 @@
-# Two history sessions precede the five decision days.
-case: mock_dataset
-region: JP
-work_dir: data/mock/dataset_tiny
-start: "2023-02-09"
-days: 5
-tickers: 96
-seed: 261217

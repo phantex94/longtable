@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Any, Callable, Literal
-from urllib.parse import quote
 
 import numpy as np
 
@@ -53,7 +52,6 @@ SPARSE_EVENT = "sparse_event"
 TRAINING_ONLY = "sample_day_training_only"
 MULTI_VALUE = "multi_value"   # 0..N records per (day, instrument); planned like a daily window (LTQE-5)
 RESERVED_OUTPUT_COLUMNS = frozenset({"use_day", "instrument_id", "segment_pos"})
-DECOMP_MODES = ("finite", "nonzero", "padding")
 
 
 @dataclass(frozen=True)
@@ -109,26 +107,6 @@ class Operator:
     context: Any = None  # AlphaMeta: fn takes an access ctx instead of an AlignedBlock (LT-003)
 
 
-def semantic_version(operator_version: str) -> str:
-    """Read historical certified Barra routes as the same semantic operator."""
-    if operator_version.startswith("barra_residual@") and operator_version.endswith(("-B2", "-B3")):
-        return operator_version[:-3]
-    return operator_version
-
-
-def alpha_identity(region: str, group: str, operator_version: str, mode: str | None) -> str:
-    operator = semantic_version(operator_version)
-    version = operator.removeprefix(f"{group}@") if operator.startswith(f"{group}@") else operator.split("@", 1)[-1]
-    identity = f"{region}/{quote(group)}@{quote(version)}"
-    return f"{identity}:{mode}" if mode else identity
-
-
-def receipt_key(kind: str, group: str, use_day: str, snapshot: str, mode: str | None = None) -> str:
-    """Store-local address. Untagged groups retain their original keys."""
-    prefix = f"{kind}/{mode}" if mode else kind
-    return f"{prefix}:{group}:{use_day}:{snapshot}"
-
-
 @dataclass(frozen=True)
 class AlphaSpec:
     """One output group: all outputs decide, fall back and commit together."""
@@ -143,15 +121,6 @@ class AlphaSpec:
     anchor: str | tuple[str, ...] | None = None  # dataset(s) whose ids (union) form the axis
     region: str = "DEFAULT"
     barra: BarraRegionSpec | None = None
-    decomp_mode: Literal["finite", "nonzero", "padding"] | None = None
-
-    @property
-    def operator_version(self) -> str:
-        return f"{self.operator.name}@{self.operator.version}"
-
-    @property
-    def alpha_id(self) -> str:
-        return alpha_identity(self.region, self.name, self.operator_version, self.decomp_mode)
 
 
 @dataclass(frozen=True)
@@ -249,16 +218,10 @@ class Receipt:
     region: str = "DEFAULT"
     model_id: str | None = None
     factor_count: int | None = None
-    decomp_mode: str | None = None
-    spec_ref: str | None = None
-
-    @property
-    def alpha_id(self) -> str:
-        return alpha_identity(self.region, self.output_group, self.operator_version, self.decomp_mode)
 
     @property
     def key(self) -> str:
-        return receipt_key(self.kind, self.output_group, self.use_day, self.snapshot, self.decomp_mode)
+        return f"{self.kind}:{self.output_group}:{self.use_day}:{self.snapshot}"
 
 
 @dataclass(frozen=True)

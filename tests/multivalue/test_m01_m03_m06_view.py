@@ -1,17 +1,14 @@
 """TC04 M-01 no information loss, M-03 revisions / staleness, M-06 aggregators chosen downstream."""
 from __future__ import annotations
 
-import json
 import math
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from quant_engine.operators.multivalue.alphas import load_multivalue_alpha, trimmed_mean
-from quant_engine.operators.multivalue.case import case_engine
-from quant_engine.utils.execution import release_engine
+from dataclasses import replace
 
 from . import oracle
 from .helpers import frame_of, okw, records, run_all, strip, universe
@@ -20,25 +17,6 @@ from .helpers import frame_of, okw, records, run_all, strip, universe
 @pytest.fixture(scope="module")
 def base_run(tc04_root, tmp_path_factory, P):
     return run_all(tc04_root, tmp_path_factory.mktemp("m01") / "store", P)
-
-
-def test_projected_segmented_parent_keeps_record_columns_and_source_type(tc04_root, tmp_path, P):
-    params = replace(P, aggregates={k: P.aggregates[k] for k in ("mean", "median")})
-    engine = case_engine(tc04_root, tmp_path / "store", params)
-    try:
-        day = engine.calendar.sessions[P.lookback + 2]
-        parent = engine.run("mv_active", day)
-        frame = engine.store.read(parent, ["eps"])
-        assert "price_target" not in frame.columns
-        assert {"segment_pos", "key.analyst_id", "key.fiscal_period", "known_at", "revision", "eps"} <= set(frame.columns)
-        agg = engine.run("mv_agg", day)
-        direct = engine.run("mv_direct", day)
-        assert engine.store.read(agg).equals(engine.store.read(direct))
-        data = json.loads((engine.store.root / "alpha_dictionary.json").read_text())
-        assert data["groups"][agg.alpha_id]["inherited_tags"] == {"data_source_type": ["analyst_estimate"]}
-        assert data["fields"][agg.alpha_id + ".mean"]["parents"] == [parent.alpha_id + ".eps"]
-    finally:
-        release_engine(engine)
 
 
 @pytest.mark.acceptance("M-01")

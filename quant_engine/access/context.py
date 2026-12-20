@@ -18,7 +18,6 @@ import polars as pl
 from ..records import FULL_SNAPSHOT, MULTI_VALUE, SPARSE_EVENT, DayPlan, PartitionRef, Reason, Refusal, RegionSpec, SourceNeed
 from ..segmented import SEGMENT_POS, is_segmented
 from ..temporal import known_ns as _known_ns, to_ns
-from ..utils.columns import ABSENT_SUFFIX, FILLED_SUFFIX
 from ..utils.validation import check_finite
 from .family import DataFamily, FamilyRegistry
 from .panel import RollingDailyPanel
@@ -638,8 +637,13 @@ class DataAccess:
         self._check_manifest()
         t0 = time.perf_counter()
         meta = meta if meta is not None else (alpha.operator.context if alpha is not None else None)
+        declared: dict[str, list[str]] = {}
+        for r in getattr(meta, "reads", ()):
+            if r.kind == "alpha":
+                declared.setdefault(r.source, []).extend(r.fields)
         frames = [FrameInput(p, f, f"alpha:{p}:{plan.requested_di.isoformat()}:{plan.snapshot}",
-                             meta.parent_fields(p) if meta is not None else None)
+                             tuple(declared[p]) if meta is not None and p in declared else
+                             (() if meta is not None else None))
                   for p, f in (parents or {}).items()]
         ctx = AlphaContext(self, self.inputs_of(plan, purposes), frames, plan.cutoff, plan.data_day, meta,
                            shared_axis=self._day_axis.get(plan.requested_di), plan=plan)
@@ -903,7 +907,7 @@ class AlphaContext:
             mat = np.column_stack([inp.frame[f].to_numpy() for f in fields]) if inp.frame.height else \
                 np.zeros((0, len(fields)))
         else:
-            mat = inp.frame.select(pl.selectors.by_name(fields).cast(pl.Float64)).to_numpy()
+            mat = inp.frame.select([pl.col(f).cast(pl.Float64) for f in fields]).to_numpy()
         check_finite(mat, inp.name, fields)
         src_ids = self._frame_ids[inp.name]
         key = ("frame", self.axis.label, inp.lineage)
@@ -1078,6 +1082,10 @@ class AlphaContext:
 
 
 # ---------------------------------------------------------------------- pure helpers
+FILLED_SUFFIX = "__filled"   # committed next to an emitted output: True where the value came from a fill
+ABSENT_SUFFIX = "__absent"   # ... and True where no source key existed (structural absence) at that cell
+
+
 def anchor_ids(access: DataAccess, meta, data_day: date | None, rows: int) -> list[np.ndarray]:
     """Declared anchor ids over every decision row of the window (instruments that left keep their rows)."""
     anchor = getattr(meta, "anchor", None) or {}

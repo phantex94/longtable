@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
-from ..records import DECOMP_MODES, BarraRegionSpec, RegionSpec
+from ..records import BarraRegionSpec, RegionSpec
 
 ROOT = Path(__file__).resolve().parents[2]
 READ_MODES = ("shared_day", "shared_rings", "independent")
@@ -135,7 +135,7 @@ def _validate_region(spec: RegionSpec, src: str) -> RegionSpec:
         raise ConfigError(f"{src}: barra.factors must contain exactly barra.factor_count={count} names")
     if any(not isinstance(f, str) or not f or f.strip() != f for f in factors) or len(set(factors)) != count:
         raise ConfigError(f"{src}: barra.factors must be unique, nonempty column names")
-    typed(b.decomp_mode, str, "barra.decomp_mode", src, choices=DECOMP_MODES)
+    typed(b.decomp_mode, str, "barra.decomp_mode", src, choices=("finite", "nonzero", "padding"))
     typed(b.bundle_mask, str, "barra.bundle_mask", src, choices=("per_column", "common_intersection"))
     return spec
 

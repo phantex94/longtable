@@ -10,8 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..records import FULL_SNAPSHOT, MULTI_VALUE, SPARSE_EVENT, TRAINING_ONLY, Reason, Refusal, SourceSpec
-from ..utils.config import ConfigError, region_name
-from ..utils.taxonomy import normalize_tags
+from ..utils.config import region_name
 
 GRAINS = (FULL_SNAPSHOT, SPARSE_EVENT, TRAINING_ONLY, MULTI_VALUE)
 MAPPINGS = ("symbol_master", "identity")
@@ -22,7 +21,7 @@ DEFAULTS = {
     "version_policy": "latest_visible_revision", "instrument_mapping": "symbol_master", "unknown_instrument": "refuse",
     "tie_breaker": None, "key": None, "asof_tolerance_sessions": None, "fields": None, "availability": None,
     "description": None, "record_key": None, "revision": None, "event_time": None, "sequence": None,
-    "region": "DEFAULT", "data_source_type": None,
+    "region": "DEFAULT",
 }
 MULTI_MEMBERS = ("record_key", "revision", "event_time", "sequence")
 
@@ -57,18 +56,9 @@ class DataFamily:
     sequence: str | None = None            # multi_value: publication order column
     source: str = field(default="", compare=False)
     region: str = "DEFAULT"
-    data_source_type: str | None = None
-    path_template: str | None = None
 
     def __post_init__(self):
-        source = self.source or self.name
-        region_name(self.region, source)
-        if self.data_source_type is not None:
-            _check(isinstance(self.data_source_type, str), source, "data_source_type", "must be a single tag")
-            try:
-                normalize_tags({"data_source_type": self.data_source_type}, source)
-            except ConfigError as exc:
-                raise FamilyError(str(exc)) from exc
+        region_name(self.region, self.source or self.name)
 
     @property
     def is_sparse(self) -> bool:
@@ -136,8 +126,7 @@ def parse_family(name: str, raw: dict, src: str = "<memory>") -> DataFamily:
                       tie_breaker=tie, key=key, asof_tolerance_sessions=tol, fields=fields,
                       availability=vals["availability"], description=vals["description"],
                       record_key=tuple(vals["record_key"] or ()), revision=vals["revision"],
-                      event_time=vals["event_time"], sequence=vals["sequence"], source=src, region=vals["region"],
-                      data_source_type=vals["data_source_type"])
+                      event_time=vals["event_time"], sequence=vals["sequence"], source=src, region=vals["region"])
 
 
 class FamilyRegistry:
@@ -180,10 +169,6 @@ class FamilyRegistry:
              shift_override: int | None = None) -> SourceSpec:
         """Core SourceSpec of one family read (drop-in for DatasetRegistry.spec)."""
         fam = self[dataset]
-        if fam.path_template and fam.fields is not None:
-            unknown = [c for c in columns if c not in fam.fields]
-            if unknown:
-                raise Refusal(Reason.INVALID_INPUT, {"family": dataset, "undeclared_fields": unknown})
         shift = fam.di_shift_back_days if shift_override is None else shift_override
         if not isinstance(shift, int) or shift < 0:
             raise Refusal(Reason.INVALID_INPUT, {"dataset": dataset, "di_shift_back_days": shift})
