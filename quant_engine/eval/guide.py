@@ -4,9 +4,12 @@ from __future__ import annotations
 import argparse
 import math
 import os
+from pathlib import Path
 
+from ..records import Refusal
 from ..utils.config import READ_MODES, ROOT, ConfigError, load_regions, read_yaml
 from ..utils.environment import blas_env
+from ..utils.specs import SpecLedger
 
 CONFIGS_DIR = ROOT / "configs"
 COMMAND_OF_CASE = {
@@ -307,6 +310,27 @@ def add_sizing_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cores", type=int, default=None, help="override physical CPU core count")
 
 
+def specs_guide(store: Path | None) -> dict:
+    """Read only the small spec ledger, without creating directories, locks or run records."""
+    result = {
+        "ok": True, "topic": "specs",
+        "alpha_id": "region/output_group@version[:decomp_mode]",
+        "specs.jsonl": "One contract per spec_ref. Dependencies point to earlier specs.",
+        "receipts.jsonl": "Visibility by commit_seq. Join spec_ref within this store or read a legacy inline binding.",
+        "parent_refs": "Follow commit_seq to the origin. A null sequence indicates an uncommitted parent.",
+        "inspect": "Pass --store with the directory containing receipts.jsonl.",
+    }
+    if store is None:
+        return result
+    if not (store / "receipts.jsonl").is_file():
+        raise ConfigError(f"{store}: missing receipts.jsonl")
+    try:
+        specs = SpecLedger(store).records()
+    except (OSError, Refusal) as exc:
+        raise ConfigError(f"{store}: {exc}") from exc
+    return {**result, "store": str(store), "count": len(specs), "specs": specs}
+
+
 def run_guide(args, registry: dict) -> dict:
     """Dispatch a read-only guide topic."""
     topic = args.action or "commands"
@@ -316,6 +340,8 @@ def run_guide(args, registry: dict) -> dict:
         return configs_guide()
     if topic == "regions":
         return regions_guide()
+    if topic == "specs":
+        return specs_guide(args.store)
     if topic == "layers":
         return layers_guide()
     return sizing_guide(

@@ -21,8 +21,8 @@ from ...api import Calendar, Catalog, Dag, Engine, OutputStore, Reason, Refusal,
 from ...operators.barra.basis import LegacyPolicy, Policy
 from ...operators.barra.config import BarraConfig, Variant
 from ...operators.barra.kernel import ROUTES, FactorCache
-from ...operators.barra.operator import (ALPHA, EXPOSURE, OPERATOR_NAME, OPERATOR_VERSION, WEIGHT,
-                                         BarraRunner, barra_spec)
+from ...operators.barra.operator import (ACCELERATED_PATHS, ALPHA, EXPOSURE, OPERATOR_NAME, OPERATOR_VERSION,
+                                         WEIGHT, BarraRunner, barra_spec)
 from ...owned import mark
 from ...runtime import partition_blocks
 from ...utils.comparison import compare_stores
@@ -541,7 +541,8 @@ def run_barra(config: BarraConfig) -> dict:
     return summary
 
 
-def _operator_version(path: str) -> str:
+def _route_label(path: str) -> str:
+    """Keep the historical path-specific label in run summaries and Parquet exports."""
     return f"{OPERATOR_NAME}@{OPERATOR_VERSION}-{path}"
 
 
@@ -557,10 +558,30 @@ def residualize(config: BarraConfig) -> dict:
     for rec in res.receipts.values():
         counts[rec.status.value] = counts.get(rec.status.value, 0) + 1
     return {"command": "barra residualize", "variant": variant.name, "path": config.run.path,
-            "output_group": GROUP, "snapshot": fx.name, "operator_version": _operator_version(config.run.path),
+            "output_group": GROUP, "snapshot": fx.name, "operator_version": _route_label(config.run.path),
             "store": str(config.run.store), "use_days": len(res.receipts), "status_counts": counts,
             "elapsed_ms": round(res.elapsed_ms, 3), "stage_ms": {k: round(v, 3) for k, v in res.stage_ms.items()},
             "partition_reads": res.reads, "basis_builds": res.basis_builds}
+
+
+def _dump_receipts(store: OutputStore, snapshot: str, path: str) -> list:
+    """Select the actual execution route, following a carry to its computed day."""
+    routes = {r.use_day: r.diagnostics.get("path") for r in store.receipts(ROUTE_ARTIFACT)
+              if r.output_group == GROUP and r.snapshot == snapshot}
+    has_route = path in routes.values()
+    receipts = []
+    for rec in store.receipts("alpha"):
+        if rec.output_group != GROUP or rec.snapshot != snapshot or rec.decomp_mode is not None:
+            continue
+        if rec.operator_version == _route_label(path):
+            receipts.append(rec)
+        elif path in ACCELERATED_PATHS and rec.operator_version == f"{OPERATOR_NAME}@{OPERATOR_VERSION}":
+            route = routes.get(rec.resolved_di or rec.use_day)
+            if route is None and rec.path:
+                raise Refusal(Reason.CONTENT_CONFLICT, {"barra_dump": "missing_route", "receipt": rec.key})
+            if route == path or (route is None and has_route):
+                receipts.append(rec)
+    return sorted(receipts, key=lambda r: r.use_day)
 
 
 def dump(config: BarraConfig) -> dict:
@@ -571,13 +592,9 @@ def dump(config: BarraConfig) -> dict:
     variant = next(v for v in config.variants if v.name == config.run.variant)
     fx, _ = _snapshot(config, variant, expected_fixture_spec(config, variant), lookup_only=True)
     snapshot = fx.name
-    version = _operator_version(config.run.path)
+    version = _route_label(config.run.path)
     store = OutputStore(config.run.store)
-    receipts = sorted(
-        (r for r in store.receipts("alpha")
-         if r.output_group == GROUP and r.snapshot == snapshot and r.operator_version == version),
-        key=lambda r: r.use_day,
-    )
+    receipts = _dump_receipts(store, snapshot, config.run.path)
     if not receipts:
         raise ValueError(f"{config.run.store}: no committed receipts for output_group={GROUP!r}, "
                          f"snapshot={snapshot!r}, operator_version={version!r}; run `barra residualize` first")
@@ -591,7 +608,7 @@ def dump(config: BarraConfig) -> dict:
             raise Refusal(Reason.CONTENT_CONFLICT, {"barra_dump": "policy_mismatch", "receipt": receipt.key})
     frames = [store.read(r).with_columns(pl.lit(r.output_group).alias("output_group"),
                                          pl.lit(r.snapshot).alias("snapshot"),
-                                         pl.lit(r.operator_version).alias("operator_version"),
+                                         pl.lit(version).alias("operator_version"),
                                          pl.lit(r.status.value).alias("status"),
                                          pl.lit(r.resolved_di).alias("resolved_di"),
                                          pl.lit(r.fallback_depth).alias("fallback_depth"))
@@ -606,7 +623,7 @@ def dump(config: BarraConfig) -> dict:
     config.run.dump.parent.mkdir(parents=True, exist_ok=True)
     values.write_parquet(config.run.dump)
     table = pl.DataFrame([{"output_group": r.output_group, "snapshot": r.snapshot,
-                           "operator_version": r.operator_version, "use_day": r.use_day, "status": r.status.value,
+                           "operator_version": version, "use_day": r.use_day, "status": r.status.value,
                            "resolved_di": r.resolved_di, "fallback_depth": r.fallback_depth,
                            "fallback_reason": r.fallback_reason, "rows": r.row_count,
                            "source_snapshots": ";".join(r.source_snapshots)} for r in receipts])

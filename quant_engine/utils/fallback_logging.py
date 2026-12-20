@@ -98,7 +98,8 @@ def trigger(plan: DayPlan) -> dict:
 
 def _warning(event: dict) -> str:
     fields = ("output_group", "requested_di", "resolved_di", "fallback_depth", "fallback_reason",
-              "snapshot", "commit_seq", "model_ref", "origin_data_day", "region", "model_id", "factor_count")
+              "snapshot", "commit_seq", "model_ref", "origin_data_day", "region", "model_id", "factor_count",
+              "alpha_id", "decomp_mode")
     message = " ".join(f"{key}={event[key]}" for key in fields if event[key] is not None)
     cause = event["trigger"]
     if cause is None:
@@ -119,6 +120,7 @@ def published(root: Path, receipt: Receipt, trigger: dict | None) -> None:
     if counts is not None:
         counts.new.add((root.resolve(), receipt.key))
     event = {
+        "alpha_id": receipt.alpha_id, "decomp_mode": receipt.decomp_mode, "spec_ref": receipt.spec_ref,
         "region": receipt.region, "model_id": receipt.model_id, "factor_count": receipt.factor_count,
         "output_group": receipt.output_group, "requested_di": receipt.requested_di,
         "resolved_di": receipt.resolved_di, "fallback_depth": receipt.fallback_depth,

@@ -125,7 +125,7 @@ python mock/generate.py --case barra --profile tiny --scenario invalid --out dat
 
 | 命令 | 示例 | 作用 |
 |---|---|---|
-| `guide` | `python -m quant_engine guide commands` | 只读 JSON 索引（`commands` / `configs` / `regions` / `layers` / `sizing`） |
+| `guide` | `python -m quant_engine guide commands` | 只读 JSON 索引（`commands` / `configs` / `regions` / `specs` / `layers` / `sizing`） |
 | `alpha` | `python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml` | 检查 Alpha 的 PIT、多模式等价性、字段诊断与缓存预算 |
 | `mock` | `python -m quant_engine mock -c configs/mock/tiny.yaml` | 批量生成配置列出的 `mock/generate.py` 合成夹具 |
 | `barra` | `python -m quant_engine barra residualize -c configs/barra/tiny.yaml` | Barra 残差化；同配置也支持 `barra dump` 与 `barra evaluate`（写 `out_dir`） |
@@ -166,6 +166,7 @@ python -m quant_engine multivalue latency -c configs/multivalue/tiny.yaml
 
 `FALLBACK` 实时告警与审计日志行为：
 
+- 运行 `python -m quant_engine guide specs --store data/pipeline/tiny/store/alpha` 可只读查看静态合约。备份时将 `specs.jsonl`、`receipts.jsonl` 与对应的 Parquet 文件一起保留。通过 `OutputStore` 读取时会自动还原窗口、父级来源和旧版内嵌合约。不同的 Barra L2 分解模式可共存，读取时用 `decomp_mode` 指定模式。
 - 每次**新提交**的整组 `FALLBACK` 会在提交进程 `stderr` 通过 Loguru 输出一条 `WARNING`，并在对应输出存储的 `receipts.jsonl` 同级追加一条 UTF-8 记录到 `fallback.jsonl`（包含 `output_group`、`requested_di`、`snapshot`、`commit_seq`、`trigger`、`resolved_di`、`origin_data_day`、`source_file_days`、`model_ref` 等字段）。
 - 重跑复用已提交的 `FALLBACK` 输出时，只汇总输出一次 `FALLBACK reuse count=N`，**不重复追加** `fallback.jsonl`。
 - 规划阶段与普通 `sparse_event` 稀疏结转保持静默；CLI `stdout` 仍保持纯净 JSON。

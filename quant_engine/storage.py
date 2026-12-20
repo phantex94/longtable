@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Sequence
+from typing import NamedTuple, Sequence
 
 import numpy as np
 import polars as pl
@@ -23,10 +23,13 @@ import pyarrow.parquet as pq
 from .catalog import Catalog
 from .owned import ensure_target, owned
 from .profiling import Stopwatch
-from .records import PartitionRef, Reason, Receipt, Refusal, Status
+from .records import (DECOMP_MODES, DayPlan, PartitionRef, Reason, Receipt, Refusal, Status,
+                      receipt_key, semantic_version)
 from .temporal import known_ns, to_ns
 from .utils import fallback_logging
 from .utils.config import REGION_CODE, ROOT, region_name
+from .utils.receipts import decode_receipt, encode_receipt
+from .utils.specs import SpecLedger, spec_ref
 
 _STAGE_SEQUENCE = itertools.count()
 _TAIL_CHUNK = 4096
@@ -108,11 +111,12 @@ class StagedOutput:
     frame: pl.DataFrame | None
     staging_path: Path | None
     fallback_trigger: dict | None = None
+    origin: DayPlan | None = None
 
 
 PROVENANCE_FIELDS = ("status", "requested_di", "resolved_di", "origin_data_day", "fallback_depth",
                      "fallback_reason", "source_file_days", "source_snapshots", "parents",
-                     "operator_version", "model_ref", "row_count", "region", "model_id", "factor_count")
+                     "decomp_mode", "model_ref", "row_count", "region", "model_id", "factor_count")
 
 
 def region_store_root(store: Path | str, region: str = "DEFAULT") -> Path:
@@ -131,17 +135,6 @@ def _store_region(root: Path) -> str:
     return "DEFAULT"
 
 
-def _receipt_from_json(raw: dict) -> Receipt:
-    return Receipt(**{**raw, "status": Status(raw["status"])})
-
-
-def _receipt_to_dict(rec: Receipt) -> dict:
-    """Shallow dict for JSON serialization without recursive dataclasses.asdict deep-copy."""
-    d = dict(rec.__dict__)
-    d["status"] = rec.status.value
-    return d
-
-
 def _extract_str(line: bytes, marker: bytes, start: int, end: int) -> tuple[str, int] | None:
     i = line.find(marker, start, end)
     if i < 0:
@@ -156,9 +149,20 @@ def _extract_str(line: bytes, marker: bytes, start: int, end: int) -> tuple[str,
     return raw.decode("utf8"), vend + 1
 
 
-def _extract_key_kind(line: bytes) -> tuple[str, str]:
-    """Fast (kind, key) extraction from a receipts.jsonl line; falls back to json.loads on any non-standard layout."""
-    if line.startswith(b'{"output_group": "'):
+class _Entry(NamedTuple):
+    offset: int
+    length: int
+    kind: str
+    key: str
+    spec_ref: str = ""
+
+    def line(self) -> str:
+        return "\t".join(map(str, self)) + "\n"
+
+
+def _index_entry(offset: int, line: bytes) -> _Entry:
+    """Skip the large inline bindings of historical receipts when rebuilding the index."""
+    if line.startswith(b'{"output_group": "') and b'"spec_ref":' not in line and b'"decomp_mode":' not in line:
         diag_pos = line.find(b', "diagnostics":')
         if diag_pos > 0:
             og = _extract_str(line, b'"output_group": "', 0, diag_pos)
@@ -171,10 +175,11 @@ def _extract_key_kind(line: bytes) -> tuple[str, str]:
                         if sn is not None:
                             kd = _extract_str(line, b', "kind": "', sn[1], diag_pos)
                             if kd is not None:
-                                return kd[0], f"{kd[0]}:{og[0]}:{ud[0]}:{sn[0]}"
+                                return _Entry(offset, len(line), kd[0], f"{kd[0]}:{og[0]}:{ud[0]}:{sn[0]}")
     raw = json.loads(line)
     kind = raw.get("kind", "alpha")
-    return kind, f"{kind}:{raw['output_group']}:{raw['use_day']}:{raw['snapshot']}"
+    key = receipt_key(kind, raw["output_group"], raw["use_day"], raw["snapshot"], raw.get("decomp_mode"))
+    return _Entry(offset, len(line), kind, key, raw.get("spec_ref") or "")
 
 
 def _check_unique_keys(draft: Receipt, frame: pl.DataFrame) -> None:
@@ -190,6 +195,8 @@ def _check_unique_keys(draft: Receipt, frame: pl.DataFrame) -> None:
 
 
 def _same_receipt(a: Receipt, b: Receipt) -> bool:
+    if semantic_version(a.operator_version) != semantic_version(b.operator_version):
+        return False
     if not all(getattr(a, f) == getattr(b, f) for f in PROVENANCE_FIELDS):
         return False
     if a.diagnostics == b.diagnostics:
@@ -212,10 +219,14 @@ class OutputStore:
             ensure_target(self.root)
         (self.root / "_staging").mkdir(exist_ok=True)
         self.log = self.root / "receipts.jsonl"
-        self.log.touch()
+        if not self.log.exists():
+            self.log.touch()
+        self.specs = SpecLedger(self.root)
         self._idx_path = self.root / ".receipts.idx"
-        self.crash_at = crash_at  # None | "after_stage" | "after_publish"
-        self._entries: list[tuple[int, int, str, str]] = []   # (offset, length, kind, key)
+        self.crash_at = crash_at
+        self._entries: list[_Entry] = []
+        self._inline: list[int] = []
+        self._verified = 0
         self._latest_idx: dict[str, int] = {}
         self._parsed: dict[int, Receipt] = {}
         self._parsed_bytes = 0
@@ -242,6 +253,8 @@ class OutputStore:
 
     def _reset_index(self) -> None:
         self._entries.clear()
+        self._inline.clear()
+        self._verified = 0
         self._latest_idx.clear()
         self._parsed.clear()
         self._latest.clear()
@@ -259,62 +272,81 @@ class OutputStore:
         cut = raw.rfind(b"\n")
         if cut < 0:
             return False
-        entries: list[tuple[int, int, str, str]] = []
+        entries: list[_Entry] = []
         latest: dict[str, int] = {}
+        self.specs.refresh()
         try:
             for line in raw[:cut].decode("utf8").splitlines():
                 if not line:
                     continue
-                off_s, len_s, kind, key = line.split("\t")
+                off_s, len_s, kind, key, *ref = line.split("\t")
+                if len(ref) > 1 or (ref and ref[0] and ref[0] not in self.specs):
+                    return False
                 idx = len(entries)
-                entries.append((int(off_s), int(len_s), kind, key))
+                entries.append(_Entry(int(off_s), int(len_s), kind, key, *ref))
                 latest[key] = idx
         except (ValueError, UnicodeDecodeError):
             return False
         if not entries:
             return False
-        last_off, last_len, _, _ = entries[-1]
-        if last_off + last_len > log_size:
+        end = entries[-1].offset + entries[-1].length
+        if end > log_size:
             return False
         # Verify first and last entry directly against receipts.jsonl (no hashes, pure content check).
-        for off, length, kind, key in (entries[0], entries[-1]):
-            log_handle.seek(off)
-            chunk = log_handle.read(length)
-            if len(chunk) != length or not chunk.endswith(b"\n"):
+        for entry in (entries[0], entries[-1]):
+            log_handle.seek(entry.offset)
+            chunk = log_handle.read(entry.length)
+            if len(chunk) != entry.length or not chunk.endswith(b"\n"):
                 return False
             try:
-                if _extract_key_kind(chunk) != (kind, key):
+                if _index_entry(entry.offset, chunk) != entry:
                     return False
             except (ValueError, KeyError):
                 return False
         self._entries = entries
         self._latest_idx = latest
-        self._parsed_bytes = last_off + last_len
+        self._parsed_bytes = end
         return True
 
-    def _materialize(self, idx: int, handle=None) -> Receipt:
+    def _materialize(self, idx: int, handle=None, *, cache: bool = True) -> Receipt:
         hit = self._parsed.get(idx)
         if hit is not None:
             return hit
-        off, length, _, key = self._entries[idx]
+        entry = self._entries[idx]
         if handle is None:
             with self.log.open("rb") as h:
-                h.seek(off)
-                raw = h.read(length)
-        else:
-            handle.seek(off)
-            raw = handle.read(length)
-        rec = _receipt_from_json(json.loads(raw))
+                return self._materialize(idx, h, cache=cache)
+        handle.seek(entry.offset)
+        raw = handle.read(entry.length)
+
+        def by_seq(seq):
+            if seq > idx:
+                raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": entry.key, "parent_seq": seq})
+            return self._materialize(seq - 1, handle)
+
+        rec = decode_receipt(json.loads(raw), self.specs, by_seq)
         self.require_region(rec.region)
-        self._parsed[idx] = rec
-        if self._latest_idx.get(key) == idx:
-            self._latest[key] = rec
+        if rec.spec_ref and (rec.key != entry.key or rec.commit_seq != idx + 1 or rec.spec_ref != entry.spec_ref):
+            raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": entry.key, "commit_seq": rec.commit_seq})
+        if cache:
+            self._parsed[idx] = rec
+            if self._latest_idx.get(entry.key) == idx:
+                self._latest[entry.key] = rec
         return rec
+
+    def _inline_receipts(self, groups: set[str]):
+        """Stream matching pre-upgrade rows only when first registering a contract."""
+        if self._inline:
+            prefixes = tuple(f"alpha:{group}:" for group in groups)
+            with self.log.open("rb") as handle:
+                for i in self._inline:
+                    if self._entries[i].key.startswith(prefixes):
+                        yield self._materialize(i, handle, cache=False)
 
     def receipts(self, kind: str | None = None) -> list[Receipt]:
         """Committed receipts; a torn last line (writer died mid-append) is invisible."""
         self._refresh()
-        wanted = [i for i, (_, _, k, _) in enumerate(self._entries) if kind is None or k == kind]
+        wanted = [i for i, e in enumerate(self._entries) if kind is None or e.kind == kind]
         if any(i not in self._parsed for i in wanted):
             with self.log.open("rb") as handle:
                 return [self._materialize(i, handle) for i in wanted]
@@ -324,6 +356,15 @@ class OutputStore:
         """Index only the complete lines appended since the last call."""
         with self.watch.section("receipt_index"):
             self._refresh_tail()
+            self.specs.refresh()
+            while self._verified < len(self._entries):
+                entry = self._entries[self._verified]
+                ref = entry.spec_ref
+                if ref and ref not in self.specs:
+                    raise Refusal(Reason.CONTENT_CONFLICT, {"receipt": entry.key, "missing_spec": ref})
+                if entry.kind == "alpha" and not ref:
+                    self._inline.append(self._verified)
+                self._verified += 1
 
     def _refresh_tail(self) -> None:
         st = os.stat(self.log)
@@ -337,20 +378,16 @@ class OutputStore:
                 if self._parsed_bytes == 0 and st.st_size > 0:
                     self._try_load_idx(handle, st.st_size)
                 if st.st_size > self._parsed_bytes:
-                    base = self._parsed_bytes
-                    handle.seek(base)
-                    tail = handle.read()
-                    complete_len = tail.rfind(b"\n") + 1
-                    pos = 0
-                    for line in tail[:complete_len].splitlines(keepends=True):
+                    handle.seek(self._parsed_bytes)
+                    for line in handle:
+                        if not line.endswith(b"\n"):
+                            break
                         if line.strip():
-                            kind, key = _extract_key_kind(line)
-                            idx = len(self._entries)
-                            self._entries.append((base + pos, len(line), kind, key))
-                            self._latest_idx[key] = idx
-                            self._latest.pop(key, None)
-                        pos += len(line)
-                    self._parsed_bytes = base + complete_len
+                            entry = _index_entry(self._parsed_bytes, line)
+                            self._latest_idx[entry.key] = len(self._entries)
+                            self._entries.append(entry)
+                            self._latest.pop(entry.key, None)
+                        self._parsed_bytes += len(line)
         self._stat_sig = sig
 
     def _receipt_loaded(self, key: str) -> Receipt | None:
@@ -366,9 +403,32 @@ class OutputStore:
             for idx in todo:
                 self._materialize(idx, handle)
 
-    def receipt(self, group: str, use_day: str, snapshot: str, kind: str = "alpha") -> Receipt | None:
+    def _alpha_receipt(self, group: str, use_day: str, snapshot: str, mode: str | None) -> Receipt | None:
+        if mode is not None:
+            if mode not in DECOMP_MODES:
+                raise Refusal(Reason.INVALID_INPUT, {"decomp_mode": mode})
+            hit = self._receipt_loaded(receipt_key("alpha", group, use_day, snapshot, mode))
+            if hit is not None:
+                return hit
+        # Historical L2 receipts used the unqualified key for every mode.
+        base = self._receipt_loaded(receipt_key("alpha", group, use_day, snapshot))
+        if mode is not None:
+            return base if base is not None and base.decomp_mode == mode else None
+        found = base
+        for tag in DECOMP_MODES:
+            tagged = self._receipt_loaded(receipt_key("alpha", group, use_day, snapshot, tag))
+            if tagged is not None:
+                if found is not None:
+                    raise Refusal(Reason.CONTENT_CONFLICT, {"group": group, "select": "decomp_mode"})
+                found = tagged
+        return found
+
+    def receipt(self, group: str, use_day: str, snapshot: str, kind: str = "alpha", *,
+                decomp_mode: str | None = None) -> Receipt | None:
         self._refresh()
-        return self._receipt_loaded(f"{kind}:{group}:{use_day}:{snapshot}")
+        if kind == "alpha":
+            return self._alpha_receipt(group, use_day, snapshot, decomp_mode)
+        return self._receipt_loaded(receipt_key(kind, group, use_day, snapshot))
 
     def read(self, receipt: Receipt) -> pl.DataFrame:
         self.require_region(receipt.region)
@@ -379,6 +439,8 @@ class OutputStore:
 
     def _stage(self, draft: Receipt, frame: pl.DataFrame | None, *, verify_full: bool) -> StagedOutput:
         self.require_region(draft.region)
+        if draft.spec_ref and not draft.commit_seq:
+            draft = replace(draft, spec_ref=spec_ref(draft.alpha_id))
         if frame is None:
             return StagedOutput(replace(draft, row_count=0, path=None), None, None)
         _check_unique_keys(draft, frame)
@@ -442,7 +504,8 @@ class OutputStore:
             for i, staged in enumerate(staged_list):
                 draft = staged.receipt
                 self.require_region(draft.region)
-                existing = self._receipt_loaded(draft.key)
+                existing = (self._alpha_receipt(draft.output_group, draft.use_day, draft.snapshot, draft.decomp_mode)
+                            if draft.decomp_mode else self._receipt_loaded(draft.key))
                 if existing is not None:
                     same = _same_receipt(existing, draft)
                     if same and staged.frame is not None:
@@ -477,6 +540,15 @@ class OutputStore:
                 return results  # type: ignore[return-value]
 
             self._drop_torn_tail()
+            try:
+                drafts = (staged_list[i].receipt for i in new_indices)
+                if self.specs.append(drafts, self._inline_receipts):
+                    _fsync_dir(self.root)
+            except Refusal:
+                self._cleanup_staging(staged_list)
+                raise
+            if self.crash_at == "after_specs":
+                raise InjectedCrash("after_specs")
             seq = len(self._entries) + 1
             published: list[tuple[int, Receipt]] = []
             dirs_to_sync: list[Path] = []
@@ -516,10 +588,16 @@ class OutputStore:
             if self.crash_at == "after_publish":
                 raise InjectedCrash("after_publish")
 
-            encoded_lines = [
-                (json.dumps(_receipt_to_dict(rec), ensure_ascii=False, default=str) + "\n").encode("utf8")
-                for _, rec in published
-            ]
+            earlier = {}
+
+            def lookup(name, day, snapshot, mode):
+                key = receipt_key("alpha", name, day, snapshot, mode)
+                return earlier.get(key) or self._alpha_receipt(name, day, snapshot, mode)
+
+            encoded_lines = []
+            for slot, rec in published:
+                encoded_lines.append(encode_receipt(rec, staged_list[slot].origin, lookup))
+                earlier[rec.key] = rec
             payload = b"".join(encoded_lines)
             with self.log.open("ab") as handle:
                 base_off = handle.seek(0, os.SEEK_END)
@@ -537,11 +615,12 @@ class OutputStore:
             for (slot, rec), raw_line in zip(published, encoded_lines):
                 idx = len(self._entries)
                 length = len(raw_line)
-                self._entries.append((pos, length, rec.kind, rec.key))
+                entry = _Entry(pos, length, rec.kind, rec.key, rec.spec_ref or "")
+                self._entries.append(entry)
                 self._latest_idx[rec.key] = idx
                 self._parsed[idx] = rec
                 self._latest[rec.key] = rec
-                idx_chunk.append(f"{pos}\t{length}\t{rec.kind}\t{rec.key}\n")
+                idx_chunk.append(entry.line())
                 results[slot] = rec
                 pos += length
 
@@ -570,7 +649,7 @@ class OutputStore:
             prev = buf.rfind(b"\n", 0, len(buf) - 1)
             last_line = buf[prev + 1:-1] if prev >= 0 else buf[:-1]
             parts = last_line.split(b"\t")
-            return int(parts[0]) + int(parts[1]) if len(parts) == 4 else None
+            return int(parts[0]) + int(parts[1]) if len(parts) in (4, 5) else None
         except (OSError, ValueError):
             return None
 
@@ -584,7 +663,7 @@ class OutputStore:
                     handle.write("".join(new_lines))
             elif len(self._entries) >= 32:
                 tmp = self.root / f".receipts.idx.pid{os.getpid()}"
-                tmp.write_text("".join(f"{o}\t{l}\t{k}\t{key}\n" for o, l, k, key in self._entries), encoding="utf8")
+                tmp.write_text("".join(entry.line() for entry in self._entries), encoding="utf8")
                 os.replace(tmp, self._idx_path)
         except OSError:
             pass

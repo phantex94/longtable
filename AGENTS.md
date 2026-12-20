@@ -18,14 +18,14 @@ Imports point from higher to lower layers. Alpha flow (`L1 -> L2 -> L3`) is inde
 
 Guard: `python -m pytest -q tests/test_architecture_layers.py` (new top-level modules must be assigned a layer; `utils/fallback_logging.py` is Layer 0; `access.bench.__main__` and `access.parity.__main__` are Layer 3 entry points).
 
-## CLI Single Entry Point (13 Live Commands, 25 Call Paths)
+## CLI Single Entry Point (13 Live Commands, 26 Call Paths)
 
 Run `python -m quant_engine <command> [<action>] -c <yaml> [--dry-run]` (exit `0` ok, `1` failed/parity, `2` invalid config/refusal).
 `guide` is read-only and needs no `-c`. `guide configs` lists 25 runnable YAMLs plus 3 region declarations. Other commands validate job YAML strictly, print a JSON summary and write `<work_dir>/runs/*.json` (`data/runs/` for `mock` / `access grid`).
 
 | Command | Actions / Flags | Config / Topic |
 |---|---|---|
-| `guide` | `commands` \| `configs` \| `regions` \| `layers` \| `sizing` | read-only JSON index & SOP sizing (`--ram-gb`, `--days`, `--alphas`, ...) |
+| `guide` | `commands` \| `configs` \| `regions` \| `specs` \| `layers` \| `sizing` | read-only JSON index, alpha specs (`--store`) and sizing |
 | `alpha` | `check` | `configs/alpha/check_tiny.yaml` (region, PIT, parity, active/zero/finite coverage, cache budget) |
 | `mock` | — | `configs/mock/tiny.yaml` |
 | `barra` | `residualize` \| `dump` \| `evaluate` | `configs/barra/*.yaml` |
@@ -42,6 +42,7 @@ Run `python -m quant_engine <command> [<action>] -c <yaml> [--dry-run]` (exit `0
 Quick compression commands:
 - `python -m quant_engine guide commands`
 - `python -m quant_engine guide regions`
+- `python -m quant_engine guide specs --store data/pipeline/tiny/store/alpha`
 - `python -m quant_engine guide layers`
 - `python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32`
 - `python -m quant_engine pipeline -c configs/pipeline/tiny.yaml --dry-run`
@@ -61,6 +62,7 @@ Quick compression commands:
 ## Non-Negotiable Invariants
 
 - **Region binding** — `configs/regions/` pairs JP (63), TW (61) and CN (47) with one Barra model and decision clock each. Bind templates with `region` in `alpha check` or `AlphaMeta.bind_region`. Parents, children, named families, runner and Engine must agree. Check ordered factor columns before projection. Use `region_store_root(store, region)` for `store/<region>/alpha` and join fallback events to receipts within that store. Synthetic `DEFAULT` keeps `store/alpha` and positional factors.
+- **Alpha identity** — `alpha_id` combines region, group, semantic version and the effective Barra L2 mode. Select `decomp_mode` in `OutputStore.receipt` or `project_panel` when modes coexist. B2/B3 and execution settings do not change the contract. Preserve `specs.jsonl` with `receipts.jsonl`. Each `spec_ref` identifies one immutable contract. Use `OutputStore` to expand windows, follow `parent_refs` and read older inline bindings. Missing or changed contracts fail with `CONTENT_CONFLICT`.
 - **PIT triple gate**: Output by `use_day=DI`. `alpha_offset=1`; per raw source `file_day = prev_td(prev_td(DI, 1), di_shift_back_days)`. Calendar, `available_time <= cutoff(DI)`, and committed manifest are three independent gates — never infer PIT from file existence or filenames.
 - **Data access**: Every alpha reads through the Data Family registry and `ctx.read` / `ctx.read_multi` / `ctx.align` / `ctx.emit`. No manual path joining, no ad-hoc joins, no silent zero-fill.
 - **DAG & fallback**: L2 consumes same `use_day` L1; L3 consumes L2 (no second `alpha_offset`). Missing/uncommitted/late required partition triggers whole-group fallback to previous legal trading day preserving provenance (`requested_di`, `resolved_di`, depth, reason, `model_ref`). Sparse scheduled-no-update sources carry in normally. Training fallback days are `EXCLUDED`. Numerical failure quarantines; compute-side `±inf` sanitizes to `NaN` with receipt diagnostics (`inf_sanitized`).
