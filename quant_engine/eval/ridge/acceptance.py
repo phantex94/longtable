@@ -5,10 +5,8 @@ Exit 0 all ridge rows PASS, 1 a row failed or was not run, 2 refused request.
 """
 from __future__ import annotations
 
-import csv
 import json
 import os
-import shutil
 import subprocess
 import time
 import sys
@@ -16,10 +14,11 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import runner
 from ...models.ridge.config import load_config
-from ...owned import clear, ensure_target, fresh, mark
+from ...owned import clear, fresh, mark
 from ...utils.config import ROOT, lab as load_lab
-from ...utils.environment import _environment, _git_revision, blas_env
+from ...utils.environment import _git_revision, blas_env
 from .bench import bench, summary
 
 PROFILES = ("tiny", "dev", "realistic")
@@ -37,10 +36,8 @@ SCOPE_NOTE = ("Ridge rows on mock/generate.py ridge fixtures (base, timing, inva
 
 
 def _rows(outcomes: list[dict], evidence: Path, snapshot: str) -> list[dict]:
-    with (ROOT / "acceptance" / "correctness_template.csv").open() as handle:
-        fields = next(csv.reader(handle))
-    with (ROOT / "acceptance" / "test_matrix.csv").open() as handle:
-        matrix = [r for r in csv.DictReader(handle) if r["case"] == "Ridge"]
+    fields = runner.template_fields()
+    matrix = runner.load_matrix("Ridge")
     wanted = [(m["id"], "core", m["assertion"]) for m in matrix] + [(t, v, "ridge variant") for t, v in RIDGE_VARIANTS]
     ev = {Path(name).stem: json.loads((evidence / name).read_text())
           for name in RIDGE_EVIDENCE_FILES if (evidence / name).is_file()}
@@ -86,14 +83,6 @@ def _rows(outcomes: list[dict], evidence: Path, snapshot: str) -> list[dict]:
             if stem in ev and r["variant"] == "core":
                 r["evidence"] += f" ; {stem}.json"
     return rows
-
-
-def _write_csv(path: Path, rows: list[dict], fields: list[str] | None = None) -> None:
-    fields = fields or list(rows[0])
-    with path.open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows)
 
 
 HEAVY = ("test_r11", "test_r12", "test_r06", "test_t10", "test_r03", "test_r05", "test_r10", "test_r09", "test_r08")
@@ -203,41 +192,29 @@ def main(profile: str, out: Path | None, *, timings: bool = True, config_path: P
               file=sys.stderr)
         return 2
     cfg_text = cfg_path.read_text() if cfg_path.is_file() else ""
-    out = ensure_target((out or ROOT / "results" / "ridge" / profile).resolve())
-    scratch = out / "scratch"
-    scratch.mkdir(parents=True, exist_ok=True)
-    mark(scratch)
-    run_ev = fresh(scratch / "run")
-    outcomes_path = run_ev / "outcomes.json"
-    command = [sys.executable, "-m", "pytest", "tests/ridge", "-v", "-p", "no:cacheprovider"]
-    env = {**os.environ, "QE_RIDGE_PROFILE": profile, "QE_RIDGE_EVIDENCE_DIR": str(run_ev),
-           "QE_RIDGE_CONFIG": str(cfg_path), "QE_ACCEPTANCE_OUT": str(outcomes_path),
-           "QE_RIDGE_SAMPLE": str(cfg.reference_sample)}
+    out, scratch, run_ev, outcomes_path = runner.prepare_run(out or ROOT / "results" / "ridge" / profile, ensure_out=True)
+    command = runner.pytest_cmd("tests/ridge")
+    extra_env = {"QE_RIDGE_PROFILE": profile, "QE_RIDGE_EVIDENCE_DIR": str(run_ev),
+                 "QE_RIDGE_CONFIG": str(cfg_path), "QE_RIDGE_SAMPLE": str(cfg.reference_sample)}
     git_rev = _git_revision()
     started = datetime.now(timezone.utc)
     if cfg.parallel > 1:
-        done, outcomes, stage_s = run_parallel(cfg, profile, env, scratch, git_rev=git_rev, cfg_text=cfg_text)
-        log = done.stdout
+        done, outcomes, stage_s = run_parallel(
+            cfg, profile, {**os.environ, **extra_env, "QE_ACCEPTANCE_OUT": str(outcomes_path)},
+            scratch, git_rev=git_rev, cfg_text=cfg_text,
+        )
+        (out / "test_log.txt").write_text(runner.redact_log(done.stdout))
     else:
         t0 = time.perf_counter()
-        done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
-        log = done.stdout + done.stderr
-        outcomes = json.loads(outcomes_path.read_text()) if outcomes_path.exists() else []
+        done, outcomes = runner.run_pytest("tests/ridge", outcomes_path, extra_env, log_path=out / "test_log.txt")
         stage_s = {"pytest_single_process": round(time.perf_counter() - t0, 1)}
-    (out / "test_log.txt").write_text(log.replace(sys.executable, "<python>").replace(str(ROOT), "<repo>"))
     _merge_r11(run_ev)
-    for name in RIDGE_EVIDENCE_FILES:
-        dst = out / name
-        if (run_ev / name).is_file():
-            shutil.copy2(run_ev / name, dst)
-        elif dst.is_file():
-            dst.unlink()
+    runner.sync_evidence(run_ev, out, RIDGE_EVIDENCE_FILES)
     lab = load_lab()
     snapshot = f"mock/generate.py ridge {profile}, seed {lab['ridge']['seed']}"
     rows = _rows(outcomes, run_ev, snapshot)
-    _write_csv(out / "correctness.csv", rows)
-    all_pass = (bool(rows) and all(r["actual_status"] == "PASS" and r["numeric_pass"] != "false" for r in rows)
-                and done.returncode == 0)
+    runner.write_csv(out / "correctness.csv", rows)
+    all_pass = runner.rows_pass(rows) and done.returncode == 0
     timing_rows, stop_reason = [], None
     if timings and cfg.bench is not None:
         fixture = scratch / f"ridge_{profile}_base"
@@ -248,25 +225,21 @@ def main(profile: str, out: Path | None, *, timings: bool = True, config_path: P
                            capture_output=True)
             mark(fixture)
         timing_rows = bench(replace(cfg, fixture=fixture), fresh(scratch / "bench"))
-        with (ROOT / "acceptance" / "timings_template.csv").open() as handle:
-            fields = next(csv.reader(handle))
+        fields = runner.template_fields("timings_template.csv")
         for r in timing_rows:
             r["snapshot_id"] = snapshot
             r["output_ref"] = "scratch (deleted after the run)"
-        _write_csv(out / "timings.csv", timing_rows, fields)
+        runner.write_csv(out / "timings.csv", timing_rows, fields)
         (out / "timings_summary.json").write_text(json.dumps(summary(timing_rows), indent=2))
     else:
         stop_reason = "timings not requested"
-    manifest = json.loads((ROOT / "acceptance" / "run_manifest_template.json").read_text())
-    r11 = json.loads((run_ev / "r11_parity.json").read_text()) if (run_ev / "r11_parity.json").exists() else {}
+    r11 = runner.read_json(run_ev / "r11_parity.json") or {}
     modes = {k: v for k, v in r11.items() if isinstance(v, dict)}
-    rel = out.relative_to(ROOT) if out.is_relative_to(ROOT) else out
-    cfg_ref = str(cfg_path.relative_to(ROOT)) if cfg_path.is_absolute() and cfg_path.is_relative_to(ROOT) else str(cfg_path)
-    manifest.update(
-        run_id=f"ridge-acceptance-{profile}-{started.strftime('%Y%m%dT%H%M%SZ')}", timestamp=started.isoformat(),
-        git_revision=git_rev,
-        environment=_environment(), seed={"ridge": lab["ridge"]["seed"]}, scenario=["base", "timing", "invalid"],
-        profile=profile, config_ref=[cfg_ref, "configs/datasets.json"], config_text=cfg_text,
+    rel = runner.rel_path(out)
+    runner.write_manifest(
+        out, "ridge", profile, started, git_rev=git_rev,
+        seed={"ridge": lab["ridge"]["seed"]}, scenario=["base", "timing", "invalid"],
+        config_ref=[runner.rel_path(cfg_path), "configs/datasets.json"], config_text=cfg_text,
         input_snapshot_ref=snapshot,
         commands=[f"python -m quant_engine.acceptance --case ridge --profile {profile}", " ".join(command[1:])],
         correctness_csv=f"{rel}/correctness.csv",
@@ -284,8 +257,5 @@ def main(profile: str, out: Path | None, *, timings: bool = True, config_path: P
                           f"(full / incremental / restart / Dask), status and fallback check uses all {cfg.profile.days} days"),
         stop_reason=stop_reason if all_pass else "ridge rows failed or not run; see test_log.txt",
         notes=SCOPE_NOTE + f" pytest exit code {done.returncode}.")
-    (out / "run_manifest.json").write_text(json.dumps(manifest, indent=2, default=str))
-    print(json.dumps({"all_ridge_pass": all_pass, "rows": {f"{r['test_id']}:{r['variant']}": r["actual_status"]
-                                                           for r in rows}, "timed_runs": len(timing_rows)}, indent=2))
-    return 0 if all_pass else 1
+    return runner.emit_summary("all_ridge_pass", all_pass, rows, timed_runs=len(timing_rows))
 

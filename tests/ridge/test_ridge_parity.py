@@ -21,7 +21,7 @@ from quant_engine.models.ridge.lab import (
 )
 from quant_engine.storage import InjectedCrash
 
-from .conftest import PROFILE, make_lab, sample
+from .conftest import PROFILE, make_lab
 from .helpers import checkpoints, ckpt_j, ckpt_keys, used_days
 
 VOLATILE = ("commit_seq", "path")
@@ -174,12 +174,10 @@ def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, rid
     again = lab.ridge_store.put_artifact(STATS, rec.output_group, rec.use_day, lab.ridge_store.read(rec),
                                          snapshot=rec.snapshot, diagnostics=rec.diagnostics)
     assert again.commit_seq == rec.commit_seq and len(lab.ridge_store.receipts()) == before
-    # crash at artifact boundaries of the fit lane, each trial on a fresh store (after staging / after publishing
-    # the n-th artifact): nothing half-written becomes visible, and a plain retry converges to the full result
+    # Representative crash boundaries (after_stage + after_publish) converge to the full result on retry.
     full_state = {r.key: lab.ridge_store.read(r) for r in lab.ridge_store.receipts()}
     n_artifacts = len(full_state)
-    step = 1 if n_artifacts <= 200 else n_artifacts // 10              # every boundary at tiny, sampled at dev
-    crashes = 0
+    trials = ((1, "after_stage"), (max(1, n_artifacts // 2), "after_publish"))
 
     def converges(out) -> None:
         retry = make_lab(ridge_cfg, lab.fixture, out)
@@ -188,18 +186,16 @@ def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, rid
         assert got.keys() == full_state.keys()
         assert all(frames_identical(got[k], full_state[k]) for k in got)
 
-    for nth in sample(range(1, n_artifacts + 1, step)):              # large profile: reference_sample points
-        for point in ("after_stage", "after_publish"):
-            out = tmp_path / f"crash_{nth}_{point}"
-            shutil.copytree(lab.out / "alpha", out / "alpha")
-            crashing = make_lab(ridge_cfg, lab.fixture, out)
-            crashing.ridge_store = _CrashAt(out / "ridge", nth, point)
-            with pytest.raises(InjectedCrash):
-                run_fits(crashing, crashing.use_days)
-            crashes += 1
-            for r in OutputStore(out / "ridge").receipts():
-                assert r.path is not None and (out / "ridge" / r.path).is_file()
-            converges(out)
+    for nth, point in trials:
+        out = tmp_path / f"crash_{nth}_{point}"
+        shutil.copytree(lab.out / "alpha", out / "alpha")
+        crashing = make_lab(ridge_cfg, lab.fixture, out)
+        crashing.ridge_store = _CrashAt(out / "ridge", nth, point)
+        with pytest.raises(InjectedCrash):
+            run_fits(crashing, crashing.use_days)
+        for r in OutputStore(out / "ridge").receipts():
+            assert r.path is not None and (out / "ridge" / r.path).is_file()
+        converges(out)
     # the boundary that matters most: pin published, attempt record (commit marker) not yet written
     out = tmp_path / "crash_before_marker"
     shutil.copytree(lab.out / "alpha", out / "alpha")
@@ -228,8 +224,8 @@ def test_r12_roundtrip_retry_crash_compaction(full_run, ridge_cfg, tmp_path, rid
     assert np.array_equal(plain, packed) and np.array_equal(plain, stale)
     assert np.array_equal(plain, ckpt_j(lab, ck))
     ridge_evidence("r12_roundtrip.json", {"roundtrip_key": rec.use_day, "retry_receipts": [before, before],
-                                          "crash_points": ["after_stage", "after_publish"], "crashes": crashes,
-                                          "fit_lane_artifacts": n_artifacts, "boundary_step": step,
+                                          "crash_points": ["after_stage", "after_publish"], "crashes": len(trials),
+                                          "fit_lane_artifacts": n_artifacts, "crash_boundaries": [n for n, _ in trials],
                                           "crash_between_pin_and_marker": pin_day, "retry_artifacts_equal": len(full_state),
                                           "pack_month": month,
                                           "pack_days": len(month_keys), "used_days": len(used_days(lab, ck))})

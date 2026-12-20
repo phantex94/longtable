@@ -5,15 +5,10 @@ carry tolerance and bitwise separately from their evidence; M-07 requires a fres
 """
 from __future__ import annotations
 
-import csv
-import json
-import os
-import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ...utils.config import ROOT
+from .. import runner
 from ...utils.environment import blas_env
 from ...operators.multivalue.config import load_config
 
@@ -26,25 +21,16 @@ SCOPE_NOTE = ("TC04 on synthetic analyst EPS forecasts (mock/tc04.py, fixed seed
               "records with plain Python. Bitwise equality is diagnostic-only (O2 closed; release remains gated on D1).")
 
 
-def _matrix() -> list[dict]:
-    with (ROOT / "acceptance" / "test_matrix.csv").open() as handle:
-        return [r for r in csv.DictReader(handle) if r["case"] == CASE]
-
-
-def _json(path: Path) -> dict | None:
-    return json.loads(path.read_text()) if path.is_file() else None
-
-
 def judged(out: Path, *, timings: bool = True, latency_error: str | None = None,
            latency_fresh: bool | None = None) -> dict[str, dict]:
     """Numeric / bitwise columns of M-05 and M-06 and the M-07 row, from fresh evidence files."""
     rows = {}
-    par = _json(out / "m05_parity.json")
+    par = runner.read_json(out / "m05_parity.json")
     if par:
         modes = par["modes"].values()
         rows["M-05"] = {"numeric": all(m["mask_exact"] and m["max_abs_diff"] == 0.0 for m in modes),
                         "bitwise": all(m["bitwise_equal"] for m in modes)}
-    agg = _json(out / "m06_aggregators.json")
+    agg = runner.read_json(out / "m06_aggregators.json")
     if agg:
         rows["M-06"] = {"numeric": True, "bitwise": all(agg["bitwise_equal_to_reference"].values()),
                         "err": max(agg["max_abs_err"].values() or [0.0])}
@@ -55,7 +41,7 @@ def judged(out: Path, *, timings: bool = True, latency_error: str | None = None,
     elif latency_fresh is False:
         rows["M-07"] = {"status": "FAIL", "notes": "latency measurement produced no fresh daily_latency_summary.json"}
     else:
-        lat = _json(out / "daily_latency_summary.json")
+        lat = runner.read_json(out / "daily_latency_summary.json")
         if lat is None:
             rows["M-07"] = {"status": "FAIL" if latency_fresh else "NOT_RUN",
                             "notes": "no daily_latency_summary.json"}
@@ -70,11 +56,10 @@ def judged(out: Path, *, timings: bool = True, latency_error: str | None = None,
 
 def correctness_rows(outcomes: list[dict], out: Path, profile: str, *, timings: bool = True,
                      latency_error: str | None = None, latency_fresh: bool | None = None) -> list[dict]:
-    with (ROOT / "acceptance" / "correctness_template.csv").open() as handle:
-        fields = next(csv.reader(handle))
+    fields = runner.template_fields()
     extra = judged(out, timings=timings, latency_error=latency_error, latency_fresh=latency_fresh)
     rows = []
-    for item in _matrix():
+    for item in runner.load_matrix(CASE):
         found = [o for o in outcomes if o["test_id"] == item["id"]]
         if item["id"] == "M-07":
             found = [{"test_id": "M-07", "variant": "daily_latency", "nodeid": "", **extra["M-07"]}]
@@ -108,24 +93,18 @@ def _clear_stale_outputs(out: Path, outcomes_path: Path, *, clear_latency: bool)
 
 def main(config: Path | str, *, timings: bool = True) -> int:
     """Run the case of one multivalue YAML; exit 0 all M rows PASS, 1 otherwise."""
-    from ...utils.environment import _environment, _git_revision
     from .latency import run_latency
     cfg = load_config(config)
-    out = cfg.out_dir.resolve()
-    scratch = out / "scratch"
-    scratch.mkdir(parents=True, exist_ok=True)
-    outcomes_path = scratch / "outcomes.json"
+    out, _, _, outcomes_path = runner.prepare_run(cfg.out_dir)
     _clear_stale_outputs(out, outcomes_path, clear_latency=timings)
-    command = [sys.executable, "-m", "pytest", "tests/multivalue", "-v", "-p", "no:cacheprovider"]
     threads = blas_env(1)
-    env = {**os.environ, **threads, "QE_MULTIVALUE_EVIDENCE_DIR": str(out),
-           "QE_ACCEPTANCE_OUT": str(outcomes_path), "QE_MULTIVALUE_CONFIG": str(Path(config).resolve())}
     started = datetime.now(timezone.utc)
-    done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
-    (out / "test_log.txt").write_text((done.stdout + done.stderr).replace(sys.executable, "<python>")
-                                      .replace(str(ROOT), "<repo>"))
-    latency_error = None
-    latency_fresh = False
+    done, outcomes = runner.run_pytest(
+        "tests/multivalue", outcomes_path,
+        {**threads, "QE_MULTIVALUE_EVIDENCE_DIR": str(out), "QE_MULTIVALUE_CONFIG": str(Path(config).resolve())},
+        log_path=out / "test_log.txt",
+    )
+    latency_error, latency_fresh = None, False
     if timings:
         try:
             run_latency(cfg)
@@ -133,13 +112,9 @@ def main(config: Path | str, *, timings: bool = True) -> int:
         except Exception as exc:  # recorded as a failed M-07, never hidden
             latency_error = f"{type(exc).__name__}: {exc}"[:500]
             latency_fresh = False
-    outcomes = json.loads(outcomes_path.read_text()) if outcomes_path.exists() else []
     rows = correctness_rows(outcomes, out, cfg.profile, timings=timings, latency_error=latency_error,
                             latency_fresh=latency_fresh if timings else None)
-    with (out / "correctness.csv").open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    runner.write_csv(out / "correctness.csv", rows)
     all_pass = all(r["actual_status"] == "PASS" for r in rows) and done.returncode == 0 and latency_error is None
     reasons = []
     if latency_error:
@@ -148,14 +123,12 @@ def main(config: Path | str, *, timings: bool = True) -> int:
         reasons.append("multivalue rows failed; see test_log.txt")
     elif not all_pass and not reasons:
         reasons.append("M-07 latency check failed")
-    manifest = json.loads((ROOT / "acceptance" / "run_manifest_template.json").read_text())
-    rel = Path(config).resolve().relative_to(ROOT) if Path(config).resolve().is_relative_to(ROOT) else Path(config).name
-    manifest.update(
-        run_id=f"multivalue-acceptance-{cfg.profile}-{started.strftime('%Y%m%dT%H%M%SZ')}",
-        timestamp=started.isoformat(), git_revision=_git_revision(),
-        environment={**_environment(), "worker_threads": threads},
+    rel = runner.rel_path(Path(config).resolve())
+    command = runner.pytest_cmd("tests/multivalue")
+    runner.write_manifest(
+        out, "multivalue", cfg.profile, started, worker_threads=threads,
         seed={"tc04": cfg.mock.seed}, scenario=["base", "per-test faults (mock.tc04.apply_fault)"],
-        profile=cfg.profile, config_ref=[str(rel), "configs/families/analyst/eps.json", "alphas/multivalue"],
+        config_ref=[rel, "configs/families/analyst/eps.json", "alphas/multivalue"],
         input_snapshot_ref=f"mock/tc04.py --profile {cfg.mock.profile} --seed {cfg.mock.seed} (generated per run)",
         commands=[f"python -m quant_engine multivalue latency -c {rel}", " ".join(["python", *command[1:]]),
                   f"QE_MULTIVALUE_CONFIG={rel}"],
@@ -167,7 +140,4 @@ def main(config: Path | str, *, timings: bool = True) -> int:
         all_failures_and_quarantines=[r for r in rows if r["actual_status"] != "PASS"],
         stop_reason=None if all_pass else "; ".join(reasons),
         notes=SCOPE_NOTE + f" pytest exit code {done.returncode}.")
-    (out / "run_manifest.json").write_text(json.dumps(manifest, indent=2, default=str))
-    print(json.dumps({"all_multivalue_pass": all_pass, "rows": {f"{r['test_id']}:{r['variant']}": r["actual_status"]
-                                                                for r in rows}}, indent=2))
-    return 0 if all_pass else 1
+    return runner.emit_summary("all_multivalue_pass", all_pass, rows)

@@ -6,7 +6,6 @@ scale grid (configs/access/grid.yaml) writes scale_grid.csv. Exit 0 all rows PAS
 """
 from __future__ import annotations
 
-import csv
 import json
 import os
 import shutil
@@ -17,7 +16,7 @@ from pathlib import Path
 
 import yaml
 
-from ...owned import fresh, mark
+from .. import runner
 from ...utils.config import read_yaml
 from ...utils.environment import blas_env
 
@@ -34,15 +33,6 @@ SCOPE_NOTE = ("TC03 on synthetic mock Data Families (mock/tc03.py, seed 261218) 
               "Grid timings are single-machine measurements, not production guarantees.")
 
 
-def _matrix() -> list[dict]:
-    with (ROOT / "acceptance" / "test_matrix.csv").open() as handle:
-        return [r for r in csv.DictReader(handle) if r["case"] == CASE]
-
-
-def _json(path: Path) -> dict | None:
-    return json.loads(path.read_text()) if path.is_file() else None
-
-
 def _rev_match(actual: str | None, expected: str | None) -> bool:
     if expected is None:
         return True
@@ -56,7 +46,7 @@ def evidence_rows(out: Path, grid_exit: int | None, grid_dir: Path | None = None
                   expected_after_rev: str | None = None) -> list[dict]:
     """Rows judged from evidence files, not from pytest status: A10 modes, A12 before/after, A13 grid."""
     rows = []
-    a10 = _json(out / "a10_run_modes.json")
+    a10 = runner.read_json(out / "a10_run_modes.json")
     if a10 is None:
         rows.append({"test_id": "A10", "variant": "run_mode_parity", "status": "NOT_RUN", "notes": "no a10_run_modes.json"})
     else:
@@ -67,7 +57,7 @@ def evidence_rows(out: Path, grid_exit: int | None, grid_dir: Path | None = None
                      "numeric": num_ok,
                      "bitwise": num_ok and all(m["bitwise_equal"] for m in modes),
                      "notes": f"{len(a10['modes'])} modes vs full_warm"})
-    par = _json(out / "case_parity.json")
+    par = runner.read_json(out / "case_parity.json")
     if par is None:
         status = "FAIL" if parity_exit not in (None, 0) else "NOT_RUN"
         rows.append({"test_id": "A12", "variant": "before_after_parity", "status": status,
@@ -93,7 +83,7 @@ def evidence_rows(out: Path, grid_exit: int | None, grid_dir: Path | None = None
             notes += f"; after_rev mismatch (expected {str(expected_after_rev)[:12]})"
         rows.append({"test_id": "A12", "variant": "before_after_parity", "status": "PASS" if ok else "FAIL",
                      "numeric": numeric, "bitwise": bool(par.get("all_bitwise_equal")) and ok, "notes": notes})
-    grid = _json((grid_dir or out) / "scale_grid_summary.json")     # the grid config's out_dir
+    grid = runner.read_json((grid_dir or out) / "scale_grid_summary.json")     # the grid config's out_dir
     if grid is None:
         status = "FAIL" if grid_exit not in (None, 0) else "NOT_RUN"
         rows.append({"test_id": "A13", "variant": "scale_grid", "status": status,
@@ -112,12 +102,11 @@ def evidence_rows(out: Path, grid_exit: int | None, grid_dir: Path | None = None
 def correctness_rows(outcomes: list[dict], out: Path, grid_exit: int | None = None,
                      grid_dir: Path | None = None, *, parity_exit: int | None = None,
                      expected_base_rev: str | None = None, expected_after_rev: str | None = None) -> list[dict]:
-    with (ROOT / "acceptance" / "correctness_template.csv").open() as handle:
-        fields = next(csv.reader(handle))
+    fields = runner.template_fields()
     judged = evidence_rows(out, grid_exit, grid_dir, parity_exit=parity_exit,
                            expected_base_rev=expected_base_rev, expected_after_rev=expected_after_rev)
     rows = []
-    for item in _matrix():
+    for item in runner.load_matrix(CASE):
         found = [o for o in outcomes if o["test_id"] == item["id"]] + \
             [{**e, "nodeid": ""} for e in judged if e["test_id"] == item["id"]]
         found = found or [{"test_id": item["id"], "variant": "core", "status": "NOT_RUN", "nodeid": "",
@@ -160,36 +149,24 @@ def main(profile: str, out: Path | None = None, *, timings: bool = True, grid: P
         print(json.dumps({"refusal": "profile_not_implemented", "profile": profile, "supported": PROFILES}),
               file=sys.stderr)
         return 2
-    from ...utils.environment import _environment, _git_revision
-    git_rev = _git_revision()
-    out = (out or ROOT / "results" / "access").resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    scratch = out / "scratch"
-    scratch.mkdir(parents=True, exist_ok=True)
-    mark(scratch)
-    run_dir = fresh(scratch / "run")
-    outcomes_path = run_dir / "outcomes.json"
-    command = [sys.executable, "-m", "pytest", "tests/access", "-v", "-p", "no:cacheprovider"]
+    from ...utils import environment as env_mod
+    git_rev = env_mod._git_revision()
+    out, scratch, run_dir, outcomes_path = runner.prepare_run(out or ROOT / "results" / "access")
     threads = blas_env(1)
-    env = {**os.environ, **threads, "QE_ACCESS_EVIDENCE_DIR": str(run_dir), "QE_ACCEPTANCE_OUT": str(outcomes_path)}
+    env = {**os.environ, **threads, "QE_ACCESS_EVIDENCE_DIR": str(run_dir)}
     started = datetime.now(timezone.utc)
-    done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
-    log = (done.stdout + done.stderr).replace(sys.executable, "<python>").replace(str(ROOT), "<repo>")
-    (out / "test_log.txt").write_text(log)
-    for test_id, fname in EVIDENCE.items():
-        if test_id == "A12":
-            continue
-        src, dst = run_dir / fname, out / fname
-        if src.is_file():
-            shutil.copy2(src, dst)
-        elif dst.is_file():
-            dst.unlink()
+    done, outcomes = runner.run_pytest(
+        "tests/access", outcomes_path, {**threads, "QE_ACCESS_EVIDENCE_DIR": str(run_dir)},
+        log_path=out / "test_log.txt",
+    )
+    runner.sync_evidence(run_dir, out, [f for t, f in EVIDENCE.items() if t != "A12"])
     grid_cmd, stop_reason, grid_exit, parity_exit, grid_dir = None, None, None, None, None
     if base_rev:      # before/after parity of Barra + Ridge against the code of base_rev
         parity_tmp = run_dir / "case_parity.json"
         ran_par = subprocess.run([sys.executable, "-m", "quant_engine.eval.access.parity", "--base-rev", base_rev,
                                   "--work", str(run_dir / "parity"), "--out", str(parity_tmp)],
-                                 cwd=ROOT, env=env, capture_output=True, text=True)
+                                 cwd=ROOT, env={**env, "QE_ACCEPTANCE_OUT": str(outcomes_path)},
+                                 capture_output=True, text=True)
         parity_exit = ran_par.returncode
         if parity_exit == 0 and parity_tmp.is_file():
             shutil.copy2(parity_tmp, out / "case_parity.json")
@@ -206,31 +183,26 @@ def main(profile: str, out: Path | None = None, *, timings: bool = True, grid: P
         for stale in ("scale_grid_summary.json", "scale_grid.csv"):
             (grid_dir / stale).unlink(missing_ok=True)
         grid_cmd = [sys.executable, "-m", "quant_engine.eval.access.bench", "--config", str(rebased_grid)]
-        ran = subprocess.run(grid_cmd, cwd=ROOT, env=env, capture_output=True, text=True)
-        (out / "scale_grid_log.txt").write_text((ran.stdout + ran.stderr).replace(str(ROOT), "<repo>"))
+        ran = subprocess.run(grid_cmd, cwd=ROOT, env={**env, "QE_ACCEPTANCE_OUT": str(outcomes_path)},
+                             capture_output=True, text=True)
+        (out / "scale_grid_log.txt").write_text(runner.redact_log(ran.stdout + ran.stderr))
         grid_exit = ran.returncode
         if ran.returncode != 0:
             stop_reason = f"scale grid exit code {ran.returncode}; see scale_grid_log.txt"
     else:
         stop_reason = stop_reason or "timings not requested (--no-timings): scale grid not rerun"
-    outcomes = json.loads(outcomes_path.read_text()) if outcomes_path.exists() else []
     rows = correctness_rows(outcomes, out, grid_exit, grid_dir, parity_exit=parity_exit,
                             expected_base_rev=base_rev, expected_after_rev=git_rev if base_rev else None)
-    with (out / "correctness.csv").open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
-    all_pass = (bool(rows) and all(r["actual_status"] == "PASS" and r["numeric_pass"] != "false" for r in rows)
-                and done.returncode == 0 and parity_exit in (None, 0) and grid_exit in (None, 0))
-    parity = json.loads((out / "case_parity.json").read_text()) if (out / "case_parity.json").exists() else {}
-    manifest = json.loads((ROOT / "acceptance" / "run_manifest_template.json").read_text())
-    grid_ref = str(grid_src.relative_to(ROOT)) if grid_src.is_absolute() and grid_src.is_relative_to(ROOT) else str(grid_src)
-    rel = out.relative_to(ROOT) if out.is_relative_to(ROOT) else out
-    manifest.update(
-        run_id=f"access-acceptance-{profile}-{started.strftime('%Y%m%dT%H%M%SZ')}", timestamp=started.isoformat(),
-        git_revision=git_rev, environment={**_environment(), "worker_threads": threads},
+    runner.write_csv(out / "correctness.csv", rows)
+    all_pass = (runner.rows_pass(rows) and done.returncode == 0
+                and parity_exit in (None, 0) and grid_exit in (None, 0))
+    parity = runner.read_json(out / "case_parity.json") or {}
+    rel = runner.rel_path(out)
+    command = runner.pytest_cmd("tests/access")
+    runner.write_manifest(
+        out, "access", profile, started, worker_threads=threads, git_rev=git_rev,
         seed={"tc03": 261218, "barra": 261217, "ridge": 261218}, scenario=["tc03", "s5_hand_example"],
-        profile=profile, config_ref=["configs/families", "alphas/", grid_ref],
+        config_ref=["configs/families", "alphas/", runner.rel_path(grid_src)],
         input_snapshot_ref="mock/tc03.py --seed 261218 (generated per test session)",
         commands=[f"python -m quant_engine.acceptance --case access --profile {profile}"
                   + (f" --base-rev {base_rev}" if base_rev else "") + ("" if timings else " --no-timings"),
@@ -245,7 +217,4 @@ def main(profile: str, out: Path | None = None, *, timings: bool = True, grid: P
         all_failures_and_quarantines=[r for r in rows if r["actual_status"] != "PASS"],
         stop_reason=stop_reason if all_pass else "access rows failed or not run; see test_log.txt",
         notes=SCOPE_NOTE + f" pytest exit code {done.returncode}.")
-    (out / "run_manifest.json").write_text(json.dumps(manifest, indent=2, default=str))
-    print(json.dumps({"all_access_pass": all_pass, "rows": {f"{r['test_id']}:{r['variant']}": r["actual_status"]
-                                                            for r in rows}}, indent=2))
-    return 0 if all_pass else 1
+    return runner.emit_summary("all_access_pass", all_pass, rows)
