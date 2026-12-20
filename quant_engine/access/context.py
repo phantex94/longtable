@@ -111,7 +111,8 @@ class DataAccess:
                  block_budget_mb: float = 256.0, cache: bool = True, universe: np.ndarray | None = None,
                  region_spec: RegionSpec | None = None):
         self.region_spec = region_spec
-        self.catalog, self.calendar = catalog, calendar.for_region(region_spec)
+        self.catalog = catalog
+        self.calendar = calendar.for_region(region_spec) if region_spec else calendar
         self.registry = registry if registry is not None else catalog.registry
         if not isinstance(self.registry, FamilyRegistry):
             raise Refusal(Reason.INVALID_INPUT, {"access": "needs a FamilyRegistry (configs/families)"})
