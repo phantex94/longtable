@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ...utils.config import ConfigError, read_yaml
+from ...utils.config import ConfigError, list_of, path_of, read_yaml, take, typed
 from .series import Inputs, RidgeConfig, SeriesSpec
 
 RUN_MODES = ("full", "incremental", "sharded")
@@ -53,134 +53,104 @@ class RidgePipelineConfig:
     dask_workers: int = 0         # R suite: Dask processes for each new pipeline a test builds (0 = run_full)
 
 
-def _get(raw: dict, key: str, kind, where: str, *, default: Any = ..., check=None, hint: str = "") -> Any:
-    if key not in raw:
-        if default is ...:
-            raise ConfigError(f"{where}: missing key '{key}'")
-        return default
-    value = raw[key]
-    if kind is float and isinstance(value, int) and not isinstance(value, bool):
-        value = float(value)
-    if not isinstance(value, kind) or isinstance(value, bool) and kind is not bool:
-        raise ConfigError(f"{where}: '{key}' must be {kind.__name__}, got {value!r}")
-    if check is not None and not check(value):
-        raise ConfigError(f"{where}: '{key}' = {value!r} is invalid{': ' + hint if hint else ''}")
-    return value
+def _pos_float(value: Any, name: str, src: str) -> float:
+    out = typed(value, float, name, src, low=0.0)
+    if out <= 0.0:
+        raise ConfigError(f"{src}: '{name}' must be > 0 (lambda > 0), got {value!r}")
+    return out
 
 
-def _reject_unknown(raw: dict, allowed: set[str], where: str) -> None:
-    extra = sorted(set(raw) - allowed)
-    if extra:
-        raise ConfigError(f"{where}: unknown key(s) {extra}; allowed {sorted(allowed)}")
-
-
-def _inputs(raw: Any, where: str, base: Path) -> Inputs:
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{where}: must be a mapping")
-    _reject_unknown(raw, {"registry", "pv", "alt", "label", "weight", "sample_policy", "feature_fill"}, where)
-    named = {k: _get(raw, k, str, where, check=bool, hint="non-empty dataset name") for k in ("pv", "alt", "label",
-                                                                                            "weight")}
-    registry = base / _get(raw, "registry", str, where)
+def _inputs(raw: Any, src: str, base: Path) -> Inputs:
+    d = take(raw, ("registry", "pv", "alt", "label", "weight"), "inputs.", src,
+             optional=("sample_policy", "feature_fill"))
+    named = {}
+    for k in ("pv", "alt", "label", "weight"):
+        val = typed(d[k], str, f"inputs.{k}", src)
+        if not val:
+            raise ConfigError(f"{src}: 'inputs.{k}' must be a non-empty dataset name")
+        named[k] = val
+    registry = path_of(d["registry"], "inputs.registry", src, base=base)
     if not registry.exists():
-        raise ConfigError(f"{where}: 'registry' (Data Family folder) not found: {registry}")
-    policy = _get(raw, "sample_policy", str, where, default="observed",
-                  check=lambda v: v in ("observed", "include_filled"), hint="observed | include_filled")
-    fill = raw.get("feature_fill")
-    if fill is not None and (isinstance(fill, bool) or not isinstance(fill, (int, float))):
-        raise ConfigError(f"{where}: 'feature_fill' must be null or a number")
+        raise ConfigError(f"{src}: 'inputs.registry' (Data Family folder) not found: {registry}")
+    policy = typed(d.get("sample_policy", "observed"), str, "inputs.sample_policy", src,
+                   choices=("observed", "include_filled"))
+    fill = d.get("feature_fill")
+    fill = None if fill is None else typed(fill, float, "inputs.feature_fill", src)
     if policy == "include_filled" and fill is None:
-        raise ConfigError(f"{where}: 'sample_policy: include_filled' needs a numeric 'feature_fill'")
-    return Inputs(registry, **named, sample_policy=policy, feature_fill=None if fill is None else float(fill))
+        raise ConfigError(f"{src}: 'inputs.sample_policy: include_filled' needs a numeric 'feature_fill'")
+    return Inputs(registry, **named, sample_policy=policy, feature_fill=fill)
 
 
-def _profile(raw: Any, where: str, inputs: Inputs) -> RidgeConfig:
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{where}: must be a mapping")
-    _reject_unknown(raw, {"name", "days", "k", "rolling_L", "warmup", "gap", "label_horizon", "lambda",
-                          "refit_every", "refit_rule"}, where)
-    pos = (lambda v: v > 0)
-    refit_every = _get(raw, "refit_every", int, where, default=None, check=pos)
-    refit_rule = _get(raw, "refit_rule", str, where, default=None, check=lambda v: v in REFIT_RULES,
-                      hint=f"one of {REFIT_RULES}")
+def _profile(raw: Any, src: str, inputs: Inputs) -> RidgeConfig:
+    d = take(raw, ("name", "days", "k", "rolling_L", "warmup", "gap", "label_horizon", "lambda"), "profile.", src,
+             optional=("refit_every", "refit_rule"))
+    refit_every = None if d.get("refit_every") is None else typed(d["refit_every"], int, "profile.refit_every", src, low=1)
+    refit_rule = None if d.get("refit_rule") is None else typed(d["refit_rule"], str, "profile.refit_rule", src, choices=REFIT_RULES)
     if (refit_every is None) == (refit_rule is None):
-        raise ConfigError(f"{where}: set exactly one of 'refit_every' or 'refit_rule'")
-    return RidgeConfig(profile=_get(raw, "name", str, where), days=_get(raw, "days", int, where, check=pos),
-                       k=_get(raw, "k", int, where, check=lambda v: v >= 2, hint="k >= 2"),
-                       rolling_l=_get(raw, "rolling_L", int, where, check=pos),
-                       warmup=_get(raw, "warmup", int, where, check=pos),
-                       gap=_get(raw, "gap", int, where, check=lambda v: v >= 0),
-                       label_horizon=_get(raw, "label_horizon", int, where, check=pos),
-                       lam=_get(raw, "lambda", float, where, check=pos, hint="lambda > 0"),
+        raise ConfigError(f"{src}: set exactly one of 'profile.refit_every' or 'profile.refit_rule'")
+    return RidgeConfig(profile=typed(d["name"], str, "profile.name", src),
+                       days=typed(d["days"], int, "profile.days", src, low=1),
+                       k=typed(d["k"], int, "profile.k", src, low=2),
+                       rolling_l=typed(d["rolling_L"], int, "profile.rolling_L", src, low=1),
+                       warmup=typed(d["warmup"], int, "profile.warmup", src, low=1),
+                       gap=typed(d["gap"], int, "profile.gap", src, low=0),
+                       label_horizon=typed(d["label_horizon"], int, "profile.label_horizon", src, low=1),
+                       lam=_pos_float(d["lambda"], "profile.lambda", src),
                        refit_every=refit_every, refit_rule=refit_rule, inputs=inputs)
 
 
-def _series(raw: Any, where: str) -> tuple[SeriesSpec, ...]:
+def _series(raw: Any, src: str) -> tuple[SeriesSpec, ...]:
     if not isinstance(raw, list) or not raw:
-        raise ConfigError(f"{where}: must be a non-empty list")
+        raise ConfigError(f"{src}: 'series' must be a non-empty list")
     out = []
     for i, item in enumerate(raw):
-        w = f"{where}[{i}]"
-        if not isinstance(item, dict):
-            raise ConfigError(f"{w}: must be a mapping")
-        _reject_unknown(item, {"mode", "lambda"}, w)
-        out.append(SeriesSpec(_get(item, "mode", str, w, check=lambda v: v in WINDOW_MODES,
-                                   hint=f"one of {WINDOW_MODES}"),
-                              _get(item, "lambda", float, w, check=lambda v: v > 0, hint="lambda > 0")))
+        w = f"series[{i}]."
+        d = take(item, ("mode", "lambda"), w, src)
+        out.append(SeriesSpec(typed(d["mode"], str, w + "mode", src, choices=WINDOW_MODES),
+                              _pos_float(d["lambda"], w + "lambda", src)))
     names = [s.name for s in out]
     if len(set(names)) != len(names):
-        raise ConfigError(f"{where}: duplicate series {names}")
+        raise ConfigError(f"{src}: duplicate series {names}")
     return tuple(out)
 
 
-def _run(raw: Any, where: str) -> RunOptions:
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{where}: must be a mapping")
-    _reject_unknown(raw, {"mode", "workers", "shard_days", "scheduler", "seed", "block_days"}, where)
-    bd_raw = raw.get("block_days")
-    block_days = None if bd_raw is None else _get(raw, "block_days", int, where, check=lambda v: v >= 1)
-    return RunOptions(_get(raw, "mode", str, where, check=lambda v: v in RUN_MODES, hint=f"one of {RUN_MODES}"),
-                      _get(raw, "workers", int, where, default=1, check=lambda v: v >= 1),
-                      _get(raw, "shard_days", int, where, default=20, check=lambda v: v >= 1),
-                      _get(raw, "scheduler", str, where, default="threads", check=lambda v: v in SCHEDULERS,
-                           hint=f"one of {SCHEDULERS}"),
-                      _get(raw, "seed", int, where, default=0),
-                      block_days=block_days)
+def _run(raw: Any, src: str) -> RunOptions:
+    d = take(raw, ("mode",), "run.", src, optional=("workers", "shard_days", "scheduler", "seed", "block_days"))
+    bd = d.get("block_days")
+    return RunOptions(typed(d["mode"], str, "run.mode", src, choices=RUN_MODES),
+                      typed(d.get("workers", 1), int, "run.workers", src, low=1),
+                      typed(d.get("shard_days", 20), int, "run.shard_days", src, low=1),
+                      typed(d.get("scheduler", "threads"), str, "run.scheduler", src, choices=SCHEDULERS),
+                      typed(d.get("seed", 0), int, "run.seed", src),
+                      block_days=None if bd is None else typed(bd, int, "run.block_days", src, low=1))
 
 
-def _bench(raw: Any, where: str) -> BenchOptions:
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{where}: must be a mapping")
-    _reject_unknown(raw, {"warmup_runs", "repetitions", "workers", "paths"}, where)
-    workers = _get(raw, "workers", list, where, check=lambda v: v and all(isinstance(x, int) and x >= 1 for x in v),
-                   hint="non-empty list of positive ints")
-    paths = _get(raw, "paths", list, where, check=lambda v: v and all(x in BENCH_PATHS for x in v),
-                 hint=f"subset of {BENCH_PATHS}")
-    return BenchOptions(_get(raw, "warmup_runs", int, where, check=lambda v: v >= 0),
-                        _get(raw, "repetitions", int, where, check=lambda v: v >= 1), tuple(workers), tuple(paths))
+def _bench(raw: Any, src: str) -> BenchOptions:
+    d = take(raw, ("warmup_runs", "repetitions", "workers", "paths"), "bench.", src)
+    return BenchOptions(typed(d["warmup_runs"], int, "bench.warmup_runs", src, low=0),
+                        typed(d["repetitions"], int, "bench.repetitions", src, low=1),
+                        list_of(d["workers"], int, "bench.workers", src, low=1),
+                        list_of(d["paths"], str, "bench.paths", src, choices=BENCH_PATHS))
 
 
 def parse_config(raw: Any, source: Path, base: Path | None = None) -> RidgePipelineConfig:
     """Validate a loaded YAML mapping; relative paths resolve against base (default: cwd)."""
-    where = str(source)
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{where}: top level must be a mapping")
-    _reject_unknown(raw, {"case", "fixture", "out", "snapshot", "inputs", "profile", "series", "run", "bench",
-                          "reference_sample", "parallel", "dask_workers"}, where)
-    _get(raw, "case", str, where, check=lambda v: v == "ridge", hint="must be 'ridge'")
+    src = str(source)
+    top = take(raw, ("case", "fixture", "out", "inputs", "profile", "series", "run"), "", src,
+               optional=("snapshot", "bench", "reference_sample", "parallel", "dask_workers"))
+    typed(top["case"], str, "case", src, choices=("ridge",))
     base = Path.cwd() if base is None else base
-    fixture = base / _get(raw, "fixture", str, where)
-    out = base / _get(raw, "out", str, where)
-    for key in ("inputs", "profile", "series", "run"):
-        if key not in raw:
-            raise ConfigError(f"{where}: missing key '{key}'")
-    inputs = _inputs(raw["inputs"], f"{where}:inputs", base)
-    return RidgePipelineConfig(source, fixture, out, _profile(raw["profile"], f"{where}:profile", inputs),
-                               _series(raw["series"], f"{where}:series"), _run(raw["run"], f"{where}:run"),
-                               _get(raw, "snapshot", str, where, default=None),
-                               _bench(raw["bench"], f"{where}:bench") if "bench" in raw else None,
-                               _get(raw, "reference_sample", int, where, default=0, check=lambda v: v >= 0),
-                               _get(raw, "parallel", int, where, default=1, check=lambda v: v >= 1),
-                               _get(raw, "dask_workers", int, where, default=0, check=lambda v: v >= 0))
+    inputs = _inputs(top["inputs"], src, base)
+    snap = top.get("snapshot")
+    return RidgePipelineConfig(
+        source, path_of(top["fixture"], "fixture", src, base=base), path_of(top["out"], "out", src, base=base),
+        _profile(top["profile"], src, inputs), _series(top["series"], src), _run(top["run"], src),
+        None if snap is None else typed(snap, str, "snapshot", src),
+        _bench(top["bench"], src) if "bench" in top else None,
+        typed(top.get("reference_sample", 0), int, "reference_sample", src, low=0),
+        typed(top.get("parallel", 1), int, "parallel", src, low=1),
+        typed(top.get("dask_workers", 0), int, "dask_workers", src, low=0),
+    )
 
 
 def load_config(path: Path | str, base: Path | None = None) -> RidgePipelineConfig:

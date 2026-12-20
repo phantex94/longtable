@@ -20,7 +20,7 @@ from .access import FamilyRegistry
 from .runtime import partition_blocks
 from .scale import FAMILIES, ScaleFixture
 from .utils.environment import STAGES, cluster_aggregate_rss_mb, current_rss_mb, peak_rss_mb
-from .utils.execution import _counts, _retire_access, _scan_opens, contiguous_ranges, release_engine, run_groups
+from .utils.execution import _counts, _scan_opens, contiguous_ranges, release_engine, run_blocks, run_groups
 from .utils import fallback_logging
 
 BACKFILL_TOPOLOGIES = ("contiguous", "cold_shards")
@@ -151,36 +151,9 @@ def _block_task(book: Book, store: str, days: list[str], block_days: int | None 
     calls, logged, scanned = dict(eng.watch.calls), len(eng.catalog.read_log), _scan_opens(eng)
     commits_before = eng.store.commit_count
     t0 = time.perf_counter()
-    statuses = {}
     parsed_days = [date.fromisoformat(d) for d in days]
     try:
-        for blk in partition_blocks(parsed_days, block_days):
-            if book.read_mode != "independent" and len(blk) > 1:
-                eng.prepare_block(blk, book.groups)
-            staged_keys: list[str] = []
-            staged_items = []
-            try:
-                for d in blk:
-                    d_iso = d.isoformat()
-                    if book.read_mode == "shared_day":
-                        eng.prepare_day(d)
-                    try:
-                        for g in book.groups:
-                            if book.read_mode == "independent":
-                                _retire_access(eng)
-                            existing, staged = eng.stage_group(g, d, fast=True, keep_block_frame=True)
-                            if existing is not None:
-                                statuses[f"{g}:{d_iso}"] = existing.status.value
-                            elif staged is not None:
-                                staged_keys.append(f"{g}:{d_iso}")
-                                staged_items.append(staged)
-                    finally:
-                        eng.release_day(d)
-                if staged_items:
-                    for key, rec in zip(staged_keys, eng.store.commit_batch(staged_items)):
-                        statuses[key] = rec.status.value
-            finally:
-                eng.release_block()
+        statuses = run_blocks(eng, book.groups, partition_blocks(parsed_days, block_days), read_mode=book.read_mode)
         return {"days": days, "elapsed_ms": (time.perf_counter() - t0) * 1e3 + open_ms,
                 "stages": {"open": open_ms, **eng.watch.snapshot()}, "statuses": statuses, "pid": os.getpid(),
                 "worker_peak_rss_mb": peak_rss_mb(), "worker_current_rss_mb": current_rss_mb(),

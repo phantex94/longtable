@@ -243,13 +243,13 @@ def validate_and_commit(frame: pl.DataFrame | None, draft: Receipt, store: Outpu
 
 
 def _stage_output(store: OutputStore, draft: Receipt, frame: pl.DataFrame | None,
-                  trigger: dict | None = None, *, fast: bool = False,
+                  trigger: dict | None = None, *,
                   spec: tuple[str, str, dict] | None = None) -> StagedOutput:
     if draft.status in (Status.FRESH, Status.FALLBACK) and frame is None:
         raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "missing"})
     if draft.status not in (Status.FRESH, Status.FALLBACK) and frame is not None:
         raise Refusal(Reason.INVALID_INPUT, {"commit": draft.key, "rows": "not allowed for status"})
-    staged = store.stage_fast(draft, frame) if fast else store.stage(draft, frame)
+    staged = store.stage(draft, frame)
     if trigger or spec:
         staged = replace(staged, fallback_trigger=trigger, spec=spec)
     return staged
@@ -546,7 +546,7 @@ class Engine:
             return done, None
         draft, frame, trigger = self._prepare_output(name, di, keep_day_frame=True,
                                                      keep_block_frame=keep_block_frame)
-        return None, _stage_output(self.store, draft, frame, trigger, fast=fast, spec=self._spec_entry(alpha))
+        return None, _stage_output(self.store, draft, frame, trigger, spec=self._spec_entry(alpha))
 
     def carry(self, plan: DayPlan) -> Receipt:
         """Copy the resolved day's FRESH rows under the requested use_day."""

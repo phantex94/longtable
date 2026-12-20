@@ -90,7 +90,7 @@ def run_groups(eng: Engine, groups, day: date, *, read_mode: str = "shared_day",
         for g in groups:
             if read_mode == "independent":
                 _retire_access(eng)
-            existing, staged = eng.stage_group(g, day, fast=True)
+            existing, staged = eng.stage_group(g, day)
             if existing is not None:
                 statuses[g] = existing.status.value
             elif staged is not None:
@@ -105,6 +105,49 @@ def run_groups(eng: Engine, groups, day: date, *, read_mode: str = "shared_day",
     wall = (time.perf_counter() - t0) * 1e3
     return {"wall_ms": wall, "stages": eng.watch.since(before), "statuses": statuses, "pid": os.getpid(),
             **_counts(eng, calls, logged, scanned, commits_before)}
+
+
+def run_blocks(
+    eng: Engine,
+    groups: Sequence[str],
+    blocks: Sequence[Sequence[date]],
+    *,
+    read_mode: str = "shared_day",
+    preload: Callable[[Sequence[date]], None] | None = None,
+    prepare_days: bool = True,
+) -> dict[str, str]:
+    """Execute groups over bounded date blocks with preload, day prep/release and per-block commit_batch."""
+    statuses: dict[str, str] = {}
+    for blk in blocks:
+        if preload is not None:
+            preload(blk)
+        elif read_mode != "independent" and len(blk) > 1:
+            eng.prepare_block(blk, groups)
+        staged_keys: list[str] = []
+        staged_items = []
+        try:
+            for d in blk:
+                d_iso = d.isoformat()
+                if prepare_days and read_mode == "shared_day":
+                    eng.prepare_day(d)
+                try:
+                    for g in groups:
+                        if prepare_days and read_mode == "independent":
+                            _retire_access(eng)
+                        existing, staged = eng.stage_group(g, d, keep_block_frame=True)
+                        if existing is not None:
+                            statuses[f"{g}:{d_iso}"] = existing.status.value
+                        elif staged is not None:
+                            staged_keys.append(f"{g}:{d_iso}")
+                            staged_items.append(staged)
+                finally:
+                    eng.release_day(d)
+            if staged_items:
+                for key, rec in zip(staged_keys, eng.store.commit_batch(staged_items)):
+                    statuses[key] = rec.status.value
+        finally:
+            eng.release_block()
+    return statuses
 
 
 def _build_engine(engine_factory: Callable, chunk: tuple[str, ...]) -> Engine:

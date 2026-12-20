@@ -4,7 +4,7 @@ The [four-layer architecture](../docs/ARCHITECTURE_LAYERS.md) separates the PIT 
 backbone from the [training lifecycle](lifecycle/), [Barra](operators/barra/README.md),
 [multivalue operators](operators/multivalue/README.md), [Ridge](models/ridge/README.md)
 and the CLI and evaluation code. Import core interfaces from `quant_engine.api`.
-The engine uses Python, NumPy, SciPy, Polars, Dask, pyarrow, PyYAML and Loguru.
+The engine uses Python, NumPy, SciPy, Polars, Dask, pyarrow and PyYAML (with stdlib `logging`).
 
 ## CLI: one entry point, every parameter from YAML
 
@@ -200,7 +200,7 @@ Every receipt carries `release_gate: ["max_fallback_depth_unset"]` while `max_fa
 
 ## Inspect a fallback
 
-Each new whole-group FALLBACK emits one Loguru WARNING on the committing process's stderr and
+Each new whole-group FALLBACK emits one `WARNING` on the committing process's stderr and
 appends one UTF-8 line to `fallback.jsonl` beside `receipts.jsonl`. A replay emits one
 `FALLBACK reuse count=N` summary for distinct reused outputs and leaves the event file unchanged.
 Planning and ordinary sparse carry-in are silent. CLI stdout stays JSON.

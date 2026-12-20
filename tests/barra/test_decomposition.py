@@ -1,9 +1,9 @@
 """Barra modes and numerical guards against an independent raw weighted least-squares solve."""
 from dataclasses import replace
+import logging
 
 import numpy as np
 import pytest
-from loguru import logger
 
 from quant_engine.access import xs_rank, xs_zscore
 from quant_engine.operators.barra import FactorCache, Policy, prepare_basis, residualize
@@ -73,26 +73,22 @@ def test_padding_reuses_whole_basis_and_only_then_masks_back(sample, mask_back):
 
 
 @pytest.mark.parametrize("mode", ["finite", "nonzero", "padding"])
-def test_collinear_columns_clamped_in_mixed_bundle(sample, mode):
+def test_collinear_columns_clamped_in_mixed_bundle(sample, mode, caplog):
     x, w, y, basis = sample
     signal = x @ [20, 1]
     block = np.column_stack((x[:, 0], signal, signal + 1e-10 * y[:, 0], y[:, 1]))
     block[1, 2] = signal[1]
-    warnings = []
-    sink = logger.add(warnings.append, level="WARNING")
-    try:
+    with caplog.at_level(logging.WARNING, logger="quant_engine.operators.barra.kernel"):
         result = residualize(basis, block, path="B3", policy=Policy(decomp_mode=mode, collinear_tol=1e-10))
-    finally:
-        logger.remove(sink)
     assert all(c.route == "COLLINEAR_ZERO" and c.r2_explained == 1.0 for c in result.columns[:3])
-    assert sum("COLLINEAR_ZERO" in message for message in warnings) == 3
+    assert sum("COLLINEAR_ZERO" in rec.getMessage() for rec in caplog.records) == 3
     assert result.counts["collinear_zero"] == 3
     np.testing.assert_array_equal(result.residual[:, :3], 0.0)
     assert np.nanmax(np.abs(result.residual[:, 3])) > 0
     assert np.linalg.norm(oracle(x, w, block[:, 2])) < 1e-10 * np.linalg.norm(signal)
 
 
-def test_missing_leverage_row_cannot_turn_a_factor_into_a_ranked_signal():
+def test_missing_leverage_row_cannot_turn_a_factor_into_a_ranked_signal(caplog):
     i = np.arange(12)
     x = np.column_stack((np.ones(i.size), np.sin(i)))
     x[-1, 1] = 3000
@@ -106,15 +102,12 @@ def test_missing_leverage_row_cannot_turn_a_factor_into_a_ranked_signal():
     small = basis_wls_residual(basis.q, basis.sqrt_w, y[:, 1])
     assert np.linalg.norm(small.residual[:-1]) > policy.collinear_tol * np.linalg.norm(y[:-1, 1])
 
-    cache, warnings = FactorCache(), []
-    sink = logger.add(warnings.append, level="WARNING")
-    try:
+    cache = FactorCache()
+    with caplog.at_level(logging.WARNING, logger="quant_engine.operators.barra.kernel"):
         result = residualize(basis, y, path="B3", policy=policy, cache=cache)
-    finally:
-        logger.remove(sink)
     signal = result.residual[:, 0]
     assert result.columns[0].route == "COLLINEAR_ZERO" and result.columns[0].r2_explained == 1.0
-    assert sum("COLLINEAR_ZERO" in msg for msg in warnings) == 1
+    assert sum("COLLINEAR_ZERO" in rec.getMessage() for rec in caplog.records) == 1
     assert np.isnan(result.residual[-1]).all()
     np.testing.assert_array_equal(signal[:-1], 0.0)
     np.testing.assert_array_equal(xs_rank(signal)[:-1], 0.5)

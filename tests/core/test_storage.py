@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -45,7 +44,7 @@ def test_o1_bytes_read_per_commit(tmp_path, monkeypatch):
     def measure(n_history: int) -> tuple[int, int, int]:
         root = tmp_path / f"store_{n_history}"
         store = OutputStore(root)
-        staged = [store.stage_fast(_draft(f"g{i:04d}", "2020-01-02"), _frame("2020-01-02", float(i)))
+        staged = [store.stage(_draft(f"g{i:04d}", "2020-01-02"), _frame("2020-01-02", float(i)))
                   for i in range(n_history)]
         store.commit_batch(staged)
         log_size = store.log.stat().st_size
@@ -81,12 +80,12 @@ def test_o1_bytes_read_per_commit(tmp_path, monkeypatch):
 
         monkeypatch.setattr(Path, "open", wrapped_open)
         try:
-            one = store.stage_fast(_draft("g_new_1", "2020-01-03"), _frame("2020-01-03", 1.0))
+            one = store.stage(_draft("g_new_1", "2020-01-03"), _frame("2020-01-03", 1.0))
             store.commit(one)
             single_bytes = bytes_read
 
             bytes_read = 0
-            batch = [store.stage_fast(_draft(f"g_batch_{k}", "2020-01-04"), _frame("2020-01-04", float(k)))
+            batch = [store.stage(_draft(f"g_batch_{k}", "2020-01-04"), _frame("2020-01-04", float(k)))
                      for k in range(5)]
             store.commit_batch(batch)
             batch_bytes = bytes_read
@@ -101,18 +100,13 @@ def test_o1_bytes_read_per_commit(tmp_path, monkeypatch):
     assert batch_small == batch_large <= 16
     counts.append((single_small, single_large, batch_small, batch_large))
 
-    # Fresh OutputStore reads via .receipts.idx and also survives missing/corrupt .receipts.idx.
+    # Fresh OutputStore indexes receipts.jsonl directly without any sidecar index file.
     large_root = tmp_path / "store_400"
+    assert not (large_root / ".receipts.idx").exists()
     fresh = OutputStore(large_root)
     assert len(fresh.receipts()) == 406
     assert fresh.receipt("g0399", "2020-01-02", "snap").commit_seq == 400
-    (large_root / ".receipts.idx").write_text("corrupt\tgarbage\n")
-    rebuilt = OutputStore(large_root)
-    assert len(rebuilt.receipts()) == 406
-    assert rebuilt.receipt("g_new_1", "2020-01-03", "snap").commit_seq == 401
-    (large_root / ".receipts.idx").unlink()
-    no_idx = OutputStore(large_root)
-    assert len(no_idx.receipts()) == 406
+    assert fresh.receipt("g_new_1", "2020-01-03", "snap").commit_seq == 401
 
 
 # ---------------------------------------------------------------- truncated-tail crash recovery
@@ -120,22 +114,19 @@ def test_o1_bytes_read_per_commit(tmp_path, monkeypatch):
 def test_truncated_tail_crash_recovery(tmp_path, tail_payload):
     """Short and multi-chunk (>4 KiB) torn lines are invisible and cleanly truncated on next commit."""
     store = OutputStore(tmp_path / "store")
-    staged = [store.stage_fast(_draft(f"g{i:02d}", "2020-01-02"), _frame("2020-01-02", float(i))) for i in range(10)]
+    staged = [store.stage(_draft(f"g{i:02d}", "2020-01-02"), _frame("2020-01-02", float(i))) for i in range(10)]
     store.commit_batch(staged)
     clean_size = store.log.stat().st_size
 
     with store.log.open("a", encoding="utf8") as handle:
         handle.write(tail_payload)
-    # Also corrupt .receipts.idx tail to ensure recovery never relies on the sidecar cache.
-    with (tmp_path / "store" / ".receipts.idx").open("a", encoding="utf8") as handle:
-        handle.write("999999\t50\talpha\tbroken")
 
     reader = OutputStore(tmp_path / "store")
     assert len(reader.receipts()) == 10
 
     writer = OutputStore(tmp_path / "store")
-    next_batch = [writer.stage_fast(_draft("g10", "2020-01-03"), _frame("2020-01-03", 10.0)),
-                  writer.stage_fast(_draft("g11", "2020-01-03"), _frame("2020-01-03", 11.0))]
+    next_batch = [writer.stage(_draft("g10", "2020-01-03"), _frame("2020-01-03", 10.0)),
+                  writer.stage(_draft("g11", "2020-01-03"), _frame("2020-01-03", 11.0))]
     committed = writer.commit_batch(next_batch)
     assert [r.commit_seq for r in committed] == [11, 12]
     assert writer.log.stat().st_size > clean_size
@@ -152,7 +143,7 @@ def test_commit_batch_atomicity_conflict_and_restart(tmp_path):
     """commit_batch uses one log fsync, rejects partial conflicts atomically, and recovers after crash."""
     root = tmp_path / "atomic"
     store = OutputStore(root)
-    items = [store.stage_fast(_draft(f"g{i}", "2020-01-02"), _frame("2020-01-02", float(i))) for i in range(5)]
+    items = [store.stage(_draft(f"g{i}", "2020-01-02"), _frame("2020-01-02", float(i))) for i in range(5)]
     fsync_before = store.watch.calls["fsync"]
     recs = store.commit_batch(items)
     assert store.watch.calls["fsync"] - fsync_before == 1
@@ -160,16 +151,16 @@ def test_commit_batch_atomicity_conflict_and_restart(tmp_path):
     assert store.commit_count == 5
 
     # Idempotent retry including duplicate keys inside the same batch adds zero lines.
-    retry = [store.stage_fast(_draft("g0", "2020-01-02"), _frame("2020-01-02", 0.0)),
-             store.stage_fast(_draft("g5", "2020-01-02"), _frame("2020-01-02", 5.0)),
-             store.stage_fast(_draft("g5", "2020-01-02"), _frame("2020-01-02", 5.0))]
+    retry = [store.stage(_draft("g0", "2020-01-02"), _frame("2020-01-02", 0.0)),
+             store.stage(_draft("g5", "2020-01-02"), _frame("2020-01-02", 5.0)),
+             store.stage(_draft("g5", "2020-01-02"), _frame("2020-01-02", 5.0))]
     got = store.commit_batch(retry)
     assert got[0].commit_seq == 1 and got[1].commit_seq == got[2].commit_seq == 6
     assert len(OutputStore(root).receipts()) == 6
 
     # Conflict on one item aborts the whole batch: earlier new items in that batch stay invisible.
-    bad = [store.stage_fast(_draft("g_new_abort", "2020-01-03"), _frame("2020-01-03", 99.0)),
-           store.stage_fast(_draft("g0", "2020-01-02"), _frame("2020-01-02", 999.0))]
+    bad = [store.stage(_draft("g_new_abort", "2020-01-03"), _frame("2020-01-03", 99.0)),
+           store.stage(_draft("g0", "2020-01-02"), _frame("2020-01-02", 999.0))]
     with pytest.raises(Refusal) as err:
         store.commit_batch(bad)
     assert err.value.reason == Reason.CONTENT_CONFLICT
@@ -178,8 +169,8 @@ def test_commit_batch_atomicity_conflict_and_restart(tmp_path):
 
     # Crash after publish leaves 0 new visible receipts and retry never overwrites orphans.
     crashing = OutputStore(root, crash_at="after_publish")
-    staged_crash = [crashing.stage_fast(_draft("g_crash_1", "2020-01-04"), _frame("2020-01-04", 1.0)),
-                    crashing.stage_fast(_draft("g_crash_2", "2020-01-04"), _frame("2020-01-04", 2.0))]
+    staged_crash = [crashing.stage(_draft("g_crash_1", "2020-01-04"), _frame("2020-01-04", 1.0)),
+                    crashing.stage(_draft("g_crash_2", "2020-01-04"), _frame("2020-01-04", 2.0))]
     with pytest.raises(InjectedCrash):
         crashing.commit_batch(staged_crash)
     assert len(OutputStore(root).receipts()) == 6
@@ -189,8 +180,8 @@ def test_commit_batch_atomicity_conflict_and_restart(tmp_path):
 
     recovered = OutputStore(root)
     res = recovered.commit_batch([
-        recovered.stage_fast(_draft("g_crash_1", "2020-01-04"), _frame("2020-01-04", 1.0)),
-        recovered.stage_fast(_draft("g_crash_2", "2020-01-04"), _frame("2020-01-04", 2.0)),
+        recovered.stage(_draft("g_crash_1", "2020-01-04"), _frame("2020-01-04", 1.0)),
+        recovered.stage(_draft("g_crash_2", "2020-01-04"), _frame("2020-01-04", 2.0)),
     ])
     assert len(OutputStore(root).receipts()) == 8
     assert res[0].path != orphans[0].relative_to(root).as_posix()
@@ -384,25 +375,14 @@ def test_month_boundary_pit_fallback_revision_bitwise_parity(tmp_path):
     assert st.receipt("alpha_a", mar_bad_use.isoformat(), snap).status == Status.FRESH
 
 
-def test_alternating_writers_append_offset_index_without_full_rewrite(tmp_path, monkeypatch):
-    """Two alternating long-lived OutputStore writers append .receipts.idx in O(1) without full rewrites."""
+def test_alternating_writers_stay_consistent_without_sidecar(tmp_path):
+    """Two alternating long-lived OutputStore writers stay consistent using tail reads alone."""
     root = tmp_path / "shared"
-    w1 = OutputStore(root)
-    w2 = OutputStore(root)
-    idx_rewrites = 0
-    orig_replace = os.replace
-
-    def spy_replace(src, dst):
-        nonlocal idx_rewrites
-        if Path(dst).name == ".receipts.idx":
-            idx_rewrites += 1
-        return orig_replace(src, dst)
-
-    monkeypatch.setattr(os, "replace", spy_replace)
+    w1, w2 = OutputStore(root), OutputStore(root)
     for i in range(100):
         w = w1 if i % 2 == 0 else w2
         w.commit(w.stage(_draft(f"g{i:03d}", "2024-01-02"), _frame("2024-01-02", float(i))), fsync_files=False)
-    assert idx_rewrites == 0
+    assert not (root / ".receipts.idx").exists()
     assert len(OutputStore(root).receipts()) == 100
 
 

@@ -47,9 +47,9 @@ def _write(tmp_path: Path, name: str, **change) -> Path:
     ({"alpha__lookback": 2}, "staleness_days"),
     ({"alpha__aggregates": {"x": {"how": "mode", "field": "eps"}}}, "how"),
     ({"alpha__aggregates": {"x": {"how": "mean"}}}, "'field' is required"),
-    ({"run__mode": "nightly"}, "'mode'"),
+    ({"run__mode": "nightly"}, "'run.mode'"),
     ({"mock__faults": ["gone@3"]}, "kind@session_index"),
-    ({"extra": 1}, "unknown key"),
+    ({"extra": 1}, "unknown field"),
 ])
 def test_invalid_config_names_the_key(tmp_path, change, match):
     with pytest.raises(ConfigError, match=match):

@@ -3,17 +3,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from mock.tc04 import FAULTS, PROFILES
-from ...utils.config import ROOT, ConfigError, read_yaml
+from ...utils.config import ROOT, ConfigError, list_of, path_of, read_yaml, take, typed
 from ...records import Refusal
 from .alphas import FISCAL, resolve_how
 from .case import AGGREGATES, CaseParams
 
 RUN_MODES = ("full", "incremental", "sharded")
 SCHEDULERS = ("sync", "threads", "processes")
-TOP = {"case", "profile", "fixture", "work_dir", "out_dir", "mock", "alpha", "run", "latency"}
 
 
 @dataclass(frozen=True)
@@ -54,29 +52,6 @@ class MultivalueConfig:
     latency: LatencyOptions | None
 
 
-def _get(raw: dict, key: str, kind, where: str, default: Any = ..., check=None, hint: str = "") -> Any:
-    if key not in raw:
-        if default is ...:
-            raise ConfigError(f"{where}: missing key '{key}'")
-        return default
-    value = raw[key]
-    if not isinstance(value, kind) or (isinstance(value, bool) and kind is not bool):
-        raise ConfigError(f"{where}: '{key}' must be {getattr(kind, '__name__', kind)}, got {value!r}")
-    if check is not None and not check(value):
-        raise ConfigError(f"{where}: '{key}' = {value!r} is invalid{': ' + hint if hint else ''}")
-    return value
-
-
-def _block(raw: dict, key: str, allowed: set[str], where: str, optional: bool = False) -> dict | None:
-    if key not in raw and optional:
-        return None
-    block = _get(raw, key, dict, where)
-    extra = sorted(set(block) - allowed)
-    if extra:
-        raise ConfigError(f"{where}.{key}: unknown key(s) {extra}; allowed {sorted(allowed)}")
-    return block
-
-
 def _aggregates(raw: dict, where: str) -> dict:
     out = {}
     for name, spec in raw.items():
@@ -99,46 +74,49 @@ def load_config(path: Path | str, base: Path = ROOT) -> MultivalueConfig:
     """Read and validate one YAML file; relative paths are relative to the repo root."""
     path = Path(path)
     raw, _ = read_yaml(path)
-    where = str(path)
-    extra = sorted(set(raw) - TOP)
-    if extra:
-        raise ConfigError(f"{where}: unknown key(s) {extra}; allowed {sorted(TOP)}")
-    if raw.get("case") != "multivalue":
-        raise ConfigError(f"{where}: 'case' must be 'multivalue'")
-    rel = lambda k: base / _get(raw, k, str, where)  # noqa: E731
-    m = _block(raw, "mock", {"profile", "seed", "faults"}, where)
-    faults = tuple(_get(m, "faults", list, f"{where}.mock", default=[]))
+    src = str(path)
+    top = take(raw, ("case", "profile", "fixture", "work_dir", "out_dir", "mock", "alpha", "run"), "", src,
+               optional=("latency",))
+    typed(top["case"], str, "case", src, choices=("multivalue",))
+    m = take(top["mock"], ("profile", "seed"), "mock.", src, optional=("faults",))
+    faults = tuple(typed(m.get("faults", []), list, "mock.faults", src))
     for f in faults:
         if not isinstance(f, str) or f.partition("@")[0] not in FAULTS or not f.partition("@")[2].isdigit():
-            raise ConfigError(f"{where}.mock.faults: '{f}' must be kind@session_index, kind in {FAULTS}")
-    mock = MockOptions(_get(m, "profile", str, f"{where}.mock", check=lambda v: v in PROFILES, hint=str(sorted(PROFILES))),
-                       _get(m, "seed", int, f"{where}.mock"), faults)
-    a = _block(raw, "alpha", {"fields", "lookback", "staleness_days", "shift", "aggregates"}, where)
-    wa = f"{where}.alpha"
+            raise ConfigError(f"{src}: 'mock.faults' item '{f}' must be kind@session_index, kind in {FAULTS}")
+    mock = MockOptions(typed(m["profile"], str, "mock.profile", src, choices=tuple(sorted(PROFILES))),
+                       typed(m["seed"], int, "mock.seed", src), faults)
+    a = take(top["alpha"], ("fields", "lookback", "staleness_days"), "alpha.", src,
+             optional=("shift", "aggregates"))
+    shift = a.get("shift")
     params = CaseParams(
-        lookback=_get(a, "lookback", int, wa, check=lambda v: v >= 1),
-        staleness_days=_get(a, "staleness_days", int, wa, check=lambda v: v >= 0),
-        fields=tuple(_get(a, "fields", list, wa, check=lambda v: v and all(isinstance(x, str) for x in v))),
-        aggregates=_aggregates(_get(a, "aggregates", dict, wa, default=AGGREGATES), f"{wa}.aggregates"),
-        shift=_get(a, "shift", (int, type(None)), wa, default=None, check=lambda v: v is None or v >= 0))
+        lookback=typed(a["lookback"], int, "alpha.lookback", src, low=1),
+        staleness_days=typed(a["staleness_days"], int, "alpha.staleness_days", src, low=0),
+        fields=list_of(a["fields"], str, "alpha.fields", src),
+        aggregates=_aggregates(typed(a.get("aggregates", AGGREGATES), dict, "alpha.aggregates", src),
+                               f"{src}: alpha.aggregates"),
+        shift=None if shift is None else typed(shift, int, "alpha.shift", src, low=0))
     back = params.lookback - 1                      # sessions are weekdays: k sessions span >= k + 2*(k//5) days
     if back + 2 * (back // 5) < params.staleness_days:
-        raise ConfigError(f"{wa}: lookback {params.lookback} sessions may span fewer calendar days than "
+        raise ConfigError(f"{src}: alpha.lookback {params.lookback} sessions may span fewer calendar days than "
                           f"staleness_days {params.staleness_days}; raise lookback")
-    r = _block(raw, "run", {"mode", "workers", "shard_days", "scheduler"}, where)
-    wr = f"{where}.run"
-    run = RunOptions(_get(r, "mode", str, wr, check=lambda v: v in RUN_MODES, hint=str(RUN_MODES)),
-                     _get(r, "workers", int, wr, default=4, check=lambda v: v >= 1),
-                     _get(r, "shard_days", int, wr, default=7, check=lambda v: v >= 1),
-                     _get(r, "scheduler", str, wr, default="processes", check=lambda v: v in SCHEDULERS))
-    lat = _block(raw, "latency", {"history_days", "days", "warmup_runs", "repetitions", "threads", "fresh_process"},
-                 where, optional=True)
-    wl = f"{where}.latency"
+    r = take(top["run"], ("mode",), "run.", src, optional=("workers", "shard_days", "scheduler"))
+    run = RunOptions(typed(r["mode"], str, "run.mode", src, choices=RUN_MODES),
+                     typed(r.get("workers", 4), int, "run.workers", src, low=1),
+                     typed(r.get("shard_days", 7), int, "run.shard_days", src, low=1),
+                     typed(r.get("scheduler", "processes"), str, "run.scheduler", src, choices=SCHEDULERS))
+    lat = None if "latency" not in top else take(
+        top["latency"], ("history_days", "days", "repetitions"), "latency.", src,
+        optional=("warmup_runs", "threads", "fresh_process"))
     latency = None if lat is None else LatencyOptions(
-        _get(lat, "history_days", int, wl, check=lambda v: v >= 0), _get(lat, "days", int, wl, check=lambda v: v >= 1),
-        _get(lat, "warmup_runs", int, wl, default=1, check=lambda v: v >= 0),
-        _get(lat, "repetitions", int, wl, check=lambda v: v >= 1), _get(lat, "threads", int, wl, default=1,
-                                                                          check=lambda v: v >= 1),
-        _get(lat, "fresh_process", bool, wl, default=True))
-    return MultivalueConfig(path, _get(raw, "profile", str, where), rel("fixture"), rel("work_dir"), rel("out_dir"),
-                            mock, params, run, latency)
+        typed(lat["history_days"], int, "latency.history_days", src, low=0),
+        typed(lat["days"], int, "latency.days", src, low=1),
+        typed(lat.get("warmup_runs", 1), int, "latency.warmup_runs", src, low=0),
+        typed(lat["repetitions"], int, "latency.repetitions", src, low=1),
+        typed(lat.get("threads", 1), int, "latency.threads", src, low=1),
+        typed(lat.get("fresh_process", True), bool, "latency.fresh_process", src))
+    return MultivalueConfig(
+        path, typed(top["profile"], str, "profile", src),
+        path_of(top["fixture"], "fixture", src, base=base),
+        path_of(top["work_dir"], "work_dir", src, base=base),
+        path_of(top["out_dir"], "out_dir", src, base=base),
+        mock, params, run, latency)
