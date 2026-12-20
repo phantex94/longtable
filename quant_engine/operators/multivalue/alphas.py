@@ -30,8 +30,6 @@ def resolve_how(how: str) -> str | Callable:
         return how
     if how.startswith(CUSTOM_PREFIX):
         module, _, name = how[len(CUSTOM_PREFIX):].partition(":")
-        if module == "quant_engine.multivalue.alphas":  # Published YAML and Alpha metadata
-            module = __name__
         try:
             return getattr(importlib.import_module(module), name)
         except (ImportError, AttributeError) as exc:
@@ -84,8 +82,3 @@ def load_multivalue_alpha(name: str, *, overrides: dict | None = None, folder: P
     if "aggregates" in raw.get("params", {}):
         check_aggregates(raw["params"]["aggregates"])
     return type(alpha)(parse_meta(raw, str(json_path)))
-
-
-def load_multivalue_alphas(names: tuple[str, ...], folder: Path = ALPHAS_DIR) -> tuple[Alpha, ...]:
-    """Load the named TC04 Alphas in order from their individual .py + .json files."""
-    return tuple(load_multivalue_alpha(name, folder=folder) for name in names)

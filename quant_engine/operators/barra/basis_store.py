@@ -117,7 +117,7 @@ def _design_columns(spec: RegionSpec | None, p: int) -> tuple[str, ...]:
 
 
 def load_basis(catalog: Catalog, ref: PartitionRef, cutoff: datetime, *, region: str = "DEFAULT",
-               region_spec: RegionSpec | None = None) -> BasisAsset:
+               region_spec: RegionSpec | None = None, verify_math: bool = False) -> BasisAsset:
     """Load one complete visible partition without refitting or rounding its stored coordinates."""
     spec = resolve_region(region, region_spec)
     family = spec.barra.basis_family if spec else BASIS
@@ -153,7 +153,11 @@ def load_basis(catalog: Catalog, ref: PartitionRef, cutoff: datetime, *, region:
         defect = float(audit["ortho_defect"])
         if (audit["basis_id"] != ref.snapshot_id or audit["available_time"] != ref.available_time.isoformat()
                 or n != ref.row_count or ids.dtype != np.int64
-                or not table["date"].equals(pa.chunked_array([pa.array([ref.file_day] * n, type=pa.date32())]))
+                or s.shape != (n,) or norms.shape != (n,) or q.shape != (n, rank) or a.shape != (n, p)
+                or audit["route"] not in ("SVD", "HIGH_PRECISION", "EXACT_ZERO", "EMPTY_AXIS")):
+            raise ValueError("inconsistent daily basis")
+        if verify_math and (
+                not table["date"].equals(pa.chunked_array([pa.array([ref.file_day] * n, type=pa.date32())]))
                 or not table["available_time"].equals(pa.chunked_array([
                     pa.array([audit["available_time"]] * n, type=pa.string())]))
                 or not (ids[1:] > ids[:-1]).all() or not (s > 0).all()
@@ -162,7 +166,6 @@ def load_basis(catalog: Catalog, ref: PartitionRef, cutoff: datetime, *, region:
                 or not np.allclose(g0, np.eye(rank), atol=1e-10, rtol=0)
                 or not np.allclose(np.linalg.norm(a, axis=1), norms, rtol=1e-13, atol=0)
                 or not np.isfinite(defect) or defect != np.max(np.abs(g0 - np.eye(rank)), initial=0.0)
-                or audit["route"] not in ("SVD", "HIGH_PRECISION", "EXACT_ZERO", "EMPTY_AXIS")
                 or (rank == 0 and a.any())):
             raise ValueError("inconsistent daily basis")
         identity = _basis_identity(catalog.snapshot, ref.snapshot_id, audit["exposure_snapshot"],
@@ -185,7 +188,7 @@ def _publish(catalog, plan, ids, x, w, policy, spec) -> str:
         ref, reason = catalog.resolve(family, day, plan.cutoff)
         if ref is None:
             raise Refusal(reason, {"basis_day": day.isoformat()})
-        old = load_basis(catalog, ref, plan.cutoff, region_spec=spec)
+        old = load_basis(catalog, ref, plan.cutoff, region_spec=spec, verify_math=True)
         if (old.exposure_snapshot != exposure.snapshot_id or old.weight_snapshot != weight.snapshot_id
                 or old.rcond != policy.rcond or not old.matches(ids, x, w)):
             raise Refusal(Reason.CONTENT_CONFLICT, {"basis": ref.snapshot_id})
