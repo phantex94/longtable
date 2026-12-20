@@ -37,6 +37,19 @@ python -m quant_engine backfill -c configs/pipeline/tiny.yaml --start 2020-01-02
 python -m quant_engine access workload -c configs/access/workload_tiny.yaml --dry-run
 ```
 
+### AMS Regional Dataset & Production Backfill
+
+Generate a tiny regional dataset (with `dataset.json`, committed Parquet partitions, and Stage 0 persisted `DI-2` `barra/basis`), validate the production manifest against `registry_index.json`, and run a regional `L1 -> L2 -> L3` backfill (`prod_state.json` written to `<work_dir>/prod_state.json`):
+
+```bash
+python -m quant_engine mock dataset --region JP --out data/ams/datasets/JP --dry-run
+python -m quant_engine prod plan -c configs/prod/jp_tiny.yaml --dry-run
+python -m quant_engine prod backfill -c configs/prod/jp_tiny.yaml --start 2020-01-06 --end 2020-01-09 --dry-run
+```
+
+- **`dataset.json`**: declares `schema_version`, `region`, `snapshot`, `calendar`, `families`, `partitions`, `barra_basis_family` (`di_shift_back_days == 1` enforced), and default `use_days`. Loaded via `quant_engine.ams.open_dataset(...)`.
+- **`registry_index.json`**: unified cross-region index (`backends`, `alphas`, `fields`, `by_tag`) synced by `alpha submit` or lazily built on `prod plan|daily|backfill`.
+
 For full realistic benchmark runs (`TC-B1..B6`), use `configs/access/workload_realistic.yaml` only on hardware with sufficient RAM/disk (`raw_budget_mb: 1024`, `workers: 4`).
 For backfill `FALLBACK` triage, inspect `<work_dir>/store/alpha/fallback.jsonl` beside `receipts.jsonl` (see [daily-production.md](daily-production.md) and `quant_engine/README.md`).
 
@@ -46,7 +59,7 @@ For backfill `FALLBACK` triage, inspect `<work_dir>/store/alpha/fallback.jsonl` 
 - **Splitting correlated variants into `K` separate backfills**: multiplies Parquet scans, alignment maps, and receipts by `K`.
 - **Unpinned BLAS/Polars threads inside Dask processes**: causes CPU oversubscription and degrades wall time.
 - **Omitting `release_engine(eng)`**: retains `DataAccess` rings and `Engine <-> Planner` cycles inside worker processes, causing RSS creep across arms/shards.
-- **Ignoring `parity_ok` vs `bitwise_ok`**: contiguous sharded runs must verify semantic + mask exactness separately from strict bitwise equality.
+- **Treating `bitwise_equal` / `bitwise_ok` as a release gate**: `O2` is closed — unified equivalence verifies exact semantic/key/status/mask + numeric tolerance + cross-sectional **Pearson** correlation (`>= 0.999999`), while `bitwise_equal` / `bitwise_ok` is diagnostic-only. Production release stays gated on `D1` (`max_fallback_depth`).
 
 ## Supplementary Wiki (Researcher Path)
 

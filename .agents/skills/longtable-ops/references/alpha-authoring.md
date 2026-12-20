@@ -64,14 +64,45 @@ Use `ctx.read_multi("family", fields=None, view="asof"|"history", staleness_days
 - **Avoid wasteful `np.concatenate` 3D panel copies** inside `compute(ctx)` — use `series.tail(L)` / `series.last()` read-only views and channel slices directly (see `quant_engine/eval/access/workload_alphas.py`).
 - **Avoid mutating cached arrays**: arrays backing shared `AlignedSeries` are marked read-only (`write=False`).
 
-## Verify a New Alpha
+## Structured `outputs`, Controlled Tags & `alpha_dictionary.json`
+
+Declare output columns as structured objects `{name, dtype, semantic, tags}` in `alpha.json` (plain string lists remain valid for simple alphas). Tags are validated fail-closed against the **4 controlled facets** in `configs/taxonomy/tags.yaml`:
+
+- `data_source_type` (e.g., `price_volume`, `fundamental_financial`, `analyst_estimate`, `short_interest`, ...)
+- `economic_driver` (e.g., `behavioral_momentum`, `liquidity_microstructure`, `earnings_revision`, ...)
+- `horizon` (e.g., `intraday`, `daily`, `weekly`, `monthly`, `quarterly`, ...)
+- `signal_style` (e.g., `momentum`, `reversal`, `residual`, `cross_sectional`, `composite`, ...)
+
+Downstream L2/L3 fields inherit tags from declared upstream parent fields and merge them with their own declared tags in `alpha_dictionary.json` (written atomically beside `receipts.jsonl` with `groups`, `fields`, and `by_tag`).
+**Non-math invariant**: tags and `semantic` strings stay strictly **outside** math conflict keys (`specs.json` / `Receipt.key`) — re-tagging an alpha never triggers recomputation.
+
+## Projected L2 Reads (`pl.scan_parquet`)
+
+L2/L3 alphas must declare exact upstream columns in `reads` (e.g., `{"alpha": "jp_pv_multi", "fields": ["mom"]}`). `OutputStore.read(..., columns=...)` uses `pl.scan_parquet` column pruning so unrequested L1 columns (such as `vol_z`, `rev`) are never materialized on disk read.
+
+## Per-Region Backend Layout & `alpha submit`
+
+AMS organizes approved and submitted alphas per market under `<backend>/alphas/<level>/<owner>__<name>/<version>/` with `region.yaml` at the backend root. Reference layout (`examples/mock_backend_JP/`):
+
+```text
+examples/mock_backend_JP/
+  region.yaml
+  production/prod_manifest.yaml
+  alphas/
+    L1/quant__jp_pv_multi/v1/{alpha.json, alpha.py, submission.json}
+    L2/quant__jp_mom_neut/v1/{alpha.json, alpha.py, submission.json}
+    L3/quant__jp_combo/v1/{alpha.json, alpha.py, submission.json}
+```
+
+Validate and submit an alpha into a regional backend (optionally syncing `registry_index.json` in the same step):
 
 ```bash
 python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml --dry-run
 python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml
+python -m quant_engine alpha submit --alpha <path/to/alpha.json> --backend <backend_dir> --owner <owner> --status submitted --index <registry_index.json>
 ```
 
-Inspect `work_dir/alpha_check.json` for PIT late-row ledger, mode parity (`full`, `incremental`, `independent`), coverage/outlier/lag-1 quality, and `raw_budget_mb` recommendation.
+Inspect `work_dir/alpha_check.json` for PIT late-row ledger, mode parity (`full`, `incremental`, `independent`), unified numeric + cross-sectional **Pearson** correlation (`O2` closed), coverage/outlier/lag-1 quality, and `raw_budget_mb` recommendation.
 
 ## Supplementary Wiki (Researcher Path)
 
