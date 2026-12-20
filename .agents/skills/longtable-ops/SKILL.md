@@ -8,6 +8,16 @@ description: Unified Scenario Analyzer and Router for LongTable Quant Engine ope
 Single unified entry point for all `quant_engine` workflows.
 **Do NOT load every reference file.** Extract the intake signals below, apply the sizing formulas, and load **ONLY 1–2 matching sub-spaces** under `references/`.
 
+## 0. Quick Operation Playbooks
+
+| Workflow | Load Sub-Space | Primary Entry / Artifacts |
+|---|---|---|
+| **Incremental Dump / Daily Update** | [references/daily-production.md](references/daily-production.md) | `daily --date D`, `prod daily --date D`, `barra dump`, `multivalue daily --date D`, `prod_state.json` |
+| **Write, Tag & Submit Alpha** | [references/alpha-authoring.md](references/alpha-authoring.md) | `Alpha` + `ReadDecl`, structured `outputs`, `configs/taxonomy/tags.yaml`, `alpha_dictionary.json`, projected L2 `scan_parquet`, `examples/mock_backend_JP/`, `alpha check`, `alpha submit` |
+| **Combine Alphas with Ridge** | [references/matrix-projection-and-modeling.md](references/matrix-projection-and-modeling.md) | `ridge fit` / `infer` / `run`, expanding/rolling FIFO Gram, quarterly refit (`calendar_quarter_end`), multi-`lambda` `SeriesSpec`, `ModelPin` |
+| **Barra Decomposition** | [references/matrix-projection-and-modeling.md](references/matrix-projection-and-modeling.md) | Stage 0 persisted `DI-2` basis (`precompute_bases`), regional binding (`JP=63`, `TW=61`, `CN=47`), `decomp_mode` (`finite`/`nonzero`/`padding`), `bundle_mask`, `barra residualize` / `dump` / `evaluate` |
+| **Long Backfill / AMS Prod** | [references/research-backfill.md](references/research-backfill.md) | `backfill`, `mock dataset`, `dataset.json`, `registry_index.json`, `prod plan` / `daily` / `backfill`, `prod_state.json` |
+
 ## 1. Quick Intake Signals (Extract Before Routing)
 
 Capture these 5 signals from the user request (ask only if an omitted signal changes the topology):
@@ -50,7 +60,7 @@ python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alp
 | Write/refactor Alpha, `ReadDecl`, `with_values`, `xs_*`, `±inf` handling | [references/alpha-authoring.md](references/alpha-authoring.md) | Live M4 Pit-of-Success API (`ctx.read`, `ctx.align`, `ctx.emit(series.with_values(...))`, `inf_sanitized`) | Avoid `ctx.emit_rows` and wasteful `np.concatenate` 3D copies |
 | Export `[T, N, C]` / `memmap`, run `alpha check`, `open_context`, Barra, Ridge, Tree/MLP | [references/matrix-projection-and-modeling.md](references/matrix-projection-and-modeling.md) | Live M5 `project_panel(...)`, `alpha check`, `open_context`, Layer 2 Barra/Ridge & `Trainer`/`Predictor` | `project_panel` `110.7 ms` (`300x5000x10`); zero PIT leakage |
 | Modify `quant_engine/`, add module/operator/model, touch `fallback_logging.py`, run acceptance | [references/engine-maintenance.md](references/engine-maintenance.md) | 4-layer AST guard, sibling isolation, `fallback_logging.py`, `test_lifecycle.py`, `test_docs_cli.py`, `configs/acceptance/tiny.yaml` | 61/61 mandatory IDs; no upward/sibling imports |
-| Unknown command, YAML schema, `--dry-run`, JSON run record, stderr vs stdout, exit codes | [references/cli-context-map.md](references/cli-context-map.md) | 13 live CLI commands (25 paths), `guide`, 25 job YAMLs and 3 region declarations, `--help` epilogues | Use CLI `--dry-run` before reading large modules |
+| Unknown command, YAML schema, `--dry-run`, JSON run record, stderr vs stdout, exit codes | [references/cli-context-map.md](references/cli-context-map.md) | 14 live CLI commands (30 paths), `guide`, 30 YAMLs (`configs/prod/jp_tiny.yaml`, `configs/taxonomy/tags.yaml`, 3 regions), `--help` epilogues | Use CLI `--dry-run` before reading large modules |
 
 ### Common Cross-Scenario Pairings (Max 2 Files)
 - "Write a 120d rolling alpha and backfill 3 years" -> `alpha-authoring.md` + `research-backfill.md`
@@ -62,8 +72,8 @@ python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alp
 
 Before reading large source files (`config.py`, `benchmark.py`, `workload.py`), query the CLI:
 
-1. `python -m quant_engine guide commands` — live list of all 13 commands and example configs.
-2. `python -m quant_engine guide configs` — shipped YAMLs under `configs/` grouped by command.
+1. `python -m quant_engine guide commands` — live list of all 14 commands (including `prod`, `alpha submit`, `mock dataset`) and example configs.
+2. `python -m quant_engine guide configs` — all 30 shipped YAMLs under `configs/` grouped by command.
 3. `python -m quant_engine guide layers` — 4-layer dependency rules and sibling isolation.
 4. `python -m quant_engine pipeline -c configs/pipeline/tiny.yaml --dry-run` — zero-side-effect YAML check (`exit 2` names `<file>: <dotted.field>`).
 
@@ -80,7 +90,7 @@ Stop and correct course immediately if any of the following is proposed:
 - **Never** exceed the lean code budget (`<= 300` net `quant_engine/` LOC, `<= 150` net `tests/` LOC per typical PR), build multi-file mini-frameworks, or add speculative crash-recovery suites / legacy dual-format shims / redundant parallel ledgers unless asked.
 - **Never** put controlled tags (`configs/taxonomy/tags.yaml`, `alpha_dictionary.json`) into math conflict keys (`specs.json` / `Receipt.key`), copy flat per-day arrays or `origin_inputs` into `receipts.jsonl`, or materialize unrequested L1 columns on L2/L3 `scan_parquet` reads.
 - **Never** run full slow suites or 3-minute `acceptance tiny` on ordinary PRs when targeted `pytest -q -m "not slow"` + `test_architecture_layers.py` / `test_docs_cli.py` / `test_agent_ops.py` suffices (reserve full suites for Layer 0 PIT/storage core changes or milestone releases).
-- **Never** treat `fallback.jsonl` as visibility authority — `receipts.jsonl` is authoritative; replay logs `FALLBACK reuse count=N` and never reconstructs missing audit lines.
+- **Never** treat `fallback.jsonl` as visibility authority — `receipts.jsonl` is authoritative; fallback logging uses stdlib `logging` (`quant_engine.fallback`, not Loguru), and replay logs `FALLBACK reuse count=N` without reconstructing missing audit lines.
 - **Never** overwrite `results/REPORT.md`, modify seed data / reference oracles / acceptance thresholds, or commit local paths, hostnames, internal IDs, or hashes.
 
 ## 6. Authoritative Deep Specs & Supplementary Wiki

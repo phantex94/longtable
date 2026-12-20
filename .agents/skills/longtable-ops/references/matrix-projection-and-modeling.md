@@ -4,7 +4,7 @@ Use when inspecting live PIT windows, checking alpha quality, exporting committe
 
 ## 1. Live M5 `alpha check` (Layer 3)
 
-Runs three isolated Engine paths (`full`, `incremental`, `independent`), compares receipts/keys/masks/numeric diffs/Spearman correlation/bitwise equality, audits PIT late-row drops, checks output quality (observed/filled/absent/NaN, 5-sigma outliers, lag-1 Pearson autocorrelation), and estimates `raw_budget_mb`.
+Runs three isolated Engine paths (`full`, `incremental`, `independent`), compares receipts/keys/masks/numeric diffs/cross-sectional **Pearson** correlation (`>= 0.999999`, `O2` closed)/bitwise equality (`bitwise_equal` is diagnostic-only), audits PIT late-row drops, checks output quality (observed/filled/absent/NaN, 5-sigma outliers, lag-1 Pearson autocorrelation), and estimates `raw_budget_mb`.
 
 ```bash
 python -m quant_engine alpha check -c configs/alpha/check_tiny.yaml --dry-run
@@ -52,17 +52,38 @@ print(panel.values.shape, panel.present.sum())
 
 ## 3. Layer 2 Existing Models & Operators
 
-| Case | CLI Commands | Configs | Contract Highlights |
-|---|---|---|---|
-| **LT-TC01 Barra** | `barra residualize \| dump \| evaluate` | `configs/barra/{tiny,dev,realistic}.yaml` | Per-column mask; positive weights; computed `G0=Q^T Q`; never hide rank loss with ill-conditioned Gram pseudoinverse; stable SVD / quarantine |
-| **LT-TC02 Ridge** | `ridge fit \| infer \| run` | `configs/ridge/{tiny,dev,realistic}.yaml` | Common valid rows; sum-loss, no intercept, `lambda` once at solve; 5d label, clock gap 6, 512d warmup, quarterly refit; `infer` never reads labels/weights/Gram and requires an effective model pin |
+### A. Barra Decomposition (`quant_engine/operators/barra/`, LT-TC01)
+
+- **Stage 0 persisted `DI-2` basis (`precompute_bases`)**: computes and persists immutable Parquet partitions (sorted IDs, `sqrt_w`, `Q`, weighted design, row norms, footer bindings) once per risk file day (`barra/basis` for `DEFAULT`, `barra/<REGION>/basis` for named markets). L2 reads the committed basis from two trading sessions before `DI`; missing/late/uncommitted basis triggers whole-group `FALLBACK` (`UNAVAILABLE` if no predecessor).
+- **Regional binding (`configs/regions/`)**: `JP` (`BARRA_JPE4`, **63** factors), `TW` (`BARRA_TWE`, **61** factors), `CN` (`BARRA_CNE`, **47** factors). Ordered exposure columns are verified before projection and on persisted basis load.
+- **L2 matrix-bundle policy**:
+  - `decomp_mode`: `finite` (default; includes finite values including zero), `nonzero` (omits both signs of zero; `zero_output: preserve_zero|nan`), `padding` (fills missing cells with zero and projects the full legal risk axis together).
+  - `bundle_mask`: `per_column` (default; groups identical valid masks for B2/B3) or `common_intersection` (uses rows valid across every column).
+- **Numerical routes & safety**: `DIRECT`, `COMPLEMENT`, `SVD`, `HIGH_PRECISION`, `EMPTY`, `EXACT_ZERO`, `COLLINEAR_ZERO` (certified weighted residual `<= collinear_tol` clamped to exact zero with warning), `UNDERDETERMINED` (nonempty sample with `<= rank` rows yields all NaNs), `QUARANTINE` (fail closed; never hides rank loss with ill-conditioned Gram pseudoinverse).
 
 ```bash
+python -m quant_engine barra residualize -c configs/barra/tiny.yaml --dry-run
+python -m quant_engine barra dump -c configs/barra/tiny.yaml --dry-run
 python -m quant_engine barra evaluate -c configs/barra/tiny.yaml --dry-run
+```
+
+### B. Combine Alphas with Ridge (`quant_engine/models/ridge/`, LT-TC02)
+
+- **Expanding / rolling FIFO Gram**: maintains daily `J_t = Z^T W Z` (`Z = [X, 1, y]`) on common valid finite rows with `w > 0`; window updates use FIFO contribution-key add/remove (`S_new = S_old + sum(enter) - sum(leave)`) verified against canonical reduction (`atol=1e-8`, `rtol=1e-10`).
+- **Schedule & multi-`lambda` `SeriesSpec`**: sum-loss, no intercept, `lambda` added once at Cholesky solve (`(G + lambda I) beta = h`). Multiple `SeriesSpec(mode, lam)` series (e.g., `expanding` and `rolling` across different `lambda` values) share the same daily `J_t`. `dev`/`realistic` profiles use **quarterly refit** (`refit_rule: calendar_quarter_end`, 5d label, clock gap 6, 512d warmup).
+- **Inference isolation & `ModelPin`**: `infer` resolves the latest committed `ModelPin` via `ModelBook.model_for(series, use_day)`, never reads labels/weights/Gram, and falls back (`model_not_ready`) while a fit anchor is pending (`UNAVAILABLE` before the first anchor).
+
+```bash
+python -m quant_engine ridge fit -c configs/ridge/tiny.yaml --dry-run
+python -m quant_engine ridge infer -c configs/ridge/tiny.yaml --dry-run
 python -m quant_engine ridge run -c configs/ridge/tiny.yaml --dry-run
 ```
 
-## 4. Extending with Future Models (Tree / MLP)
+## 4. Extending with Future Models (Tree / MLP Roadmap)
+
+Planned Layer 2 model packages reuse `quant_engine.lifecycle` (`Trainer` / `Predictor` / `ModelBook`):
+- **Tree models** (CatBoost / XGBoost / LightGBM): expanding window with quarterly refit (`calendar_quarter_end`).
+- **L3 MLP**: expanding window over L2 alpha signals.
 
 Follow `docs/ARCHITECTURE_LAYERS.md` and the executable example in `tests/test_lifecycle.py`:
 

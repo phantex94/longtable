@@ -43,17 +43,38 @@ summary = run_groups_dask(
 summary = run_groups(eng, groups, day, read_mode="shared_day")
 ```
 
+## Incremental Dump & Daily Production Recipes
+
+Use these CLI entries for single-day updates, AMS production runs, and Parquet exports (all validated with `--dry-run`):
+
+```bash
+# Combined Barra + Ridge chain single-day incremental update
+python -m quant_engine daily -c configs/pipeline/tiny.yaml --date 2020-01-10 --dry-run
+
+# AMS regional production: validate manifest against registry_index.json, update prod_state.json, run L1 -> L2 -> L3
+python -m quant_engine prod plan -c configs/prod/jp_tiny.yaml --dry-run
+python -m quant_engine prod daily -c configs/prod/jp_tiny.yaml --date 2020-01-06 --dry-run
+
+# Incremental Barra store export (requested output_group, snapshot, operator_version; checks key uniqueness)
+python -m quant_engine barra dump -c configs/barra/tiny.yaml --dry-run
+
+# TC04 analyst EPS multi-value single-day incremental update
+python -m quant_engine multivalue daily -c configs/multivalue/tiny.yaml --date 2020-01-10 --dry-run
+```
+
+- **`prod_state.json`**: written atomically to `<work_dir>/prod_state.json` on every `prod plan|daily|backfill` call; records `region`, `manifest`, `registry_index`, `store`, resolved `alphas`, `status`, `last_action`, `last_days`, and `status_counts`.
+- **Store isolation**: AMS production writes into `region_store_root(<work_dir>/store, region)` (`store/<region>/alpha`), so receipts and `fallback.jsonl` never mix across markets.
+
 ## CLI Commands
 
 ```bash
 python -m quant_engine guide sizing --tickers 5000 --days 1 --backdays 120 --alphas 50 --kernel-ms 80 --ram-gb 32
-python -m quant_engine daily -c configs/pipeline/tiny.yaml --date 2020-01-10 --dry-run
 python -m quant_engine access workload -c configs/access/workload_tiny.yaml --dry-run
 ```
 
 ## Fallback Observability & Triage
 
-Each newly committed alpha `FALLBACK` emits one isolated Loguru `WARNING` on the committing process's stderr (`quant_engine/utils/fallback_logging.py`) and appends one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`). CLI stdout stays JSON. Replay/reuse emits one `FALLBACK reuse count=N` summary (`INFO` on stderr) and appends nothing; planning and ordinary sparse carry-in are silent.
+Each newly committed alpha `FALLBACK` emits one isolated stdlib `logging` `WARNING` on the committing process's stderr (`quant_engine.fallback`, `quant_engine/utils/fallback_logging.py`) and appends one UTF-8 JSON line to `fallback.jsonl` beside `receipts.jsonl` (`<work_dir>/store/alpha/fallback.jsonl` for `pipeline`/`daily`/`backfill`). CLI stdout stays JSON. Replay/reuse emits one `FALLBACK reuse count=N` summary (`INFO` on stderr) and appends nothing; planning and ordinary sparse carry-in are silent.
 
 ```bash
 events="$work_dir/store/alpha/fallback.jsonl"
