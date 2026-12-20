@@ -134,6 +134,10 @@ Raw Barra Exposure：
 
 独立绑定 basis_id、Barra 版本、权重版本与缓存 G₀。
 
+[当前实现及可运行示例](../quant_engine/operators/barra/README.md) 使用 `precompute_bases` 将每日完整截面写入单个 Parquet 文件。文件包含 Q、√w、加权设计及行范数，页脚记录实际 G₀、奇异值比例、秩和来源版本。L1 可按原始输入复用一致的基底，L2 的 `barra_neutralize_spec` 将当日 L1 矩阵与前两个交易日的基底组合。
+
+默认 `finite` 纳入零值，`nonzero` 排除零值，`padding` 将缺失项补零后在完整风险截面投影。可按列分组或使用整组交集。求解前按各列有效样本的最大绝对值缩放，求解后恢复单位。非空样本数不超过基底秩时返回 `UNDERDETERMINED` 和全列 NaN。近共线的已认证残差以 `COLLINEAR_ZERO` 记录并精确置零。
+
 Raw Alpha LongTable：
 
 | Date | ID | Alpha A | Alpha B |

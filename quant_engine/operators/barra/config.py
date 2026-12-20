@@ -1,7 +1,4 @@
-"""Barra run config: one YAML file -> one validated, frozen BarraConfig (no hidden defaults).
-
-Every field is required; unknown or mistyped keys are refused with the dotted field name.
-"""
+"""Validate Barra YAML, preserving Policy defaults for optional decomposition controls."""
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
@@ -16,6 +13,7 @@ ALL_PATHS = ("B0", *PATHS)
 MASK_CASES = ("shared", "independent", "high_leverage_missing", "empty", "exact_zero", "rank_deficient",
               "near_threshold")
 SCENARIOS = ("base", "timing", "invalid")
+DECOMPOSITION_OPTIONS = ("decomp_mode", "bundle_mask", "zero_output", "mask_back_padded", "collinear_tol")
 
 
 @dataclass(frozen=True)
@@ -101,9 +99,14 @@ def parse_config(raw: dict, src: str = "<dict>") -> BarraConfig:
     tm = _take(top["timing"], ("paths", "warmup_runs", "repetitions"), "timing.", src)
     dk = _take(top["dask"], ("workers", "shard_days", "threads_per_worker"), "dask.", src, optional=("block_days",))
     dk_bd = None if dk.get("block_days") is None else _typed(dk["block_days"], int, "dask.block_days", src, low=1)
-    pol_keys = tuple(f.name for f in fields(Policy))
-    pol = _take(top["policy"], pol_keys, "policy.", src)
-    policy = Policy(**{k: _typed(pol[k], type(getattr(Policy(), k)), f"policy.{k}", src) for k in pol_keys})
+    required = tuple(f.name for f in fields(Policy) if f.name not in DECOMPOSITION_OPTIONS)
+    pol = _take(top["policy"], required, "policy.", src, optional=DECOMPOSITION_OPTIONS)
+    defaults = Policy()
+    values = {k: _typed(v, type(getattr(defaults, k)), f"policy.{k}", src) for k, v in pol.items()}
+    try:
+        policy = Policy(**values)
+    except ValueError as exc:
+        raise ConfigError(f"{src}: policy.{exc}") from exc
     return BarraConfig(
         source=src, profile=profile, seed=_typed(top["seed"], int, "seed", src),
         work_dir=_path(top["work_dir"], "work_dir", src), out_dir=_path(top["out_dir"], "out_dir", src),

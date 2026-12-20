@@ -175,8 +175,8 @@ def test_small_empty_and_exact_zero_statuses():
     basis = basis_of(x, w)
     res = residualize(basis, y, path="B3", policy=POLICY, cache=FactorCache())
     c0, c1, c2 = res.columns
-    assert c0.route == "SVD" and c0.rank == 3 and c0.n_valid == 3
-    np.testing.assert_allclose(res.residual[:3, 0], 0.0, atol=1e-12)
+    assert c0.route == "UNDERDETERMINED" and c0.rank == basis.rank and c0.n_valid == 3
+    assert np.isnan(res.residual[:, 0]).all()
     assert c1.route == "EMPTY" and np.isnan(res.residual[:, 1]).all()
     assert c2.route == "DIRECT"
     zero = basis_of(np.zeros((50, 5)), w)

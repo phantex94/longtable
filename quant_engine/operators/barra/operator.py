@@ -1,8 +1,4 @@
-"""Barra residualization as an Engine L1 Operator (paths B0..B3) with a per-day report sidecar.
-
-Axis: union of exposure, weight and alpha ids; basis on the legal risk rows;
-output rows = alpha ids (non-intersection NaN). Uncertified columns quarantine the group.
-"""
+"""Barra residualization over raw L1 inputs or same-day alpha bundles and a lagged L2 basis."""
 from __future__ import annotations
 
 import time
@@ -12,10 +8,11 @@ import numpy as np
 
 from ...access import Alpha, AlphaMeta, FamilyRegistry, ReadDecl
 from ...records import AlphaSpec, DayPlan, Operator, Reason, Refusal
-from .basis import Basis, Policy, legal_axis, prepare_basis
-from .kernel import FactorCache, KernelResult, residualize
+from .basis import Basis, LegacyPolicy, Policy, prepare_basis
+from .basis_store import BASIS, EXPOSURE, WEIGHT, BasisAsset, load_basis, risk_inputs
+from .kernel import FactorCache, KernelResult, decomposition_inputs, finish_decomposition, residualize
 
-EXPOSURE, WEIGHT, ALPHA = "barra/exposure", "barra/weight", "barra/raw_alpha"
+ALPHA = "barra/raw_alpha"
 OPERATOR_NAME = "barra_residual"
 OPERATOR_VERSION = "1"
 
@@ -60,7 +57,10 @@ class BarraRunner:
         self.keep_arrays = keep_arrays
         self.bases: dict[str, tuple[Basis, tuple]] = {}
         self.reports: dict[str, DayReport] = {}
+        self.group_reports: dict[tuple[str, str], DayReport] = {}
         self.basis_builds = 0
+        self.basis_loads = 0
+        self.assets: dict[tuple, BasisAsset] = {}
 
     def alpha(self, *, p: int, m: int, name: str = "barra_residual", alpha_dataset: str = ALPHA,
               alpha_columns: tuple[str, ...] | None = None) -> BarraAlpha:
@@ -80,23 +80,66 @@ class BarraRunner:
             self.bases.pop(next(iter(self.bases)))
         return basis
 
-    def kernel(self, plan: DayPlan, ids: np.ndarray, x: np.ndarray, w: np.ndarray, y: np.ndarray,
-               in_alpha: np.ndarray, risk_present: np.ndarray, *, weight_present: np.ndarray | None = None):
-        """Residuals of one day on the context axis: (alpha ids, residual values [rows, M])."""
-        axis = legal_axis(x, w, risk_present, weight_present=weight_present)
-        identity = basis_identity(plan, int(axis.sum()), self.policy)
-        if self.path == "B0":
-            result = reference_path(x[axis], w[axis], y[axis], self.policy)
-            basis = None
-            basis_route, basis_rank, ortho_defect = "NONE", 0, 0.0
-            stage = {"basis_ms": 0.0, **result.stage_ms}
+    def asset(self, ctx, ref) -> BasisAsset:
+        """Share a committed basis across all groups of one frozen catalog in this worker."""
+        catalog = ctx.access.catalog
+        key = (catalog, catalog.manifest_version, ref)
+        if key not in self.assets:
+            asset = load_basis(catalog, ref, ctx.cutoff)
+            identity = asset.basis.identity
+            for cached in self.assets.values():
+                if cached.basis.identity == identity:
+                    fields = ("axis_ids", "sqrt_w", "weighted_x", "q", "g0")
+                    if any(not np.array_equal(getattr(asset.basis, f), getattr(cached.basis, f)) for f in fields):
+                        raise Refusal(Reason.CONTENT_CONFLICT, {"basis": identity, "cached_inputs": "differ"})
+            self.assets[key] = asset
+            self.basis_loads += 1
+            if len(self.assets) > BASIS_CACHE_DAYS:
+                self.assets.pop(next(iter(self.assets)))
+        return self.assets[key]
+
+    def raw_basis(self, ctx, ids, x, w) -> Basis:
+        """Use a matching precomputation only as a cache of the L1 plan's actual risk inputs."""
+        exposure, weight = (n.chosen[0] for n in ctx.plan.needs if n.spec.dataset in (EXPOSURE, WEIGHT))
+        catalog = ctx.access.catalog
+        if BASIS in ctx.access.registry and catalog.entries(BASIS, exposure.file_day):
+            ref, _ = catalog.resolve(BASIS, exposure.file_day, ctx.cutoff)
+            if ref is not None:
+                asset = self.asset(ctx, ref)
+                if (asset.exposure_snapshot == exposure.snapshot_id and asset.weight_snapshot == weight.snapshot_id
+                        and asset.rcond == self.policy.rcond and asset.matches(ids, x, w)):
+                    return asset.basis
+        return self.basis(basis_identity(ctx.plan, ids.size, self.policy), ids, x, w)
+
+    def kernel(self, ctx, alpha, axis, *, x=None, w=None, risk=None) -> np.ndarray:
+        """Return residuals on the context axis with NaNs outside the legal risk sample."""
+        plan, ids = ctx.plan, ctx.axis.ids
+        if risk is None:
+            y, in_alpha = alpha.values[-1], alpha.key_coverage[-1]
         else:
-            t0 = time.perf_counter()
-            basis = self.basis(identity, ids[axis], x[axis], w[axis])
-            t1 = time.perf_counter()
+            y, in_alpha = alpha.observed()[-1], alpha.domain[-1]
+        t0 = time.perf_counter()
+        basis = None
+        if risk is not None:
+            ref = plan.needs[0].chosen[0]
+            asset = self.asset(ctx, ref)
+            basis = asset.basis
+            if (asset.rcond != self.policy.rcond or not np.array_equal(basis.axis_ids, ids[axis])
+                    or not np.array_equal(basis.sqrt_w, risk.values[-1, axis, 0])):
+                raise Refusal(Reason.INVALID_INPUT, {"basis": ref.snapshot_id, "error": "axis or policy mismatch"})
+            if self.keep_arrays or self.path == "B0":
+                x, w = basis.weighted_x / basis.sqrt_w[:, None], basis.sqrt_w ** 2
+        elif self.path != "B0":
+            basis = self.raw_basis(ctx, ids[axis], x, w)
+        basis_ms = (time.perf_counter() - t0) * 1e3 if basis is not None else 0.0
+        if self.path == "B0":
+            result = reference_path(x, w, y[axis], self.policy)
+        else:
             result = residualize(basis, y[axis], path=self.path, policy=self.policy, cache=self.cache)
-            basis_route, basis_rank, ortho_defect = basis.route, basis.rank, basis.ortho_defect
-            stage = {"basis_ms": (t1 - t0) * 1e3, **result.stage_ms}
+        identity = basis.identity if basis else basis_identity(plan, int(axis.sum()), self.policy)
+        basis_route, basis_rank, ortho_defect = ((basis.route, basis.rank, basis.ortho_defect)
+                                                  if basis else ("NONE", 0, 0.0))
+        stage = {"basis_ms": basis_ms, **result.stage_ms}
         full = np.full(y.shape, np.nan)
         full[axis] = result.residual
         quarantined = [c for c in result.columns if c.route == "QUARANTINE"]
@@ -104,14 +147,15 @@ class BarraRunner:
                            int(axis.sum()), int(in_alpha.sum()), int((in_alpha & ~axis).sum()), ortho_defect,
                            result.counts, stage, [c.__dict__ for c in result.columns], bool(quarantined))
         if self.keep_arrays:
-            report.arrays = {"x": x[axis], "w": w[axis], "y": y[axis], "residual": result.residual,
+            report.arrays = {"x": x, "w": w, "y": y[axis], "residual": result.residual, "policy": self.policy,
                              "basis": basis, "axis_ids": ids[axis]}
         self.reports[report.use_day] = report
+        self.group_reports[plan.alpha, report.use_day] = report
         if quarantined:
             raise Refusal(Reason.INVALID_INPUT, {"numeric": "uncertified_columns",
                                                  "columns": [{"column": c.column, "note": c.note}
                                                              for c in quarantined]})
-        return ids[in_alpha], full[in_alpha]
+        return full
 
 
 def barra_meta(name: str, p: int, m: int, alpha_dataset: str = ALPHA,
@@ -127,7 +171,7 @@ def barra_meta(name: str, p: int, m: int, alpha_dataset: str = ALPHA,
 
 
 class BarraAlpha(Alpha):
-    """Reads exposure, weight and raw alpha through ctx; the basis uses the observed valid risk sample."""
+    """Read a declared L1 or L2 matrix and its risk inputs on a shared context axis."""
 
     def __init__(self, meta: AlphaMeta, runner: BarraRunner):
         super().__init__(meta)
@@ -136,19 +180,28 @@ class BarraAlpha(Alpha):
     def operator(self) -> Operator:
         return Operator(OPERATOR_NAME, f"{OPERATOR_VERSION}-{self.runner.path}", self.run, context=self.meta)
 
+    def spec(self, registry, params=()) -> AlphaSpec:
+        if isinstance(self.runner.policy, LegacyPolicy):
+            return super().spec(registry, (*params, ("path", self.runner.path)))
+        return super().spec(registry, (*params, ("path", self.runner.path), ("policy", self.runner.policy.label)))
+
     def compute(self, ctx) -> None:
-        exposure, weight, alpha = (ctx.read(r.source, fields=r.fields) for r in self.meta.reads)
-        w_raw = weight.values[-1][:, 0]
-        w_neg = weight.key_coverage[-1] & np.isfinite(w_raw) & (w_raw < 0)
-        if w_neg.any():
-            raise Refusal(Reason.INVALID_INPUT, {"barra": "negative_weight", "rows": int(w_neg.sum())})
-        # union coverage, no fill: the kernel selects its own legal sample (risk rows with w > 0)
-        exposure, weight, alpha = ctx.align(exposure, weight, alpha, coverage="union")
-        x, w, y = exposure.values[-1], weight.values[-1][:, 0], alpha.values[-1]
-        risk_present = exposure.key_coverage[-1] & weight.key_coverage[-1]
-        ids, values = self.runner.kernel(ctx.plan, ctx.axis.ids, x, w, y, alpha.key_coverage[-1], risk_present,
-                                         weight_present=weight.key_coverage[-1])
-        ctx.emit_rows(ids, values)
+        inputs = [ctx.read(r.source, fields=r.fields) for r in self.meta.reads]
+        padding = self.runner.policy.decomp_mode == "padding"
+        if self.meta.level == "L2":
+            # Both reads share the context axis. Union would replace the parent output domain.
+            alpha, risk = inputs
+            axis = risk.key_coverage[-1]
+            result = self.runner.kernel(ctx, alpha, axis, risk=risk)
+            if not padding:
+                ctx.emit(alpha.with_values(result))
+                return
+        else:
+            exposure, weight, alpha = ctx.align(*inputs, coverage="union")
+            axis, x, w = risk_inputs(exposure, weight)
+            result = self.runner.kernel(ctx, alpha, axis, x=x, w=w)
+        output = axis if padding else alpha.key_coverage[-1]
+        ctx.emit_rows(ctx.axis.ids[output], result[output])
 
 
 def reference_path(x, w, y, policy: Policy) -> KernelResult:
@@ -158,15 +211,24 @@ def reference_path(x, w, y, policy: Policy) -> KernelResult:
     t0 = time.perf_counter()
     out = np.full(y.shape, np.nan)
     cols = []
+    scaled, valid, scale = decomposition_inputs(y, policy)
+    counts_valid = valid.sum(axis=0)
+    rank = 0
+    if np.any((counts_valid > 0) & (counts_valid <= x.shape[1])):
+        singular = np.linalg.svd(np.sqrt(w)[:, None] * x, compute_uv=False)
+        rank = int(np.sum(singular > policy.rcond * singular[0]))
     for j in range(y.shape[1]):
         if x.shape[0] == 0:
             cols.append(ColumnReport(j, j, "EMPTY", 0, 0, 0.0, 0.0))
             continue
-        ref = raw_wls_residual(x, w, y[:, j], rcond=policy.rcond)
+        if 0 < counts_valid[j] <= rank:
+            cols.append(ColumnReport(j, j, "UNDERDETERMINED", int(counts_valid[j]), rank, 0.0, 0.0))
+            continue
+        ref = raw_wls_residual(x, w, scaled[:, j], rcond=policy.rcond)
         out[:, j] = ref.residual
         route = {"REFERENCE": "SVD"}.get(ref.status, ref.status)
         cols.append(ColumnReport(j, j, route, int(ref.mask.sum()), ref.rank, 0.0, 0.0, "raw_reference"))
-    routes = {}
+    routes = finish_decomposition(y, policy, out, cols, scaled, scale, np.sqrt(w))
     for c in cols:
         routes[c.route.lower()] = routes.get(c.route.lower(), 0) + 1
     counts = {"columns": y.shape[1], "mask_groups": y.shape[1], "factorizations": y.shape[1],
@@ -178,5 +240,17 @@ def barra_spec(registry: FamilyRegistry, runner: BarraRunner, *, p: int, m: int,
                name: str = "barra_residual", alpha_dataset: str = ALPHA,
                alpha_columns: tuple[str, ...] | None = None) -> AlphaSpec:
     """L1 output group: one residual column per raw alpha, all committed or fallen back together."""
-    return runner.alpha(p=p, m=m, name=name, alpha_dataset=alpha_dataset, alpha_columns=alpha_columns).spec(
-        registry, (("path", runner.path),))
+    return runner.alpha(p=p, m=m, name=name, alpha_dataset=alpha_dataset, alpha_columns=alpha_columns).spec(registry)
+
+
+def barra_neutralize_spec(registry: FamilyRegistry, runner: BarraRunner, parent_spec: AlphaSpec, *,
+                          name: str | None = None) -> AlphaSpec:
+    """Neutralize an entire same-DI L1 matrix against the committed basis from two sessions earlier."""
+    if isinstance(runner.policy, LegacyPolicy):
+        raise ValueError("legacy replay is limited to L1")
+    if parent_spec.level != "L1" or not parent_spec.outputs or registry[BASIS].di_shift_back_days != 1:
+        raise Refusal(Reason.INVALID_INPUT, {"barra": "requires L1 columns and a one-session basis shift"})
+    reads = (ReadDecl(parent_spec.name, parent_spec.outputs, kind="alpha"),
+             ReadDecl(BASIS, ("sqrt_w",), purpose="reference_risk"))
+    meta = AlphaMeta(name or f"{parent_spec.name}_neutral", OPERATOR_VERSION, "L2", parent_spec.outputs, reads)
+    return BarraAlpha(meta, runner).spec(registry)

@@ -152,7 +152,8 @@ receipts = run_use_day(engine, di)                         # all groups, L1 -> L
 - L1: `data_day = prev_td(DI, 1)`; per source `file_day = prev_td(data_day, di_shift_back_days)`.
 - A version is usable only if committed, `available_time <= cutoff(DI)` and complete (footer row count = manifest);
   among those the latest `(available_time, revision_id)` wins. Rows whose own `available_time` is later are dropped.
-- L2 reads L1, L3 reads L2, at the same use_day, `alpha_offset = 0`, no raw sources (the `Dag` refuses anything else).
+- L2 reads L1 and L3 reads L2 at the same use_day with `alpha_offset = 0`. L2 may also declare
+  `reference_risk` families. Their PIT clock starts one session before DI and applies each family's shift.
 - Sparse sources (`grain: sparse_event`) are an as-of carry-in up to their shifted file day; a missing or not-yet-known event never triggers a fallback, a known but corrupt one does. An as-of window of `lookback_sessions` rows that starts before the calendar is `history_window_incomplete`.
 
 ## Status vocabulary
@@ -237,7 +238,8 @@ order are shared in `quant_engine/lifecycle/`, R0..R4 benchmarks, the K sweep an
 `python -m quant_engine.acceptance --profile tiny|dev --case ridge`.
 
 ## Barra
-`quant_engine/operators/barra/` — see its README: Barra L1 operator (paths B0..B3); B4 Dask date blocks, YAML-driven
+[Barra](operators/barra/README.md) supports Stage 0 daily bases, L1 residualization, L2 bundles,
+B4 Dask date blocks, YAML-driven
 pipeline functions (`configs/barra/*.yaml`) and acceptance in `quant_engine/eval/barra/`.
 `python -m quant_engine.acceptance --profile tiny|dev --case barra`.
 

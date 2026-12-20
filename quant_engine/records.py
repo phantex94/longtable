@@ -56,13 +56,14 @@ RESERVED_OUTPUT_COLUMNS = frozenset({"use_day", "instrument_id", "segment_pos"})
 
 @dataclass(frozen=True)
 class SourceSpec:
-    """One raw dataset an alpha reads; shift is additional to alpha_offset."""
+    """One family read, shifted from the session before DI independently of parent reads."""
     dataset: str
     columns: tuple[str, ...]
     di_shift_back_days: int
     grain: str
     expected_update: str
     lookback_sessions: int = 0
+    purpose: Literal["read", "reference_risk"] = "read"
 
 
 @dataclass(frozen=True)

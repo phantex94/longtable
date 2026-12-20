@@ -81,6 +81,8 @@ def evidence_rows(out: Path, grid_exit: int | None, grid_dir: Path | None = None
         ok = (bool(par.get("passed")) and not par.get("after_code_uncommitted")
               and numeric and exit_ok and base_ok and after_ok)
         notes = f"{par.get('stores', 0)} stores, base {str(par.get('base_rev', ''))[:12]} -> {str(par.get('after_rev', ''))[:12]}"
+        if par.get("barra_contract"):
+            notes += f"; fixed Barra contract={par['barra_contract']}"
         if par.get("after_code_uncommitted"):
             notes += f"; uncommitted code {par['after_code_uncommitted']}"
         if not exit_ok:

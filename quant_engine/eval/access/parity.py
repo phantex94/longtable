@@ -50,10 +50,17 @@ def run_cases(code_root: Path, out_root: Path, fixtures: Path) -> dict:
         from quant_engine.ridge.lab import run_pipeline
     from quant_engine.records import TrainingNeed
     out_root.mkdir(parents=True, exist_ok=True)
-    (out_root / "schema.json").write_text(json.dumps({"bindings": hasattr(TrainingNeed, "cutoff_key")}))
+    schema = {"bindings": hasattr(TrainingNeed, "cutoff_key")}
+    prior = out_root.parent / "runs_before" / "schema.json"
+    if out_root.name == "runs_after" and prior.is_file():
+        schema["barra_contract"] = json.loads(prior.read_text())["barra_contract"]
     seconds = {}
     for profile in ("tiny", "dev"):
         cfg = barra_cfg(code_root / "configs" / "barra" / f"{profile}.yaml")
+        contract = "bundle" if hasattr(cfg.policy, "decomp_mode") else "legacy"
+        if schema.setdefault("barra_contract", contract) != contract:
+            from quant_engine.operators.barra.basis import LegacyPolicy
+            cfg = replace(cfg, policy=LegacyPolicy(**asdict(cfg.policy)))
         variants = [v for v in cfg.variants if profile == "tiny" or v.name in BARRA_DEV_VARIANTS]
         for v in variants:
             fx = _fixture(code_root, fixtures, "barra", profile, v.scenario, v.mask_case, v.coverage)
@@ -72,6 +79,7 @@ def run_cases(code_root: Path, out_root: Path, fixtures: Path) -> dict:
                 t0 = time.perf_counter()
                 run_pipeline(replace(cfg, fixture=fx, out=out, run=replace(cfg.run, mode=mode)))
                 seconds[f"ridge/{profile}/{scenario}/{mode}"] = round(time.perf_counter() - t0, 3)
+    (out_root / "schema.json").write_text(json.dumps(schema))
     (out_root / "seconds.json").write_text(json.dumps(seconds, indent=2))
     return seconds
 
@@ -173,11 +181,12 @@ def main(argv=None) -> int:
         subprocess.run([sys.executable, "-P", str(Path(__file__).resolve()), "--base-rev", base_rev,
                         "--work", str(work), "--side", side, "--code-root", str(root)], cwd=root, env=env,
                        check=True)
-    legacy = not json.loads((work / "runs_before" / "schema.json").read_text())["bindings"]
+    schema = json.loads((work / "runs_before" / "schema.json").read_text())
+    legacy = not schema["bindings"]
     rows = compare_runs(work / "runs_before", work / "runs_after", legacy=legacy)
     seconds = {s: json.loads((work / f"runs_{s}" / "seconds.json").read_text()) for s in ("before", "after")}
     report = summarize(rows, args.atol)
-    report.update(legacy_binding_schema=legacy, base_rev=base_rev, after_rev=head,
+    report.update(barra_contract=schema["barra_contract"], legacy_binding_schema=legacy, base_rev=base_rev, after_rev=head,
                   after_code_uncommitted=code_dirty.splitlines(), threads=env_note, seconds=seconds)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2))

@@ -6,8 +6,8 @@ from datetime import date
 from pathlib import Path
 
 from ..catalog import Catalog
-from ..planner import resolve_day
-from ..records import Reason, Refusal, Status
+from ..planner import Dag, Planner, resolve_day, validate_sources
+from ..records import DayPlan, Reason, Refusal, Status
 from ..storage import OutputStore
 from ..temporal import Calendar
 from .alpha import Alpha, load_alpha
@@ -46,13 +46,15 @@ class _InteractiveContext(AlphaContext):
         self._rows = None
 
 
-def _from_parents(access, store, meta, day):
+def _from_parents(access, store, alpha, day):
     """Use only FRESH committed parents at the same DI and snapshot."""
+    meta = alpha.meta
     if store is None:
         raise ValueError(f"{meta.level} requires a store of committed parent outputs")
     if not isinstance(store, OutputStore):
         store = OutputStore(store)
     frames = []
+    parents = []
     cutoff = access.calendar.cutoff(day)
     origin = None
     expected_level = "L1" if meta.level == "L2" else "L2"
@@ -67,7 +69,15 @@ def _from_parents(access, store, meta, day):
         origin = rec.origin_data_day
         fields = tuple(f for r in meta.reads if r.source == name for f in r.fields)
         frames.append(FrameInput(name, store.read(rec), rec.key, fields))
-    return _InteractiveContext(access, [], frames, cutoff, date.fromisoformat(origin), meta)
+        parents.append(DayPlan(day, day, rec.status, name, level, date.fromisoformat(origin), cutoff,
+                               (), (), 0, None, rec.snapshot, effective=True))
+    spec = alpha.spec(access.registry)
+    validate_sources(spec)
+    planner = Planner(access.catalog, access.calendar, Dag(()))
+    plan = planner.plan_inputs(spec, day, tuple(parents))
+    if plan.status != Status.FRESH:
+        raise Refusal(plan.fallback_reason, {"alpha": meta.name, "day": day.isoformat(), "status": plan.status})
+    return _InteractiveContext(access, access.inputs_of(plan), frames, cutoff, plan.data_day, meta, plan=plan)
 
 
 def open_context(cfg_or_fixture, alpha: Alpha | Path | str, day: date | str, *,
@@ -87,6 +97,6 @@ def open_context(cfg_or_fixture, alpha: Alpha | Path | str, day: date | str, *,
         ctx = _InteractiveContext(access, access.inputs_of(plan), [], plan.cutoff, plan.data_day, meta,
                                   shared_axis=axis, plan=plan)
     else:
-        ctx = _from_parents(access, _option(cfg_or_fixture, "store"), meta, day)
+        ctx = _from_parents(access, _option(cfg_or_fixture, "store"), alpha, day)
     ctx.params = dict(meta.params)
     return ctx

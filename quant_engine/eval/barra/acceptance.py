@@ -17,6 +17,7 @@ from ...owned import fresh, mark
 from ...operators.barra.config import load_config
 from ...utils.config import ROOT, ConfigError
 from ...utils.environment import _git_revision, environment
+from .evaluate import UNPUBLISHED
 from .pipeline import run_barra
 
 SUPPORTED_PROFILES = ("tiny", "dev", "realistic")
@@ -39,7 +40,7 @@ def correctness_rows(outcomes: list[dict], summary: dict, errors: list[dict], pr
     """One row per B id / variant; numeric columns from the evidence tables of the same run."""
     with (ROOT / "acceptance" / "correctness_template.csv").open() as handle:
         fields = next(csv.reader(handle))
-    published = [e for e in errors if e["route"] not in ("QUARANTINE", "EMPTY")]
+    published = [e for e in errors if e["route"] not in UNPUBLISHED]
     parity = summary.get("parity", {})
     rows = []
     for item in _matrix():

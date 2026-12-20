@@ -64,6 +64,8 @@ $$
 
 同一 frozen input、config、code 与确定性 kernel 的 Cold Start、Warm Start、Full History、Incremental 与任意日期重算应遵守原有语义精确、数值容差和严格 bitwise 验收三层合同。L1 不依赖前日中间计算结果；稀疏状态的数据前驱可由源侧可重建 PIT 索引或历史读取提供。Rolling Ridge 的训练统计量/模型 pin 另属 L2/L3 计算状态，不混入 Raw Data 缓存。
 
+L2 的上游 Alpha 按同一 DI 读取，且可通过 `ReadDecl(..., kind="family", purpose="reference_risk")` 额外声明风险参考源。该源独立执行原始数据的三重 PIT 门控。训练专用数据不能作为参考源。参见 [Barra 的完整示例](../quant_engine/operators/barra/README.md)。
+
 重要例外：若 required daily partition 应到未到、未提交或 cutoff 时不可用，则整个 Alpha 及多输出组 fallback，使用上一交易日合法产物及其原始 coverage/lineage；找不到合法前值则 UNAVAILABLE。它不是普通 ticker 缺失。L2/L3 默认同 use_day 严格传播父级降级，不二次应用 raw offset。非法重复键、权重等错误按原合同隔离失败；预定稀疏事件今日未更新不等同于分区缺失。
 
 ## 4. Universal Alignment Engine：共享坐标和共享映射

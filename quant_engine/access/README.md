@@ -37,6 +37,10 @@ alphas declare `{"alpha": "<upstream>", "fields": [...]}` reads and read upstrea
 `ctx.read("<upstream>.<field>")` at the same use_day. A read wider than declared (family, field or
 lookback) is refused, so the planner always sees every input.
 
+L2 can additionally declare `{"family": "barra/basis", "fields": ["sqrt_w"], "purpose": "reference_risk"}`.
+The family follows its own PIT clock. A shift of one selects the session two trading days before DI.
+The parent stays at DI. Both inputs must be ready for a fresh group. Training-only families are excluded.
+
 ## Data Family JSON (`configs/families/<group>/<name>.json` is family `<group>/<name>`)
 
 | Member | Default | Meaning |

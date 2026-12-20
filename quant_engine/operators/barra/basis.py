@@ -6,6 +6,7 @@ settle go to an 80-digit mpmath SVD within the MVP size cap, else quarantine.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 import mpmath
 import numpy as np
@@ -32,12 +33,50 @@ class Policy:
     mp_max_size: int = MP_MAX_SIZE
     mp_max_cols: int = MP_MAX_COLS
     dense_coverage: float = 0.5          # B3: mask groups at or above this coverage use dense GEMM
+    decomp_mode: Literal["finite", "nonzero", "padding"] = "finite"
+    bundle_mask: Literal["per_column", "common_intersection"] = "per_column"
+    zero_output: Literal["preserve_zero", "nan"] = "preserve_zero"
+    mask_back_padded: bool = False
+    collinear_tol: float = 1e-12
+
+    def __post_init__(self) -> None:
+        if self.decomp_mode not in ("finite", "nonzero", "padding"):
+            raise ValueError("decomp_mode must be finite, nonzero or padding")
+        if self.bundle_mask not in ("per_column", "common_intersection"):
+            raise ValueError("bundle_mask must be per_column or common_intersection")
+        if self.zero_output not in ("preserve_zero", "nan"):
+            raise ValueError("zero_output must be preserve_zero or nan")
+        if not isinstance(self.mask_back_padded, bool):
+            raise ValueError("mask_back_padded must be boolean")
+        if not 0 <= self.collinear_tol < 1:
+            raise ValueError("collinear_tol must be in [0, 1)")
 
     @property
-    def label(self) -> str:
+    def solver_label(self) -> str:
         return (f"rcond={self.rcond!r},wb={self.weighted_budget!r},rb={self.raw_budget!r},"
                 f"safety={self.certificate_safety!r},gram_floor={self.gram_ratio_floor!r},"
                 f"mp={self.mp_max_size}x{self.mp_max_cols},dense={self.dense_coverage!r},dtype=float64")
+
+    @property
+    def label(self) -> str:
+        return (f"{self.solver_label},decomp_mode={self.decomp_mode},bundle_mask={self.bundle_mask},"
+                f"zero_output={self.zero_output},"
+                f"mask_back_padded={self.mask_back_padded},collinear_tol={self.collinear_tol!r}")
+
+
+@dataclass(frozen=True)
+class LegacyPolicy(Policy):
+    """Replay the original unscaled, finite-only L1 operator and its route schema."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        if (self.decomp_mode != "finite" or self.bundle_mask != "per_column" or self.mask_back_padded
+                or self.zero_output != "preserve_zero" or self.collinear_tol != Policy.collinear_tol):
+            raise ValueError("legacy replay requires the original finite-only contract")
+
+    @property
+    def label(self) -> str:
+        return self.solver_label
 
 
 @dataclass(frozen=True)

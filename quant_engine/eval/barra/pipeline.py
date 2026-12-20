@@ -18,9 +18,9 @@ import numpy as np
 
 from ...access import FamilyRegistry
 from ...api import Calendar, Catalog, Dag, Engine, OutputStore, Reason, Refusal, Status
-from ...operators.barra.basis import Policy
+from ...operators.barra.basis import LegacyPolicy, Policy
 from ...operators.barra.config import BarraConfig, Variant
-from ...operators.barra.kernel import FactorCache
+from ...operators.barra.kernel import ROUTES, FactorCache
 from ...operators.barra.operator import (ALPHA, EXPOSURE, OPERATOR_NAME, OPERATOR_VERSION, WEIGHT,
                                          BarraRunner, barra_spec)
 from ...owned import mark
@@ -31,16 +31,16 @@ from ...utils.environment import cluster_aggregate_rss_mb, current_rss_mb, envir
 from ...utils.execution import local_client
 from ...utils.fixtures import FIXTURE_SPEC_FILE, FixtureSpec, allocate_snapshot, generator
 from ...utils.tables import write_csv
-from .evaluate import ERROR_FIELDS, evaluate_day
+from .evaluate import ERROR_FIELDS, UNPUBLISHED, evaluate_day
 
 GROUP = "barra_residual"
 # Stable generator identity used by existing fixture snapshots.
 CUSTOM_GENERATOR = "mock/generate.py day writers via quant_engine/barra/pipeline.py"
 BARRA_DATASETS = (EXPOSURE, WEIGHT, ALPHA)
+ROUTE_NAMES = tuple(route.lower() for route in ROUTES)
 ROUTE_FIELDS = ("variant", "path", "use_day", "status", "fallback_depth", "fallback_reason", "basis_route",
                 "basis_rank", "axis_n", "alpha_rows", "alpha_outside_axis", "ortho_defect", "columns",
-                "mask_groups", "factorizations", "factor_cache_hits", "direct", "complement", "svd",
-                "high_precision", "empty", "exact_zero", "quarantine")
+                "mask_groups", "factorizations", "factor_cache_hits", *ROUTE_NAMES, "excluded", "padded")
 DETAIL_ROWS_MAX = 20_000   # larger per-column error tables go to the gitignored work_dir, summary always committed
 
 
@@ -159,7 +159,8 @@ def engine_for(fixture_root: Path, store: Path, runner: BarraRunner, shape: dict
 
 
 ROUTE_ARTIFACT = "barra_route"
-ROUTE_COLUMNS = ("column", "group", "route", "n_valid", "rank", "cert_weighted", "cert_raw", "note")
+ROUTE_COLUMNS = ("column", "group", "route", "n_valid", "rank", "cert_weighted", "cert_raw", "note",
+                 "n_excluded", "n_padded", "r2_explained")
 
 
 def commit_routes(store: OutputStore, runner: BarraRunner, receipts: dict, snapshot: str) -> None:
@@ -173,7 +174,10 @@ def commit_routes(store: OutputStore, runner: BarraRunner, receipts: dict, snaps
         frame = pl.DataFrame({c: [col[c] for col in rep.columns] for c in ROUTE_COLUMNS},
                              schema={"column": pl.Int64, "group": pl.Int64, "route": pl.String, "n_valid": pl.Int64,
                                      "rank": pl.Int64, "cert_weighted": pl.Float64, "cert_raw": pl.Float64,
-                                     "note": pl.String})
+                                     "note": pl.String, "n_excluded": pl.Int64, "n_padded": pl.Int64,
+                                     "r2_explained": pl.Float64})
+        if isinstance(runner.policy, LegacyPolicy):
+            frame = frame.drop("n_excluded", "n_padded", "r2_explained")
         items.append((ROUTE_ARTIFACT, GROUP, day, frame, snapshot,
                       {"basis_identity": rep.basis_identity, "basis_route": rep.basis_route,
                        "basis_rank": rep.basis_rank, "path": rep.path}))
@@ -188,7 +192,7 @@ def _bytes_read(catalog: Catalog) -> tuple[int, int]:
         line = json.loads(text)
         if line.get("path"):
             paths[line["snapshot_id"]] = catalog.root / line["path"]
-    reads = [sid for sid, purpose in catalog.read_log if purpose == "read"]
+    reads = [sid for sid, purpose in catalog.read_log if purpose in ("read", "basis")]
     return len(reads), sum(paths[s].stat().st_size for s in reads)
 
 
@@ -373,8 +377,7 @@ def _fill(row, st, counts, reads, nbytes, rss_one, rss_all, statuses):
                verify_ms=round(st.get("verify_ms", 0.0), 3), write_ms=round(st.get("commit_ms", 0.0), 3),
                raw_day_reads=reads, parquet_opens=reads, logical_bytes_read=nbytes,
                cache_hits=counts.get("factor_cache_hits", 0), valid_rows="",
-               route=";".join(f"{k}={counts[k]}" for k in ("direct", "complement", "svd", "high_precision",
-                                                         "quarantine", "empty", "exact_zero") if counts.get(k)),
+               route=";".join(f"{k}={counts[k]}" for k in ROUTE_NAMES if counts.get(k)),
                peak_rss_per_worker_mb=round(rss_one, 1), peak_rss_aggregate_mb=round(rss_all, 1),
                fallback_count=status_values.count("FALLBACK"), quarantine_count=status_values.count("QUARANTINED"),
                failures=status_values.count("UNAVAILABLE"))
@@ -476,7 +479,7 @@ def summarize(rows: list[dict]) -> list[dict]:
 
 def evaluate_gates(errors: list[dict], policy: Policy) -> dict:
     """Tolerance gates over published columns: Q_I SVD, raw WLS where ranks agree, and raw risk exposure."""
-    published = [e for e in errors if e["route"] not in ("QUARANTINE", "EMPTY")]
+    published = [e for e in errors if e["route"] not in UNPUBLISHED]
     gate_q = [e for e in published if e["within_budget_q_svd"] != "true"]
     gate_raw = [e for e in published if e["rank_agreement"] == "true" and e["within_budget_raw_wls"] != "true"]
     gate_raw_expo = [e for e in published if e.get("raw_exposure_rel") not in ("", None)
@@ -508,7 +511,7 @@ def run_barra(config: BarraConfig) -> dict:
     write_csv(out / "timings.csv", timings)
     write_csv(out / "timings_summary.csv", summarize(timings))
     (out / "parity.json").write_text(json.dumps(parity, indent=2))
-    published = [e for e in errors if e["route"] not in ("QUARANTINE", "EMPTY")]
+    published = [e for e in errors if e["route"] not in UNPUBLISHED]
     gates = evaluate_gates(errors, config.policy)
     skipped = sorted(k for k, v in parity.items() if "skipped" in v)
     summary = {
@@ -571,6 +574,10 @@ def dump(config: BarraConfig) -> dict:
     if len(set(days_seen)) != len(days_seen):
         raise Refusal(Reason.CONTENT_CONFLICT, {"barra_dump": "duplicate_use_days", "output_group": GROUP,
                                                 "snapshot": snapshot, "operator_version": version})
+    for receipt in receipts:
+        params = receipt.diagnostics.get("binding", {}).get("params", {})
+        if params.get("policy") != config.policy.label:
+            raise Refusal(Reason.CONTENT_CONFLICT, {"barra_dump": "policy_mismatch", "receipt": receipt.key})
     frames = [store.read(r).with_columns(pl.lit(r.output_group).alias("output_group"),
                                          pl.lit(r.snapshot).alias("snapshot"),
                                          pl.lit(r.operator_version).alias("operator_version"),
