@@ -102,3 +102,47 @@ def sync_dictionary(root: Path, dag) -> dict[str, Any]:
     tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf8")
     os.replace(tmp, path)
     return doc
+
+
+FEATURE_GROUPS_FILE = "feature_groups.json"
+
+
+def export_feature_groups(
+    root: Path,
+    out_path: Path | None = None,
+    *,
+    group_by: str = "group",
+    levels: tuple[str, ...] | None = None,
+    include_group_prefix: bool = False,
+) -> dict[str, Any]:
+    """Export deterministic feature_groups.json from alpha_dictionary.json without touching PIT receipts."""
+    if group_by != "group" and not group_by.startswith("tag:"):
+        raise ValueError(f"group_by must be 'group' or 'tag:<facet>', got {group_by!r}")
+    idx = read_dictionary(Path(root))
+    groups_meta = idx.get("groups", {})
+    allowed = set(levels) if levels is not None else None
+    facet = group_by[4:] if group_by.startswith("tag:") else None
+    grouped: dict[str, list[str]] = {}
+    for _, info in sorted(idx.get("fields", {}).items()):
+        grp = info["group"]
+        if allowed is not None and groups_meta.get(grp, {}).get("level") not in allowed:
+            continue
+        col = f"{grp}.{info['name']}" if include_group_prefix else info["name"]
+        keys = [grp] if facet is None else list(info.get("tags", {}).get(facet, ()))
+        for key in keys:
+            bucket = grouped.setdefault(key, [])
+            if col not in bucket:
+                bucket.append(col)
+    doc: dict[str, Any] = {
+        "schema_version": 1,
+        "group_by": group_by,
+        "groups": {k: grouped[k] for k in sorted(grouped) if grouped[k]},
+        "by_tag": dict(sorted(idx.get("by_tag", {}).items())),
+    }
+    if out_path is not None:
+        dest = Path(out_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.parent / f".{dest.name}.pid{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf8")
+        os.replace(tmp, dest)
+    return doc
